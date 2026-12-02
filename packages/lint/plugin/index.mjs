@@ -30,6 +30,7 @@ import noUntypedClient from "./rules/no-untyped-client.mjs";
 import noUnusedBaseline from "./rules/no-unused-baseline.mjs";
 import noV4Api from "./rules/no-v4-api.mjs";
 import preferKit from "./rules/prefer-kit.mjs";
+import requireAdminEditable from "./rules/require-admin-editable.mjs";
 import requireDescribe from "./rules/require-describe.mjs";
 
 const rules = {
@@ -57,6 +58,7 @@ const rules = {
   "no-raw-socket": noRawSocket,
   // The kits
   "prefer-kit": preferKit,
+  "require-admin-editable": requireAdminEditable,
   // Documentation
   "require-describe": requireDescribe,
   // Migration from 4.x

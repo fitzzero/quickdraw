@@ -126,6 +126,10 @@ const EXAMPLES = {
     "packages/shared/src/contracts/undescribed.ts",
     `import { defineContract } from "@fitzzero/quickdraw-core";\nexport const c = defineContract("noteService", { describe: "Notes a user keeps." , events: { saved: { payload: s } } });\n`,
   ],
+  "require-admin-editable": [
+    "packages/shared/src/contracts/adminNoEditable.ts",
+    `import { admin } from "@fitzzero/quickdraw-core";\nexport const m = admin.contract({ entity: s });\n`,
+  ],
   "no-raw-button-strings": [
     "apps/web/src/components/Button.tsx",
     `export const B = () => <Button>Save</Button>;\n`,
@@ -436,5 +440,17 @@ describe("the template config alone", () => {
       .map(([rule, [file]]) => `${rule} ${file}`)
       .filter((example) => !found.has(example));
     expect(missing).toEqual([]);
+  });
+
+  it("makes require-admin-editable an error, where the base alone warns", () => {
+    const example = [EXAMPLES["require-admin-editable"]];
+    const severityUnder = (template) => {
+      const root = createApp(undefined, { template });
+      roots.push(root);
+      writeFiles(root, example);
+      return lint(root).find(({ rule }) => rule === "require-admin-editable")?.severity;
+    };
+    expect(severityUnder("alone")).toBe("error");
+    expect(severityUnder(false)).toBe("warning");
   });
 });

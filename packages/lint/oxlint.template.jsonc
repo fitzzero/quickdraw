@@ -1,6 +1,7 @@
 // Design-system rules for apps built from the quickdraw template (MUI with
 // translations): user-visible strings in `Button`, `Typography` and a
-// `Tooltip`'s `title` go through `t("key")` or `<T>`. It extends the base
+// `Tooltip`'s `title` go through `t("key")` or `<T>`, and the base config's
+// `require-admin-editable` is an error, not a warning. It extends the base
 // config, so an app built from the template extends this file alone:
 //
 //   {
@@ -11,6 +12,10 @@
 // rule, these take a `baseline` option.
 {
   "extends": ["./oxlint.base.jsonc"],
+  "rules": {
+    // Contracts are .ts files: this sits outside the .tsx/.jsx override below.
+    "quickdraw/require-admin-editable": "error",
+  },
   "overrides": [
     {
       "files": ["**/*.tsx", "**/*.jsx"],
