@@ -356,7 +356,7 @@ describe("quickdraw-docs --services (finding F5.3)", () => {
     );
     // A method's claims check: written beside its form, never on a method without one.
     expect(team).toContain(
-      'Access: `{ service: "Moderate" }`: a service-wide grant of Moderate or more.\n\n`claims`: the caller\'s verified claims must also pass the method\'s check, which no grant passes, `Admin` included.',
+      "Access: `{ service: \"Moderate\" }`: a service-wide grant of Moderate or more.\n\n`claims`: the caller's verified claims must also pass the method's check, which no grant passes, `Admin` included.",
     );
     expect(team.match(/`claims`:/g)).toHaveLength(1);
     expect(team).toContain(

@@ -146,7 +146,7 @@ export default {
     type: "problem",
     docs: {
       description:
-        "Disallow refusing credentials with a plain `Error` in `authenticate`, the `loadPrincipal` of `socketAuth` or `bearerAuth`, or an MCP registry's `principal` hook, which reads as an outage the client retries for ever: throw `QuickdrawError(\"UNAUTHENTICATED\")`.",
+        'Disallow refusing credentials with a plain `Error` in `authenticate`, the `loadPrincipal` of `socketAuth` or `bearerAuth`, or an MCP registry\'s `principal` hook, which reads as an outage the client retries for ever: throw `QuickdrawError("UNAUTHENTICATED")`.',
     },
     messages: {
       authenticate:

@@ -80,6 +80,13 @@ guide's sections as the report sends you to them.
       for a lookup open to anyone; else an `entry` form); port
       `checkAccess`/`checkEntryACL` overrides into the service's policy
       (`owner`, `jsonAcl`, `members`, `inherit`, `everyone`, `anyOf`, `resolver`).
+      An app with machine principals (agent tokens, runners) gives
+      `initQuickdraw` every kind in `kinds` and the human ones in
+      `defaultKinds` (`defaultKinds: ["user", "agent"]`) before this step,
+      so every service stays closed to the machine kinds and only their own
+      services declare them. A 4.x
+      check of a token's scope or claims becomes the method's `claims`,
+      never `custom()`, which an `Admin` grant skips (quickdraw-access.md).
    3. **Emits** (`[emit]`, `[write]`, `[raw-sql]`, `[lifecycle]`,
       `[collection]`, `[projection]`, `[admin]`, `[kit]`): write through
       `db`, declare the collections (boards: `index`, `views`,
@@ -103,7 +110,13 @@ guide's sections as the report sends you to them.
    when you renamed a service they still call).
    A hand-built sign-in (unmarked: the codemod leaves it) moves onto the
    auth routes kit last, with its `Session` table migration (MIGRATION.md,
-   "Hand-built auth to the auth routes kit"). Until then the server's
+   "Hand-built auth to the auth routes kit"): its providers are `google`,
+   `discord` and `github` (`github.optional(...)` when the credentials may
+   be unset), `requireSession(keys)` guards a REST route and
+   `optionalSession(keys)` a route anonymous callers may call too, and
+   `tokenPrecedence: "bearer-first"` on either serves a client that sends
+   its own bearer token from a browser that may hold the session cookie,
+   all from `@fitzzero/quickdraw-core/server/auth`. Until then the server's
    interim `authenticate` checks the app's session store on every handshake
    and call, and the session cookie's `Origin` (`cookieOriginAllowed`);
    never `verifyJWT` alone, which a signed-out session still passes. It
