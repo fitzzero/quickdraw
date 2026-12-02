@@ -15,6 +15,26 @@ All notable changes to this project will be documented in this file.
   `kinds: ["runner"]`. `initQuickdraw` throws a `TypeError` for an empty
   `defaultKinds` or one naming a kind outside `kinds`. Without
   `defaultKinds`, nothing changes.
+- **The socket rate limiter takes `exemptKinds`, `keyBy: "principal"`, and
+  a `skip` that gets the socket.** `createServer({ rateLimit: {
+exemptKinds: ["agent"] } })` never counts a socket whose principal is of
+  one of those kinds (typed by the app's principal), so machine and agent
+  sockets need no Socket.IO limiter of the app's own. `keyBy: "principal"`
+  counts every socket of a signed-in user against one budget
+  (`user:<userId>`; an anonymous socket keeps its own, `socket:<id>`); the
+  default stays `"socket"`. `skip(eventName, args, socket)` gets the typed
+  socket as its third argument (a two-argument `skip` still works).
+  `createServer` throws a `TypeError` for an unknown `keyBy`, an
+  `exemptKinds` that is not a list of non-empty strings, or `keyBy` with
+  `keyGenerator`. A 4.x client's `"error"` notice now reads the bucket the
+  socket was counted in, so its `retryAfter` is right under a custom key too.
+- **`applyRateLimitMiddleware` answers a protocol 5 socket in protocol 5's
+  shape.** Attached on its own, it acknowledged a dropped call with 4.x's
+  `{ success: false, error, code: 429 }` and sent an `"error"` event
+  whatever the socket spoke. A socket whose `socket.data.protocol` is 5 now
+  gets `{ ok: false, e: { code: "RATE_LIMITED", data: { retryAfterMs } } }`
+  and no event; other sockets keep 4.x's reply. It also takes `keyBy`, and
+  `RateLimitKeyBy` is exported from `./server`.
 
 ## [5.1.3] - 2026-10-23
 

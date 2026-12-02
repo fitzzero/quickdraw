@@ -488,4 +488,8 @@ names a client loop: `[quickdraw:repeated-call]` when one connection calls
 a method with the same input more than 10 times within a second, or is
 refused `RATE_LIMITED` more than 30 times within a minute. Find the client
 code that repeats it (quickdraw-client.md); never raise the rate limit to
-quiet it.
+quiet it. For trusted machine sockets (agents, runners, project tokens),
+set `createServer({ rateLimit: { exemptKinds: ["agent", "runner"] } })`
+with the principal's `kind`s, rather than wrapping Socket.IO with a limiter
+of your own; `keyBy: "principal"` makes a user's tabs share one budget,
+and `skip(eventName, args, socket)` passes anything else uncounted.
