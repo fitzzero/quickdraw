@@ -13,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { runOxlint } from "../../bin/baseline.mjs";
+import { main as baselineMain, runOxlint } from "../../bin/baseline.mjs";
 import plugin from "../index.mjs";
 import {
   BIN,
@@ -395,6 +395,34 @@ describe("quickdraw-lint baseline", () => {
     expect(
       execFileSync(process.execPath, [BIN, "baseline", "--help"], { encoding: "utf8" }),
     ).toMatch(/^Usage: quickdraw-lint baseline/);
+  });
+});
+
+describe("quickdraw-lint baseline's oxlint options", () => {
+  it("passes --type-aware, --type-check and --tsconfig on to oxlint", () => {
+    const root = createApp();
+    roots.push(root);
+    // A stand-in oxlint that records its arguments and reports nothing.
+    const fake = path.join(root, "fake-oxlint.mjs");
+    const argv = path.join(root, "argv.json");
+    fs.writeFileSync(
+      fake,
+      `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(argv)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write('{"diagnostics":[]}');\n`,
+    );
+    let output = "";
+    const stdout = { write: (text) => (output += text) };
+    const args = ["--type-aware", "--type-check", "--tsconfig", "tsconfig.app.json", "apps"];
+    expect(baselineMain(args, { cwd: root, stdout, stderr: stdout, oxlint: fake })).toBe(0);
+    expect(output).toBe("Wrote 0 violation(s) in 0 file(s) to .quickdraw-lint-baseline.json\n");
+    expect(JSON.parse(fs.readFileSync(argv, "utf8"))).toEqual([
+      "--format",
+      "json",
+      "--type-aware",
+      "--type-check",
+      "--tsconfig",
+      "tsconfig.app.json",
+      "apps",
+    ]);
   });
 });
 

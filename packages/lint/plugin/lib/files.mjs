@@ -30,10 +30,20 @@ export const SERVER_FILES = Object.freeze([
   "**/jobs/**",
   "**/routes/**",
   "**/routes.*",
+  "**/rest/**",
+  "**/rest.*",
 ]);
 
-/** HTTP route handlers. */
-export const ROUTE_FILES = Object.freeze(["**/routes/**", "**/routes.*"]);
+/**
+ * HTTP route handlers: `routes` as well as the template's `rest`
+ * (`apps/api/src/rest.ts`, a service's `services/<name>/rest.ts`).
+ */
+export const ROUTE_FILES = Object.freeze([
+  "**/routes/**",
+  "**/routes.*",
+  "**/rest/**",
+  "**/rest.*",
+]);
 
 /** Client code by path: React components and the web app. */
 export const CLIENT_FILES = Object.freeze(["**/*.tsx", "**/*.jsx", "**/apps/web/**"]);

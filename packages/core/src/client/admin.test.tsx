@@ -7,7 +7,7 @@
 
 import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { ADMIN_METHODS, type AdminServiceMeta } from "../index";
+import { ADMIN_METHODS, admin as adminKit, defineContract, type AdminServiceMeta } from "../index";
 import { projectContract, projectService } from "../server/emit/__tests__/live";
 import type { CallRecord } from "../server/index";
 import {
@@ -19,7 +19,6 @@ import {
 } from "../server/kits/admin/__tests__/fixture";
 import { createMockClient, renderWithQuickdraw } from "../testing/client";
 import { createTestApp, type TestApp } from "../testing/index";
-import { admin as adminKit, defineContract } from "../index";
 import { useAdminServices } from "./admin";
 import { adminOf } from "./adminScreen";
 import { createQuickdrawClient } from "./createClient";

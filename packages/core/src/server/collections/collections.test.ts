@@ -12,7 +12,7 @@ import { collectionRoom, defineContract, via } from "../../index";
 import type { Logger } from "../../contract/logger";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
-import { as, seedBoard, type Board } from "../access/__tests__/board";
+import { as, projectMembers, seedBoard, type Board } from "../access/__tests__/board";
 import {
   projectContract,
   projectService,
@@ -20,7 +20,6 @@ import {
   recordingStorage,
   type Read,
 } from "../emit/__tests__/live";
-import { projectMembers } from "../access/__tests__/board";
 import { anyOf, inherit, jsonAcl, type FlushSink, type Principal } from "../index";
 import {
   addTasks,

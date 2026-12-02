@@ -26,10 +26,13 @@ describe("the base config's path overrides", () => {
   // The template lints per package (`oxlint -c ../../.oxlintrc.json src`),
   // so the overrides must match from a package directory as from the root.
   const longFunction = `export function long(): number {\n  let total = 0;\n${"  total += 1;\n".repeat(85)}  return total;\n}\n`;
+  const longComponent = `export function Long() {\n  let total = 0;\n${"  total += 1;\n".repeat(85)}  return <p>{total}</p>;\n}\n`;
   const files = [
     ["packages/shared/src/util.ts", "export function shared() {\n  return 1;\n}\n"],
     ["apps/api/src/util.ts", "export function api() {\n  return 1;\n}\n"],
+    ["apps/web/src/util.ts", "export function web() {\n  return 1;\n}\n"],
     ["apps/web/src/long.ts", longFunction],
+    ["apps/web/src/Long.tsx", longComponent],
     ["apps/api/src/long.ts", longFunction],
   ];
   const returnType = "typescript-eslint(explicit-function-return-type)";
@@ -46,14 +49,22 @@ describe("the base config's path overrides", () => {
     writeFiles(root, files);
     const found = lintAll(root, path.join(root, from), paths);
     const of = (code) =>
-      found.filter((entry) => entry.startsWith(`${code} `)).map((entry) => entry.split(" ")[1]);
+      found
+        .filter((entry) => entry.startsWith(`${code} `))
+        .map((entry) => entry.split(" ")[1])
+        .toSorted();
     // shared and db export their types: explicit return types there only
     expect(of(returnType)).toEqual(
       from === "." || from === "packages/shared" ? ["packages/shared/src/util.ts:1"] : [],
     );
-    // the web app's files have no size budget, a .ts file too
+    // a component has no size budget; the web app's plain .ts modules keep theirs
     expect(of(tooLong)).toEqual(
-      from === "." || from === "apps/api" ? ["apps/api/src/long.ts:1"] : [],
+      {
+        ".": ["apps/api/src/long.ts:1", "apps/web/src/long.ts:1"],
+        "packages/shared": [],
+        "apps/api": ["apps/api/src/long.ts:1"],
+        "apps/web": ["apps/web/src/long.ts:1"],
+      }[from],
     );
   });
 });

@@ -114,6 +114,24 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   `QuickdrawError("UNAUTHENTICATED")`, to refuse the session's user.
 - `no-inline-auth-guard`'s message for a kind check names
   `initQuickdraw`'s `defaultKinds` beside `kinds`.
+- **Routes include `rest`.** The route rules (`no-prisma-in-routes`) and
+  the server rules (`no-untracked-write`, `no-raw-sql-write`,
+  `no-manual-emit`, `no-db-call-in-loop`, `no-emit-in-loop`,
+  `no-load-then-filter`) now check `**/rest/**` and `**/rest.*` by default:
+  the template's `apps/api/src/rest.ts` and a service's
+  `services/<name>/rest.ts`. Auth code stays out of them.
+- **The web app's plain `.ts` modules keep their size budgets.**
+  `oxlint.base.jsonc` lifts `max-lines`, `max-lines-per-function` and
+  `import/max-dependencies` for React components (`*.tsx`, `*.jsx`) only,
+  no longer for every file under `apps/web`. Run `quickdraw-lint baseline`
+  to adopt the new reports without fixing them first.
+- **`import/no-duplicates` and `import/no-cycle` warn** in the base config.
+  `import/no-cycle` ignores cycles of `import type` alone.
+- **`quickdraw-lint baseline` takes `--type-aware`**, `--type-check` and
+  `--tsconfig <file>` and passes them to oxlint, as `quickdraw-lint check`
+  already did. `oxlint-tsgolint` (0.15.0 or later) is an optional peer
+  dependency: install it and lint with `--type-aware` to run the base
+  config's `typescript/no-unsafe-*` rules, which oxlint skips without it.
 
 ### Docs and skills
 

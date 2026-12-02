@@ -41,7 +41,8 @@
     {
       "files": ["**/test/readme/**"],
       "rules": {
-        "no-inline-comments": "off"
+        "no-inline-comments": "off",
+        "import/no-duplicates": "off"
       }
     }
   ],

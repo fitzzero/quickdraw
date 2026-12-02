@@ -41,7 +41,13 @@ Options:
   -c, --config <file>   oxlint config to use (default: oxlint's own lookup)
   -o, --output <file>   baseline file to write (default: ${BASELINE_FILE})
       --plugin <name>   the name the quickdraw plugin is loaded under (default: quickdraw)
+      --type-aware      run oxlint's type-aware rules too (needs oxlint-tsgolint)
+      --type-check      report TypeScript's own errors too
+      --tsconfig <file> the tsconfig oxlint reads (default: oxlint's own lookup)
   -h, --help            show this help
+
+Record with the options the app lints with: a baseline written without
+--type-aware holds none of the type-aware rules' violations.
 `;
 
 /**
@@ -153,18 +159,20 @@ export function collectFingerprints(report, { cwd, directory, plugin = "quickdra
 
 /**
  * Runs oxlint and writes the baseline file. Returns the file's path and how
- * many violations in how many files it records.
+ * many violations in how many files it records. `args` are more of oxlint's
+ * arguments (`--type-aware`, say), passed before the paths.
  */
 export function writeBaseline({
   cwd = process.cwd(),
   config,
   output = BASELINE_FILE,
   paths = [],
+  args = [],
   plugin,
   oxlint,
 }) {
   const file = path.resolve(cwd, output);
-  const report = runOxlint({ cwd, config, paths, oxlint });
+  const report = runOxlint({ cwd, config, paths, args, oxlint });
   const files = collectFingerprints(report, { cwd, directory: path.dirname(file), plugin });
   fs.writeFileSync(file, `${JSON.stringify({ version: BASELINE_VERSION, files }, null, 2)}\n`);
   const violations = Object.values(files)
@@ -174,10 +182,19 @@ export function writeBaseline({
   return { file, violations, files: Object.keys(files).length };
 }
 
+/** The command's options that go to oxlint as given. */
+function oxlintArgs(values) {
+  return [
+    ...(values["type-aware"] === true ? ["--type-aware"] : []),
+    ...(values["type-check"] === true ? ["--type-check"] : []),
+    ...(values.tsconfig === undefined ? [] : ["--tsconfig", values.tsconfig]),
+  ];
+}
+
 /** The `baseline` command: returns the process exit code. */
 export function main(
   args,
-  { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr } = {},
+  { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, oxlint } = {},
 ) {
   let parsed;
   try {
@@ -188,6 +205,9 @@ export function main(
         config: { type: "string", short: "c" },
         output: { type: "string", short: "o" },
         plugin: { type: "string" },
+        "type-aware": { type: "boolean" },
+        "type-check": { type: "boolean" },
+        tsconfig: { type: "string" },
         help: { type: "boolean", short: "h" },
       },
     });
@@ -205,7 +225,9 @@ export function main(
       config: parsed.values.config,
       output: parsed.values.output,
       paths: parsed.positionals,
+      args: oxlintArgs(parsed.values),
       plugin: parsed.values.plugin,
+      oxlint,
     });
     stdout.write(
       `Wrote ${result.violations} violation(s) in ${result.files} file(s) to ${path.relative(cwd, result.file) || result.file}\n`,

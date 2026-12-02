@@ -44,7 +44,13 @@
     "vitest": "^4.0.17"
   },
   "peerDependencies": {
-    "oxlint": "^1.52.0"
+    "oxlint": "^1.52.0",
+    "oxlint-tsgolint": ">=0.15.0"
+  },
+  "peerDependenciesMeta": {
+    "oxlint-tsgolint": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=24"
