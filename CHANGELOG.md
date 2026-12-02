@@ -50,6 +50,18 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   `_unknown` and never the scope as an attribute; its span carries the
   scope.
 
+### Security
+
+- **`createServer` gives every HTTP upgrade socket an `"error"` listener**,
+  so an aborted WebSocket upgrade to a path other than Socket.IO's no longer
+  crashes the process with an uncaught `ECONNRESET` on `engine.io` below
+  6.6.12 ([GHSA-v775-f652-7rv6](https://github.com/advisories/GHSA-v775-f652-7rv6),
+  CVE-2026-137200). The listener logs the error at debug and never writes
+  to or destroys the socket. It is attached once per HTTP server, and
+  `close()` (or a start that fails) takes it off an app's own
+  `httpServer`. `socket.io` is a peer dependency, so update `engine.io` to
+  6.6.12 or later in the app's lockfile as well.
+
 ## [5.1.3] - 2026-10-23
 
 ### Upgrading from 5.1.3

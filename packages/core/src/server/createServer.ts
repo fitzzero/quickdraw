@@ -32,6 +32,7 @@ import {
 } from "./emit/live";
 import {
   closer,
+  guardUpgradeSockets,
   prepareWatchdog,
   startStartupChecks,
   trackCalls,
@@ -623,14 +624,23 @@ function startServer<const S extends readonly AnyService[]>(
   const resolvePrincipal = createPrincipalResolver(options.auth, logger);
   const router = routerFor(options, { call: dispatcher.call, resolvePrincipal, logger });
   const httpServer = options.httpServer ?? createHttpServer(options.app ?? router ?? notFound);
+  // An upgrade's socket gets an "error" listener before engine.io sees it (GHSA-v775-f652-7rv6).
+  const stopUpgradeGuard = guardUpgradeSockets(httpServer, logger);
   // The last part that can fail: Socket.IO checks its options and makes its adapter before it
-  // attaches to `httpServer`, so a start that fails here leaves the app's HTTP server as it was.
-  const sockets = serveSockets(options, created, httpServer, {
-    dispatcher,
-    logger,
-    resolvePrincipal,
-    legacyWire,
-  });
+  // attaches to `httpServer`, so a start that fails here leaves the app's HTTP server as it was
+  // (the guard comes off again).
+  let sockets: SocketServer;
+  try {
+    sockets = serveSockets(options, created, httpServer, {
+      dispatcher,
+      logger,
+      resolvePrincipal,
+      legacyWire,
+    });
+  } catch (error) {
+    stopUpgradeGuard();
+    throw error;
+  }
   // What cannot be undone waits for the sockets: the router on the app, and the checks in the
   // background (a test app awaits them: `startupChecksOf`).
   if (router !== undefined) {
@@ -655,6 +665,7 @@ function startServer<const S extends readonly AnyService[]>(
   );
   const { onClose } = shutdown;
   onClose(sockets.stop);
+  onClose(stopUpgradeGuard);
   // Once stopped (its sockets leave first, and what their last events started settles while the
   // adapter still reaches the other nodes: `closer`), and once anything started after that has
   // settled too, the tracked client goes back to the dispatcher attached before.
