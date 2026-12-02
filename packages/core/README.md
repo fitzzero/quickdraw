@@ -823,6 +823,14 @@ export const taskService = qd.defineService(task, {
   it signed out. A service's list also holds for its entity, collection,
   topic and stream subscriptions, and its channels drop the messages of
   other kinds.
+- `initQuickdraw({ defaultKinds })` is what a service without `kinds`
+  takes, within the app's `kinds`; it is `kinds` when left out. An app
+  with machine credentials admits them in `kinds` and leaves them out of
+  `defaultKinds` (`kinds: ["user", "agent", "runner"]`,
+  `defaultKinds: ["user", "agent"]`), so every service starts closed to
+  runners, and a runner's own service declares `kinds: ["runner"]`. A
+  service's own `kinds` narrows `kinds`, not `defaultKinds`, and a method's
+  narrows its service's.
 - `claims: (claims, input) => boolean`, beside `access` on a method, is a
   requirement on the caller's verified claims (`principal.claims`, a
   token's `scope`; `triage` above). It adds to the form, so `triage` needs
@@ -1625,10 +1633,13 @@ createMcpStdioServer({ registry, name: "my-app", version: "1.0.0" });
   `kinds: ["user"]` refuses it. Check a session token against the store on
   every call (`bearerAuth`), never with `verifyJWT` alone, which a
   signed-out session still passes. A custom tool obeys the app's
-  `initQuickdraw({ kinds })` too, and takes `kinds` of its own within it
-  (`FORBIDDEN` for another kind, before its arguments are read); a
-  `"public"` tool takes none. Custom tools served beside the services of
-  apps that admit no kind in common stop the registry at startup.
+  `initQuickdraw({ kinds })` too: without `kinds` of its own it admits the
+  app's `defaultKinds` (its `kinds` without them), and it takes `kinds` of
+  its own within `kinds` (`FORBIDDEN` for another kind, before its
+  arguments are read); a `"public"` tool takes none. Custom tools served
+  beside the services of apps that admit no kind in common stop the
+  registry at startup, as does a tool without `kinds` beside apps whose
+  defaults share none.
 - To refuse a token, the `principal` hook throws
   `QuickdrawError("UNAUTHENTICATED")` (or `"FORBIDDEN"`): the call is
   answered `UNAUTHENTICATED` (401 over HTTP), logged at debug, as the

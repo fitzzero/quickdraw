@@ -44,7 +44,13 @@ never inside a form:
 
 ```ts
 export const qd = initQuickdraw<{ db: typeof db; principal: AppPrincipal }>({
-  kinds: ["user", "agent"], // every service, unless it narrows them
+  kinds: ["user", "agent", "runner"], // what any service may admit
+  defaultKinds: ["user", "agent"], // what a service without kinds admits
+});
+
+export const runnerService = qd.defineService(runner, {
+  kinds: ["runner"], // within the app's kinds, beyond its defaults
+  methods: { claim: { access: "authenticated", handler: claim } },
 });
 
 export const tokenService = qd.defineService(token, {
@@ -57,9 +63,14 @@ export const tokenService = qd.defineService(token, {
 ```
 
 - Each level only narrows the one above it: a method's list within its
-  service's, a service's within the app's. The types refuse a name that is
-  no kind of the app's principal, and `defineService` refuses a wider or
-  empty list when the service is defined.
+  service's, a service's within the app's `kinds`. The types refuse a name
+  that is no kind of the app's principal, and `defineService` refuses a
+  wider or empty list when the service is defined.
+- A service without `kinds` takes the app's `defaultKinds`, or its `kinds`
+  without them. With machine kinds (a runner, a cluster), list them in
+  `kinds` and leave them out of `defaultKinds`, so every new service starts
+  closed to machines and only a machine's own service names them. Never
+  repeat the human kinds on every service instead.
 - A principal of another kind, or without a `kind`, gets `FORBIDDEN` before
   the form is asked. No grant passes the check, a service-wide `Admin` grant
   included: a token acting with its user's grants is what it stops.
@@ -73,8 +84,9 @@ export const tokenService = qd.defineService(token, {
   `kind: "agent"` in the bridge's `principal` hook (`bearerAuth` with
   `loadPrincipal: (userId) => ({ userId, kind: "agent" })`), or a method
   with `kinds: ["user"]` lets it in as a user. An MCP custom tool obeys the
-  app's kinds too, and takes `kinds` of its own within them, never a kind
-  check in its handler.
+  app's kinds too: it takes the app's `defaultKinds` without `kinds` of its
+  own, and `kinds` of its own within the app's `kinds`, never a kind check
+  in its handler.
 - Never check the kind in a handler (`if (ctx.principal.kind !== "user")
 throw ...`; `no-inline-auth-guard` reports it) or in a `custom` form:
   `kinds` combines with any form (`{ entry: "Moderate" }` and

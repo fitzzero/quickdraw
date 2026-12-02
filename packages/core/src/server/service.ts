@@ -76,8 +76,7 @@ export interface ServiceMethod {
   readonly access: AccessForm;
   /**
    * The kinds of principal that may call the method (RFC 0003 section 4.1):
-   * its own `kinds`, else its service's, else the app's (`initQuickdraw`);
-   * `undefined` admits every kind. A principal of another kind, or without
+   * its own `kinds`, else its service's; `undefined` admits every kind. A principal of another kind, or without
    * one, gets `FORBIDDEN` before the access form is asked; an anonymous
    * caller is left to the form.
    */
@@ -155,8 +154,8 @@ export interface Service<
   readonly adminBypass: boolean;
   /**
    * The kinds of principal the service admits (RFC 0003 section 4.1): its
-   * own `kinds`, else the app's (`initQuickdraw`); `undefined` admits every
-   * kind. Its methods narrow it, and its subscriptions (`qd:sub`,
+   * own `kinds`, else the app's `defaultKinds`, else the app's `kinds`
+   * (`initQuickdraw`); `undefined` admits every kind. Its methods narrow it, and its subscriptions (`qd:sub`,
    * `qd:col:sub`, `qd:watch`, `qd:stream:sub`) and channels check it.
    */
   readonly kinds: readonly string[] | undefined;
@@ -185,8 +184,13 @@ export type AnyService = Service<QuickdrawTypes, AnyContract>;
 export interface ServiceRuntime {
   /** The app's `context` option, or `undefined`. */
   readonly extendContext: ContextExtender | undefined;
-  /** The app's `kinds` option, checked: what every service it defines admits by default. */
+  /** The app's `kinds` option, checked: the kinds a service's or a custom tool's own `kinds` narrows. */
   readonly kinds: readonly string[] | undefined;
+  /**
+   * The app's `defaultKinds` option, checked within `kinds`: what a service
+   * or a custom tool declaring no `kinds` admits; `kinds` when `undefined`.
+   */
+  readonly defaultKinds: readonly string[] | undefined;
   /**
    * Makes `dispatcher` the one the instance's `qd.caller`, `qd.run`,
    * `qd.stream` and `qd.presence` go through, as its own `createServer`

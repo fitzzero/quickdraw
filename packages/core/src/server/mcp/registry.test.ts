@@ -1384,6 +1384,78 @@ describe("custom tools", () => {
     expect(await callParse(agent)).toBe("VALIDATION");
   });
 
+  it("take the app's defaultKinds when they declare no kinds, and their own kinds within its kinds", async () => {
+    const app = initQuickdraw<{ principal: AgentPrincipal }>({
+      kinds: ["user", "agent"],
+      defaultKinds: ["user"],
+    });
+    const pingService = app.defineService(
+      defineContract("pingService", {
+        methods: { ping: query({ input: z.undefined(), output: z.string() }) },
+      }),
+      { methods: { ping: { access: "public", handler: () => "pong" } } },
+    );
+    const handler = vi.fn(() => "ran");
+    const report = { name: "report", description: "Reports.", inputSchema: { type: "object" } };
+    const registryOf = (
+      principal: AgentPrincipal,
+      customTools: readonly Record<string, unknown>[],
+    ) =>
+      createMcpRegistry({
+        services: [pingService],
+        dispatcher: createDispatcher({ services: [pingService] }),
+        principal: () => principal,
+        customTools: customTools as never,
+      });
+    // The agent stands for a machine kind the app admits but keeps out by default.
+    const agent: AgentPrincipal = { userId: "alice", kind: "agent" };
+    const user: AgentPrincipal = { userId: "bob", kind: "user" };
+    const call = async (principal: AgentPrincipal, tool: Record<string, unknown>) =>
+      await registryOf(principal, [tool]).call("report", {}, { request: stdio() });
+    // Without kinds of its own, a tool is closed to the agent, as a service is.
+    expect(errorOf(await call(agent, { ...report, handler })).code).toBe("FORBIDDEN");
+    expect(handler).not.toHaveBeenCalled();
+    expect(await call(user, { ...report, handler })).toEqual({ ok: true, data: "ran" });
+    // A tool may name a kind the app admits beyond its defaults.
+    const agentTool = { ...report, kinds: ["agent"], handler };
+    expect(await call(agent, agentTool)).toEqual({ ok: true, data: "ran" });
+    expect(errorOf(await call(user, agentTool)).code).toBe("FORBIDDEN");
+    expect(() => registryOf(user, [{ ...report, kinds: ["robot"], handler }])).toThrow(
+      "kinds may only narrow",
+    );
+  });
+
+  it("refuse a tool without kinds beside the services of apps that admit no kind in common by default", () => {
+    const usersApp = initQuickdraw<{ principal: AgentPrincipal }>({
+      kinds: ["user", "agent"],
+      defaultKinds: ["user"],
+    });
+    const agentsApp = initQuickdraw<{ principal: AgentPrincipal }>({
+      kinds: ["user", "agent"],
+      defaultKinds: ["agent"],
+    });
+    const pingOf = (name: string, app: typeof usersApp) =>
+      app.defineService(
+        defineContract(name, {
+          methods: { ping: query({ input: z.undefined(), output: z.string() }) },
+        }),
+        { methods: { ping: { access: "public", handler: () => "pong" } } },
+      );
+    const services = [pingOf("usersPingService", usersApp), pingOf("agentsPingService", agentsApp)];
+    const report = { name: "report", description: "Reports.", inputSchema: { type: "object" } };
+    const build = (tool: Record<string, unknown>) => () =>
+      createMcpRegistry({
+        services,
+        dispatcher: createDispatcher({ services }),
+        principal: () => null,
+        customTools: [tool] as never,
+      });
+    expect(build({ ...report, handler: () => "ran" })).toThrow(
+      "admit no kind in common by default",
+    );
+    expect(build({ ...report, kinds: ["agent"], handler: () => "ran" })).not.toThrow();
+  });
+
   it("refuse to be served beside the services of apps that admit no kind in common", () => {
     const usersApp = initQuickdraw<{ principal: AgentPrincipal }>({ kinds: ["user"] });
     const agentsApp = initQuickdraw<{ principal: AgentPrincipal }>({ kinds: ["agent"] });
