@@ -34,9 +34,14 @@ whatever the version.
 | `.claude/skills/quickdraw-migrate-v5`  | moving a 4.x app to 5.0 with `@fitzzero/quickdraw-codemod` and the migration guide                                                                                                                                 |
 | `.claude/skills/quickdraw-api-docs`    | describes on every contract member, and the API docs kept current: committed and checked, or regenerated on each push by the workflow file it ships (`docs-api.yml`, which an app copies into `.github/workflows`) |
 
-Each rule's `paths` frontmatter follows the quickdraw template's layout
-(`apps/api`, `apps/web`, `packages/shared`), so Claude Code loads it while
-working on matching files.
+Each rule's `paths` frontmatter follows the quickdraw template's layout, so
+Claude Code loads it while working on matching files: `quickdraw-services.md`
+and `quickdraw-access.md` for `apps/api`, `quickdraw-client.md` for
+`apps/web`, all three for the contracts in `packages/shared/src/contracts`
+and `packages/shared/src/index.ts` (services and client also for
+`packages/shared/src/types`), and `quickdraw-testing.md` for test files, test
+helpers (`testing.ts`) and vitest configs. The shared package's other
+modules (game logic, math or codec helpers) load none of them.
 
 ## The command
 
@@ -61,6 +66,13 @@ working on matching files.
 - `quickdraw-skills link --check` changes nothing and exits 1 when a link is
   missing, stale (points elsewhere) or dangling, or when a link to a rule or
   skill the package no longer ships is left; run it in CI.
+- `quickdraw-skills link --check --strict` also exits 1 when a rule or skill
+  is left alone: a real file or directory or another package's link holds
+  its place, or `.claude` or `.claude/<kind>` is a symlink. Plain `--check`
+  only warns there, since that is how an app keeps its own version of a
+  rule. Use `--strict` in the CI of an app that keeps no copies, so a local
+  copy left behind after an upgrade fails the build. `--strict` without
+  `--check` is a usage error (exit 2).
 
 Commit the links. They are dead on a fresh clone, come alive at the first
 install, and always show the installed version's text. Claude Code skips a

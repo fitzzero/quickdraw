@@ -13,13 +13,17 @@
 // Usage:
 //   quickdraw-skills link           create or refresh the links, prune stale ones (the default)
 //   quickdraw-skills link --check   change nothing; exit 1 when a link is missing, stale or dangling
+//   quickdraw-skills link --check --strict
+//                                   also exit 1 when a rule or skill is not linked because a file,
+//                                   another package's link or a symlinked .claude holds its place
 //
 // Only links this package owns (their target has the path segments
 // `@fitzzero/quickdraw-skills/skills/` or `@fitzzero/quickdraw-skills/rules/`,
 // or lands in this package's directory) are ever replaced or pruned. A real
 // file or directory, and another package's link, are left alone with a
 // warning, even when they take the name of one of this package's rules or
-// skills: that is how an app keeps its own version of one.
+// skills: that is how an app keeps its own version of one. `--check --strict`
+// counts each of them as a problem, for a repo that keeps no copies of its own.
 //
 // Links are only written into real directories of the repo: when `.claude`
 // or `.claude/<kind>` is a symlink, or resolves outside the repo, that kind is
@@ -50,7 +54,7 @@ import { fileURLToPath } from "node:url";
 
 const PACKAGE = "@fitzzero/quickdraw-skills";
 
-const USAGE = `Usage: quickdraw-skills link [--check]
+const USAGE = `Usage: quickdraw-skills link [--check] [--strict]
 
   link            link this package's rules into .claude/rules and its skills
                   into .claude/skills of the project that installs the package
@@ -58,6 +62,10 @@ const USAGE = `Usage: quickdraw-skills link [--check]
                   node_modules/@fitzzero/quickdraw-skills), and prune links to
                   rules or skills it no longer ships
   link --check    change nothing; exit 1 when a link is missing, stale or dangling
+  link --check --strict
+                  also exit 1 when a rule or skill is not linked because a
+                  real file or directory, another package's link, or a
+                  symlinked .claude or .claude/<kind> holds its place
 `;
 
 /** The two kinds of entry this package links: skill directories and rule files. */
@@ -128,7 +136,7 @@ function targetOf(path) {
 }
 
 function parseArgs(args) {
-  const known = new Set(["link", "--check", "--help", "-h"]);
+  const known = new Set(["link", "--check", "--strict", "--help", "-h"]);
   const unknown = args.find((arg) => !known.has(arg));
   if (unknown !== undefined) {
     process.stderr.write(`quickdraw-skills: unknown argument "${unknown}"\n\n${USAGE}`);
@@ -138,10 +146,16 @@ function parseArgs(args) {
     process.stdout.write(USAGE);
     process.exit(0);
   }
-  return { check: args.includes("--check") };
+  const check = args.includes("--check");
+  const strict = args.includes("--strict");
+  if (strict && !check) {
+    process.stderr.write(`quickdraw-skills: --strict requires --check\n\n${USAGE}`);
+    process.exit(2);
+  }
+  return { check, strict };
 }
 
-const { check } = parseArgs(process.argv.slice(2));
+const { check, strict } = parseArgs(process.argv.slice(2));
 
 // This package's own directory, through any install symlink (bun and pnpm may
 // install it as a link into their store).
@@ -247,21 +261,35 @@ function refusal(plan) {
   return undefined;
 }
 
-/** What `--check` and `link` found and did, for the summary. */
-const tally = { problems: 0, linked: 0, pruned: 0 };
+/**
+ * What `--check` and `link` found and did, for the summary: `problems` are
+ * links out of date, `overrides` the places `--strict` refuses to leave
+ * alone.
+ */
+const tally = { problems: 0, overrides: 0, linked: 0, pruned: 0 };
 
 function problem(message) {
   warn(message);
   tally.problems += 1;
 }
 
+/** Something left alone: a warning, and with `--strict` a problem. */
+function override(message) {
+  warn(message);
+  if (strict) {
+    tally.overrides += 1;
+  }
+}
+
 /** Leaves a real file or another package's link at `linkPath` alone, with a warning. */
 function leaveAlone(plan, name, linkPath) {
   const shown = `.claude/${plan.kind}/${name}`;
   if (isSymlink(linkPath)) {
-    warn(`${shown} is a link owned by something else (${targetOf(linkPath)}): left alone`);
+    override(`${shown} is a link owned by something else (${targetOf(linkPath)}): left alone`);
   } else {
-    warn(`${shown} exists and is not a link: left alone, so this package's ${name} is not linked`);
+    override(
+      `${shown} exists and is not a link: left alone, so this package's ${name} is not linked`,
+    );
   }
 }
 
@@ -326,7 +354,7 @@ const leftAlone = [];
 for (const plan of KINDS.map(planKind)) {
   const refused = refusal(plan);
   if (refused !== undefined) {
-    warn(
+    override(
       `${refused}: left alone, since links written through it would not resolve in this repo; make it a real directory to link this package's ${plan.kind}`,
     );
     leftAlone.push(`.claude/${plan.kind}`);
@@ -345,8 +373,17 @@ for (const plan of KINDS.map(planKind)) {
 const counts = plans.map((plan) => `${plan.names.length} ${plan.kind}`).join(" and ") || "nothing";
 const aside = leftAlone.length === 0 ? "" : `; ${leftAlone.join(" and ")} left alone`;
 if (check) {
+  const failures = [];
   if (tally.problems > 0) {
-    fail(`${tally.problems} link(s) out of date: run 'quickdraw-skills link'`);
+    failures.push(`${tally.problems} link(s) out of date: run 'quickdraw-skills link'`);
+  }
+  if (tally.overrides > 0) {
+    failures.push(
+      `${tally.overrides} rule(s) or skill(s) left alone (--strict): remove what holds their place, then run 'quickdraw-skills link'`,
+    );
+  }
+  if (failures.length > 0) {
+    fail(failures.join("; "));
   }
   process.stdout.write(`quickdraw-skills: ${counts} linked and up to date${aside}\n`);
 } else {

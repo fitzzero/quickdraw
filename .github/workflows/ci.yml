@@ -77,9 +77,10 @@ jobs:
 
       # The agent rules and skills linked into .claude/ from
       # @fitzzero/quickdraw-skills (packages/skills) must match the package:
-      # no link missing, stale or dangling.
+      # no link missing, stale or dangling, and (--strict) none replaced by a
+      # file or another package's link.
       - name: Check the quickdraw-skills links
-        run: ./node_modules/.bin/quickdraw-skills link --check
+        run: ./node_modules/.bin/quickdraw-skills link --check --strict
 
       # docs/protocol-v5.md, the wire specification for non-JS clients, is
       # generated from packages/core/src/protocol/envelope.ts and the sources

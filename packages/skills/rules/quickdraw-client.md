@@ -1,15 +1,18 @@
 ---
 paths:
   - "apps/web/**"
-  - "packages/shared/**"
+  - "packages/shared/src/contracts/**"
+  - "packages/shared/src/types/**"
+  - "packages/shared/src/index.ts"
 ---
 
 # quickdraw 5.0: the typed client
 
 > From `@fitzzero/quickdraw-skills` (`quickdraw-skills link`). `paths` follow
 > the quickdraw template: the web app in `apps/web`, contracts in
-> `packages/shared`. Another layout replaces this link with a copy and edits
-> them.
+> `packages/shared/src/contracts`. The shared package's other modules (game
+> logic, math or codec helpers) do not load it. Another layout replaces this
+> link with a copy and edits them.
 
 ## One client, one provider
 
@@ -71,8 +74,11 @@ export function Providers({ children }: { readonly children: React.ReactNode }) 
   `hello.serverId` changes when the server restarts (or the socket lands
   on another node): compare it to tell a new server from a network blip.
 - Sign-in and out in the browser go through the auth routes kit's routes:
-  `authProviders()` lists the sign-ins the API serves (render a button for
-  those only, never from build-time flags), `signInUrl(provider, {
+  `authProviders({ apiUrl: API_URL })` (`GET /auth/providers`) lists the
+  sign-ins the API serves: render a button for those only, never from
+  build-time flags (`NEXT_PUBLIC_ENABLE_MOCK_OAUTH`, say), so turning a
+  provider or the mock on or off on the API needs no web rebuild and the
+  page never offers one the API refuses. `signInUrl(provider, {
 returnTo })` is the provider button's link, `signOut()` and
   `signOutEverywhere()` end the session (they reject when refused); then
   call `connection.close()` and `open()` (or reload), since a socket keeps

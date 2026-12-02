@@ -122,14 +122,14 @@ In `packages/core`: `bun run readme:sync` (README examples, above),
 `bun run protocol:sync` (rewrites `docs/protocol-v5.md` from the protocol's
 sources; `protocol:check` fails when it is stale, and a test does too) and
 `bun run db:generate` (the gitignored test Prisma client; turbo runs it before
-typecheck and test). `quickdraw-skills link --check` (from the root) checks
+typecheck and test). `quickdraw-skills link --check --strict` (from the root) checks
 the committed `.claude/` links; CI runs it. In `examples/godot`:
 `bun run check:godot` runs the GDScript client in Godot 4 (on the PATH, or
 `GODOT`) against a real server, after `bun run build`.
 
 Husky hooks: pre-commit runs `bun run format:check`; pre-push runs
 `bun run typecheck && bun run lint`. Node 24 (`.nvmrc`, `engines`).
-CI (`.github/workflows/ci.yml`) runs the `quickdraw-skills link --check`,
+CI (`.github/workflows/ci.yml`) runs the `quickdraw-skills link --check --strict`,
 `protocol:check` (in `packages/core`), lint, format:check, typecheck, build
 (plus the dist smoke test, publint and arethetypeswrong), test and a secret
 scan on every pull request, whatever its base branch, and on pushes to `main`
@@ -214,8 +214,10 @@ and `.claude/skills/quickdraw-*` are committed symlinks into
 by `quickdraw-skills link` in `prepare`. Edit the files in `packages/skills`,
 never the links; a new rule or skill needs `quickdraw-skills link` and its new
 link committed. The rules' `paths` follow an app's layout (`apps/api/**`,
-`apps/web/**`, `packages/shared/**` from the repo root), which no file of this
-repo matches, so they never load here on their own: when you change how apps
+`apps/web/**`, `packages/shared/src/contracts/**` from the repo root), which
+no file of this repo matches, so they never load here on their own (except
+`quickdraw-testing.md`, whose `packages/**/*.test.ts`, `**/testing.ts` and
+`**/vitest*.config.ts` match this repo's tests and vitest configs): when you change how apps
 use the framework, read the matching `packages/skills/rules/*.md` and keep it,
 the skills and the README accurate. `docs/rfcs/0003-v5.md` section 17 records
 what each 5.0 card actually built.

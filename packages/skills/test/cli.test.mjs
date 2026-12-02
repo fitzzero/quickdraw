@@ -377,3 +377,85 @@ describe("quickdraw-skills link --check", () => {
     assert.equal(existsSync(join(repo.root, ".claude")), false);
   });
 });
+
+describe("quickdraw-skills link --check --strict", () => {
+  it("passes when every link is current", () => {
+    const repo = createRepo();
+    run(repo, ["link"]);
+    const result = run(repo, ["link", "--check", "--strict"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /3 skills and 4 rules linked and up to date/);
+  });
+
+  it("fails on a real file or directory in a rule's or skill's place", () => {
+    const repo = createRepo();
+    run(repo, ["link"]);
+    const ownRule = join(repo.root, ".claude", "rules", "quickdraw-access.md");
+    rmSync(ownRule);
+    writeFileSync(ownRule, "our own rule\n");
+    const ownSkill = join(repo.root, ".claude", "skills", "quickdraw-new-service");
+    rmSync(ownSkill);
+    mkdirSync(ownSkill);
+    writeFileSync(join(ownSkill, "SKILL.md"), "our own\n");
+
+    assert.equal(run(repo, ["link", "--check"]).status, 0);
+    const result = run(repo, ["link", "--check", "--strict"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /quickdraw-access\.md exists and is not a link: left alone/);
+    assert.match(result.stderr, /quickdraw-new-service exists and is not a link: left alone/);
+    assert.match(result.stderr, /2 rule\(s\) or skill\(s\) left alone \(--strict\)/);
+    assert.doesNotMatch(result.stderr, /out of date/);
+    assert.equal(readFileSync(ownRule, "utf8"), "our own rule\n");
+  });
+
+  it("fails on another package's link in a rule's place", () => {
+    const repo = createRepo();
+    run(repo, ["link"]);
+    const rule = join(repo.root, ".claude", "rules", "quickdraw-client.md");
+    rmSync(rule);
+    symlinkSync("../../docs/client-rules.md", rule);
+
+    assert.equal(run(repo, ["link", "--check"]).status, 0);
+    const result = run(repo, ["link", "--check", "--strict"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /quickdraw-client\.md is a link owned by something else/);
+    assert.equal(readlinkSync(rule), "../../docs/client-rules.md");
+  });
+
+  it("fails when .claude/rules is a symlink", () => {
+    const repo = createRepo();
+    const shared = mkdtempSync(join(tmpdir(), "quickdraw-skills-shared-"));
+    repos.push(shared);
+    mkdirSync(join(repo.root, ".claude"));
+    symlinkSync(shared, join(repo.root, ".claude", "rules"));
+    run(repo, ["link"]);
+
+    assert.equal(run(repo, ["link", "--check"]).status, 0);
+    const result = run(repo, ["link", "--check", "--strict"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /\.claude\/rules is a symlink \(to .*\): left alone/);
+    assert.match(result.stderr, /1 rule\(s\) or skill\(s\) left alone \(--strict\)/);
+    assert.deepEqual(readdirSync(shared), []);
+  });
+
+  it("reports links out of date beside what it left alone", () => {
+    const repo = createRepo();
+    mkdirSync(join(repo.root, ".claude", "rules"), { recursive: true });
+    writeFileSync(join(repo.root, ".claude", "rules", "quickdraw-access.md"), "our own\n");
+    const result = run(repo, ["link", "--check", "--strict"]);
+    assert.equal(result.status, 1);
+    assert.match(
+      result.stderr,
+      /6 link\(s\) out of date: run 'quickdraw-skills link'; 1 rule\(s\) or skill\(s\) left alone/,
+    );
+  });
+
+  it("refuses --strict without --check, and changes nothing", () => {
+    const repo = createRepo();
+    const result = run(repo, ["link", "--strict"]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /--strict requires --check/);
+    assert.match(result.stderr, /Usage: quickdraw-skills link/);
+    assert.equal(existsSync(join(repo.root, ".claude")), false);
+  });
+});
