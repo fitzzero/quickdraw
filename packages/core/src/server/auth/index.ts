@@ -9,6 +9,7 @@ export {
   type OAuthTokenResponse,
 } from "./oauth";
 export { discordProvider, getDiscordAvatarUrl, type DiscordUser } from "./discord";
+export { fetchGitHubEmails, githubProvider, type GitHubEmail, type GitHubUser } from "./github";
 export { googleProvider, type GoogleUser } from "./google";
 export {
   createMockOAuthProvider,
@@ -40,11 +41,13 @@ export {
   type AuthRequest,
   type AuthResponse,
   type RequireAuthOptions,
+  type TokenPrecedence,
 } from "./restMiddleware";
 
 // The auth routes kit (RFC 0003 section 12.6): sign-in routes for Google,
-// Discord, the development mock and guests, sessions in the app's store, and
-// the `authenticate` that checks them on every handshake and HTTP call
+// Discord, GitHub, the development mock and guests, sessions in the app's
+// store, and the `authenticate` that checks them on every handshake and HTTP
+// call
 export { createAuthRoutes } from "./routes/createAuthRoutes";
 export type {
   AuthCookieOptions,
@@ -64,6 +67,8 @@ export {
   type SocketAuthOptions,
 } from "./routes/socketAuth";
 export {
+  optionalSession,
+  optionalSessionOf,
   requireSession,
   sessionOf,
   type RequestSession,
@@ -80,6 +85,7 @@ export {
 } from "./routes/sessions";
 export {
   discord,
+  github,
   google,
   mock,
   type AuthProfile,

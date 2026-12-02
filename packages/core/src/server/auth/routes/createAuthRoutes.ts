@@ -2,9 +2,10 @@
 // used to copy, as one Express middleware the app mounts. It assembles the
 // 4.1 helpers (OAuth URL and code exchange, the Google, Discord and mock
 // providers, JWTs, the session cookie, origin validation and the Express rate
-// limits); the app supplies how a profile becomes its user (`onLogin`) and
-// where sessions are stored (`SessionStore`). `socketAuth` authenticates the
-// sessions it issues on the server's sockets and HTTP calls.
+// limits) and GitHub's provider; the app supplies how a profile becomes its
+// user (`onLogin`) and where sessions are stored (`SessionStore`).
+// `socketAuth` authenticates the sessions it issues on the server's sockets
+// and HTTP calls.
 //
 // The routes, under `basePath` (default `/auth`):
 //
@@ -65,7 +66,7 @@ function checkProvider(provider: AuthProvider, seen: Set<string>): void {
   const oauth = typeof authorizeUrl === "function" && typeof profile === "function";
   if (!(kind === "mock" || kind === "guest" || (kind === "oauth" && oauth))) {
     throw new TypeError(
-      'createAuthRoutes: providers are google(), discord(), mock(), guest() or { kind: "oauth", id, authorizeUrl, profile }',
+      'createAuthRoutes: providers are google(), discord(), github(), mock(), guest() or { kind: "oauth", id, authorizeUrl, profile }',
     );
   }
   if (typeof id !== "string" || !PROVIDER_ID.test(id)) {
