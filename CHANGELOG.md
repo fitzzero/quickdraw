@@ -104,7 +104,42 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   `httpServer`. `socket.io` is a peer dependency, so update `engine.io` to
   6.6.12 or later in the app's lockfile as well.
 
-## [5.1.3] - 2026-10-23
+### Lint
+
+- **`no-plain-error-refusal` reads `bearerAuth`'s `loadPrincipal`.** A
+  plain `Error` thrown there reaches the hook `bearerAuth` serves (an MCP
+  registry's `principal`, an `authenticate`) as the server's own failure,
+  answered `INTERNAL`, as one thrown in `socketAuth`'s does. The rule now
+  reports it, with a message of its own: return `null`, or throw
+  `QuickdrawError("UNAUTHENTICATED")`, to refuse the session's user.
+- `no-inline-auth-guard`'s message for a kind check names
+  `initQuickdraw`'s `defaultKinds` beside `kinds`.
+
+### Docs and skills
+
+- **`quickdraw-docs` writes a channel's `requires: { room: { prefix } }`**
+  as "the sending socket in an app room starting with `prefix`", where it
+  wrote "the app room a function of the payload names". With `--services`,
+  a method that declares `claims` gets a line saying the caller's verified
+  claims must also pass its check, which no grant passes. Regenerate the
+  pages of an app that uses either: `--check` reports them as stale.
+- **The agent rules, the skills and the guides teach the new options.**
+  `quickdraw-services.md` covers `defaultKinds`, `bearerAuth`'s
+  `loadPrincipal` and `onCollectionRead` / `otelOnCollectionRead`;
+  `quickdraw-new-service` says when a service leaves `kinds` out;
+  `quickdraw-migrate-v5`, `UPGRADE-PROMPT.md` and `MIGRATION.md` cover
+  `defaultKinds`, `claims`, the `github` provider, `optionalSession`,
+  `tokenPrecedence: "bearer-first"` and the socket rate limiter's
+  `exemptKinds` and `keyBy: "principal"`. `docs/deploying.md` adds
+  `otelOnCollectionRead`, `optionalSession`, `tokenPrecedence` and the
+  per-node rate-limit budgets; `docs/clients.md` replaces the claim that
+  `./client/core`'s live data needs a TanStack `QueryClient` with
+  `liveStoreOf` and the `hold*` functions; the README's export table lists
+  what 5.1.3 and this release added.
+- The 5.1.4 section of this file was headed `[5.1.3]`, a second time; it
+  is now `[5.1.4] - 2026-10-25`, the day 5.1.4 was published.
+
+## [5.1.4] - 2026-10-25
 
 ### Upgrading from 5.1.3
 

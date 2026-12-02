@@ -201,7 +201,12 @@ function methodAccess(name: string, access: AccessInfo | undefined): string[] {
         `${code("rowless")}: every caller the form admits may reach any row its input names, on purpose.`,
       ]
     : [];
-  return [`Access: ${accessFormText(method.access)}.`, ...rowless];
+  const claims = method.claims
+    ? [
+        `${code("claims")}: the caller's verified claims must also pass the method's check, which no grant passes, ${code("Admin")} included.`,
+      ]
+    : [];
+  return [`Access: ${accessFormText(method.access)}.`, ...claims, ...rowless];
 }
 
 function methodSection(

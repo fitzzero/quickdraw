@@ -154,7 +154,10 @@ export const labelService = qd.defineService(labelContract, {
   with `kinds` beside `access` (`kinds: ["user"]`), within the app's
   `initQuickdraw({ kinds })`: never with a check of `ctx.principal.kind` in
   the handler or in a `custom` form. Other kinds get `FORBIDDEN`, whatever
-  their grants (see quickdraw-access.md).
+  their grants (see quickdraw-access.md). When the app sets
+  `initQuickdraw({ kinds, defaultKinds })`, a service for people leaves
+  `kinds` out and takes `defaultKinds`; only a machine's own service (a
+  runner's) names its kind, `kinds: ["runner"]`.
 - A check on the caller's claims (a token's `scope`) is `claims` beside
   `access` (`claims: (claims) => claims?.scope === "triage"`): it adds to
   the form, and no grant passes it. Never write it as `custom`, which

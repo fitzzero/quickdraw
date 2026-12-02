@@ -412,9 +412,11 @@ users on those nodes are missing from presence until they are replaced.
   instance-based billing (CPU always allocated) and keep a minimum instance.
 - **Memorystore for Valkey.** Reach it over Direct VPC egress or a connector,
   on a single-shard instance (or `cluster.client`, above).
-- **Observability.** Turn on `stallWatchdog: true` and
-  `onCall: otelOnCall(...)` (README, "Observability"): a node whose event loop
-  stalls delays every node's access changes.
+- **Observability.** Turn on `stallWatchdog: true`,
+  `onCall: otelOnCall(...)` and
+  `onCollectionRead: otelOnCollectionRead({ meter, tracer })` (README,
+  "Observability"; collection reads never reach `onCall`): a node whose
+  event loop stalls delays every node's access changes.
 - **Shutdown.** On `SIGTERM`, `await server.close()`, then close the Valkey
   clients (`redis.cleanup()`). `close()` disconnects the node's own sockets
   first, while its adapter still reaches the other nodes, so their rooms
@@ -477,8 +479,13 @@ setting no default can make for it.
   covers Socket.IO only. The auth routes and the app's REST routes need
   `app.use(cors({ origin: allowedOrigins, credentials: true }))` with
   explicit origins from the environment, never `origin: true` or `"*"` with
-  credentials. Give the same list to `createAuthRoutes`, `socketAuth` and
-  `requireSession`.
+  credentials. Give the same list to `createAuthRoutes` and `socketAuth`;
+  `requireSession` and `optionalSession` take it from the same `sessions`
+  object, or from `allowedOrigins` of their own. A route that serves
+  bearer tokens (a CLI, a preview) to browsers that may also hold the
+  session cookie sets `tokenPrecedence: "bearer-first"`, so the token
+  decides alone and a bad one is refused (no session, under
+  `optionalSession`), never replaced by the cookie's user.
 - **MCP.** The registry's `principal` hook checks a session against the
   store on every call (`bearerAuth`), never with `verifyJWT` alone, which a
   signed-out session still passes. Pages that call the MCP HTTP routes are
@@ -490,9 +497,13 @@ setting no default can make for it.
   renders, nor the database's own text in its `meta`, which quotes the row.
   A logger of the app's own gets the same summaries. Errors an app's own
   Express middleware passes to `next` are Express's to print.
-- **Connections per client.** Every quickdraw limit is per socket: 600
-  events a minute, 16 queries in flight and 64 waiting, the subscription
-  lanes, the channel buckets. Nothing caps how many sockets one address
+- **Connections per client.** Every quickdraw limit is per socket by
+  default: 600 events a minute, 16 queries in flight and 64 waiting, the
+  subscription lanes, the channel buckets. `rateLimit`'s
+  `keyBy: "principal"` counts a signed-in user's sockets against one event
+  budget, and `exemptKinds` passes trusted machine principals uncounted,
+  but each node counts in its own memory: Valkey shares no budget, so a
+  user with sockets on two nodes has two. Nothing caps how many sockets one address
   opens, so cap concurrent WebSocket connections and handshakes per address
   at the proxy or load balancer (nginx `limit_conn` and `limit_req` on
   `/socket.io/`, Cloud Armor rate rules), and limit the HTTP transport with

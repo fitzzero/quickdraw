@@ -230,6 +230,7 @@ describe("quickdraw-docs", () => {
           payload: z.object({ lobby: z.string() }),
           requires: { room: (payload) => `lobby:${payload.lobby}` },
         },
+        draw: { payload: z.object({ x: z.number() }), requires: { room: { prefix: "doc:" } } },
       },
       events: { joined: { payload: z.object({ userId: z.string() }) } },
     });
@@ -248,6 +249,7 @@ describe("quickdraw-docs", () => {
     expect(page).toContain("a subscription to the row `chatId` names");
     expect(page).toContain("the sending socket in the app room `lounge`");
     expect(page).toContain("the sending socket in the app room a function of the payload names");
+    expect(page).toContain("the sending socket in an app room starting with `doc:`");
     expect(page).toContain("Shown in lists");
     expect(page.startsWith(`${GENERATED_MARKER}\n\n# chatService\n`)).toBe(true);
     expect(page).not.toContain("Served by");
@@ -352,6 +354,11 @@ describe("quickdraw-docs --services (finding F5.3)", () => {
     expect(team).toContain(
       'Access: `{ service: "Admin", entry: "Moderate" }`: a service-wide grant of Admin or more, or Moderate or more on the row `input.id` names.',
     );
+    // A method's claims check: written beside its form, never on a method without one.
+    expect(team).toContain(
+      "Access: `{ service: \"Moderate\" }`: a service-wide grant of Moderate or more.\n\n`claims`: the caller's verified claims must also pass the method's check, which no grant passes, `Admin` included.",
+    );
+    expect(team.match(/`claims`:/g)).toHaveLength(1);
     expect(team).toContain(
       "Access: `custom(check)`: a signed-in caller the service's own check lets through.",
     );
@@ -384,6 +391,7 @@ describe("quickdraw-docs --services (finding F5.3)", () => {
     expect(plain).not.toContain("## Access");
     expect(plain).not.toContain("Access: ");
     expect(plain).not.toContain("Callable by");
+    expect(plain).not.toContain("`claims`");
     // A seed the service computes: known with --services, never "none" without it (finding F6.8).
     expect(plain).not.toContain("computed by the service");
     expect(plain).toContain("none in the contract; the service may compute one");

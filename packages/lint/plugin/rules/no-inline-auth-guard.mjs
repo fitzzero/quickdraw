@@ -155,7 +155,7 @@ export default {
         "Don't check `ctx.principal` by hand: declare it in the method's `access` (`\"authenticated\"`, `{ service }`, `{ entry }`, `{ scope, of, id }` or `custom(fn)`). " +
         "The dispatcher then refuses anonymous callers with `UNAUTHENTICATED` before the handler runs, on every transport, and `ctx.principal` is typed as present.",
       kindGuard:
-        'Don\'t check `ctx.principal.kind` by hand: declare the kinds that may call beside `access`, as `kinds: ["user"]` on the method, on its service, or on `initQuickdraw` for every service. ' +
+        'Don\'t check `ctx.principal.kind` by hand: declare the kinds that may call beside `access`, as `kinds: ["user"]` on the method, on its service, or as `defaultKinds` (or `kinds`) on `initQuickdraw` for every service that declares none. ' +
         "The dispatcher then refuses every other kind with `FORBIDDEN` before the handler runs, on every transport and subscription, whatever its grants.",
     },
     schema: [],

@@ -105,7 +105,12 @@ else. Then work through it in this order, one commit per step:
    it for a lookup open to anyone, else give the method an `entry` form),
    and port each `checkAccess` or `checkEntryACL` override into the
    service's `access` policy (`owner`, `jsonAcl`, `members`, `inherit`,
-   `everyone`, `anyOf`, `resolver`).
+   `everyone`, `anyOf`, `resolver`). An app with machine principals (agent
+   tokens, runners) first gives `initQuickdraw` every kind in `kinds` and
+   the human ones in `defaultKinds` (`defaultKinds: ["user", "agent"]`), so
+   every service stays closed to the machine kinds unless it names them. A
+   4.x check of a token's scope or claims becomes the method's `claims`,
+   never `custom()`, which an `Admin` grant skips.
 3. **Emits** (`[emit]`, `[write]`, `[raw-sql]`, `[lifecycle]`, `[collection]`,
    `[projection]`, `[admin]`, `[kit]`): write through `db` instead of
    `this.create/update/delete`, declare each 4.x collection in its contract
@@ -127,6 +132,11 @@ they update, `MIGRATION.md`, "Running 4.x and 5.0 clients together"). A
 hand-built sign-in, which the codemod leaves alone, moves onto the auth
 routes kit last, with its `Session` table migration (`MIGRATION.md`,
 "Hand-built auth to the auth routes kit"): everyone signs in once more.
+`@fitzzero/quickdraw-core/server/auth` has the providers (`google`,
+`discord`, `github`), `requireSession` for a REST route and
+`optionalSession` for one anonymous callers may call too, and
+`tokenPrecedence: "bearer-first"` on either for a client that sends its own
+bearer token from a browser that may hold the session cookie.
 
 Delete each marker when its item is done, and run the codemod again: it
 changes no code a second time, and rewrites the report from the markers that
