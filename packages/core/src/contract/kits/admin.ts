@@ -7,7 +7,12 @@
 //   export const task = defineContract("taskService", {
 //     entity: taskSchema,
 //     methods: {
-//       ...admin.contract({ entity: taskSchema, filter: ["status"], sort: ["createdAt", "title"] }),
+//       ...admin.contract({
+//         entity: taskSchema,
+//         filter: ["status"],
+//         sort: ["createdAt", "title"],
+//         editable: ["title", "status"],
+//       }),
 //       rename: mutation({ ... }),
 //     },
 //   });
@@ -20,7 +25,8 @@
 // (finding R1.4 of the 5.0.0 review) names the only fields `adminCreate` and
 // `adminUpdate` take, in their checks, their JSON Schema (and so the MCP
 // tools made from it) and their types; without it they take every field but
-// `id` and the timestamps. The entity schema must describe itself as JSON
+// `id` and the timestamps (lint's `quickdraw/require-admin-editable` asks
+// for the list, `editable: []` when an admin edits nothing). The entity schema must describe itself as JSON
 // Schema (Zod 4.2 or later): the fields come from it, so `admin.contract`
 // refuses a schema that cannot.
 //

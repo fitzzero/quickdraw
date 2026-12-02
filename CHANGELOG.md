@@ -132,6 +132,14 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   already did. `oxlint-tsgolint` (0.15.0 or later) is an optional peer
   dependency: install it and lint with `--type-aware` to run the base
   config's `typescript/no-unsafe-*` rules, which oxlint skips without it.
+- **`require-admin-editable`** reports an `admin.contract({ ... })` without
+  an `editable` list. Without one, `adminCreate` and `adminUpdate` write
+  every field the kit shows but `id` and the timestamps, owner and
+  foreign-key columns included, and `adminMeta` marks each of them
+  editable, even when `expose` leaves both writes out. Name the fields an
+  admin may change, or write `editable: []` when there are none. A spread
+  or options built elsewhere are left alone, and so are tests. The base
+  config warns; `oxlint.template.jsonc` makes it an error.
 
 ### Docs and skills
 

@@ -2795,7 +2795,13 @@ export const task = defineContract("taskService", {
   methods: {
     // adminList, adminGet, adminCreate, adminUpdate, adminDelete,
     // adminMeta, adminSubscribers, adminReemit; `expose` picks fewer
-    ...admin.contract({ entity: taskSchema, filter: ["status"], sort: ["ordinal", "title"] }),
+    ...admin.contract({
+      entity: taskSchema,
+      filter: ["status"],
+      sort: ["ordinal", "title"],
+      // the only fields adminCreate and adminUpdate take; `[]` when an admin edits none
+      editable: ["projectId", "title", "status"],
+    }),
   },
 });
 ```
@@ -2814,8 +2820,8 @@ export const taskService = qd.defineService(task, {
       displayName: "Tasks",
       // never shown, returned or written
       hiddenFields: ["notes"],
-      // the only fields adminCreate and adminUpdate write; the rest are read-only
-      editable: ["title", "status"],
+      // the only fields adminCreate and adminUpdate write, the contract's list; the rest are read-only
+      editable: ["projectId", "title", "status"],
       fieldOverrides: { assigneeId: { type: "relation", relationService: "userService" } },
     }),
   },
@@ -2886,7 +2892,7 @@ export function AdminTasks() {
   the model (a key a projection selects with a nested `select`) or a nested
   write (`{ connect }`, `{ update }`) is `VALIDATION`, for every caller: the
   kit writes column values only. A missing row is `NOT_FOUND`.
-- `editable: ["title", "status"]` names the only fields `adminCreate` and
+- `editable: ["projectId", "title", "status"]` names the only fields `adminCreate` and
   `adminUpdate` write: `adminMeta` reports every other field
   `editable: false`, so a generic form leaves it read-only, and a write
   naming one is `VALIDATION` ("is not editable"). Each must be a field the
@@ -2896,7 +2902,11 @@ export function AdminTasks() {
   tools made from it) name only those fields; given to both halves, the
   two lists must name the same fields. Without either list the kit writes
   what it wrote in 5.0.0: every field it shows but `id`, the timestamps and
-  the model's relations, less those an override made read-only. An `editable` list, or a
+  the model's relations, less those an override made read-only, owner and
+  foreign-key columns included: lint's `quickdraw/require-admin-editable`
+  warns on an `admin.contract` without the list (`editable: []` when an
+  admin edits nothing, since `adminMeta` marks every field editable even when
+  `expose` leaves the writes out). An `editable` list, or a
   `fieldOverrides` entry with `editable: true`, that names a relation of the
   model fails when the service is defined.
 - `adminMeta()` returns `{ serviceName, displayName, fields }`, one
