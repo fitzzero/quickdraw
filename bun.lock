@@ -88,7 +88,7 @@
     },
     "packages/codemod": {
       "name": "@fitzzero/quickdraw-codemod",
-      "version": "5.1.4",
+      "version": "5.1.5",
       "bin": {
         "quickdraw-codemod": "./bin/cli.mjs",
       },
@@ -115,7 +115,7 @@
     },
     "packages/core": {
       "name": "@fitzzero/quickdraw-core",
-      "version": "5.1.4",
+      "version": "5.1.5",
       "bin": {
         "quickdraw-docs": "dist/cli/quickdraw-docs.js",
       },
@@ -191,7 +191,7 @@
     },
     "packages/lint": {
       "name": "@fitzzero/quickdraw-lint",
-      "version": "5.1.4",
+      "version": "5.1.5",
       "bin": {
         "quickdraw-lint": "./bin/quickdraw-lint.mjs",
       },
@@ -209,7 +209,7 @@
     },
     "packages/skills": {
       "name": "@fitzzero/quickdraw-skills",
-      "version": "5.1.4",
+      "version": "5.1.5",
       "bin": {
         "quickdraw-skills": "./bin/cli.mjs",
       },
