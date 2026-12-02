@@ -1,14 +1,16 @@
 ---
 paths:
   - "apps/api/**"
-  - "packages/shared/**"
+  - "packages/shared/src/contracts/**"
+  - "packages/shared/src/index.ts"
 ---
 
 # quickdraw 5.0: access control
 
 > From `@fitzzero/quickdraw-skills` (`quickdraw-skills link`). `paths` follow
-> the quickdraw template: contracts in `packages/shared`, the server in
-> `apps/api`. Another layout replaces this link with a copy and edits them.
+> the quickdraw template: contracts in `packages/shared/src/contracts`, the
+> server in `apps/api`. The shared package's other modules do not load it.
+> Another layout replaces this link with a copy and edits them.
 
 Access is declared, never coded inline, and everything fails closed: a
 method without `access` does not compile, and a missing row, a missing id, an
@@ -93,6 +95,14 @@ throw ...`; `no-inline-auth-guard` reports it) or in a `custom` form:
   `kinds: ["user"]`), where `custom` would have to check the row by hand.
   A check on a claim, such as a token's `scope`, is `claims`, never
   `custom` (below).
+- The users service's admin writes are for humans: give `adminCreate`,
+  `adminUpdate` and `adminDelete` (above all with
+  `admin.handlers(user, { grants: true })`) `kinds: ["user"]` by spreading
+  each of the kit's entries (with `const userAdmin = admin.handlers(...)`,
+  `adminUpdate: { ...userAdmin.adminUpdate, kinds: ["user"] }`), and leave
+  them out of the MCP bridge (`createMcpRegistry({ exclude })`).
+  An `"agent"` acting for an admin then cannot raise its own grants or
+  delete users: a service-wide `Admin` grant does not pass `kinds`.
 
 ## A requirement on the caller's claims
 

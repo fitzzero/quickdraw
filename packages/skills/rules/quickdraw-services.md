@@ -1,14 +1,18 @@
 ---
 paths:
   - "apps/api/**"
-  - "packages/shared/**"
+  - "packages/shared/src/contracts/**"
+  - "packages/shared/src/types/**"
+  - "packages/shared/src/index.ts"
 ---
 
 # quickdraw 5.0: contracts and services
 
 > From `@fitzzero/quickdraw-skills` (`quickdraw-skills link`). `paths` follow
-> the quickdraw template: contracts in `packages/shared`, the server in
-> `apps/api`. Another layout replaces this link with a copy and edits them.
+> the quickdraw template: contracts in `packages/shared/src/contracts`, the
+> server in `apps/api`. The shared package's other modules (game logic, math
+> or codec helpers) do not load it. Another layout replaces this link with a
+> copy and edits them.
 
 ## The contract comes first
 
@@ -227,6 +231,33 @@ allowedOrigins)`, and checks it with `liveSession`; `auth.token` holds
   `no-plain-error-refusal` reports one thrown in a hook written where the
   registry is made.
 
+## Sign-in and boot fail closed
+
+The auth routes kit signs a user in; the app's `onLogin` decides which
+`User` that is, and the app's boot decides whether it may serve at all.
+Both refuse rather than guess:
+
+- `onLogin(profile, provider)` links a sign-in to an existing `User` by
+  email only when `profile.emailVerified === true`. An unverified profile
+  gets a user of its own, keyed by `providerAccountId`, with a placeholder
+  email that routes nowhere (`<providerAccountId>@<provider>.local`), and
+  never matches `ADMIN_EMAILS` or any other list that grants by email.
+  Otherwise whoever adds a victim's address, unverified, to a provider
+  account signs in as the victim.
+- A write that changes a user's `email` (the admin kit's `adminUpdate`,
+  through `prepare` or `onWrite`, or the app's own profile method) sets
+  `emailVerified: false` in the same write, unless that write verifies the
+  new address.
+- Boot refuses to start whenever `NODE_ENV` is neither `"development"` nor
+  `"test"` (an unset `NODE_ENV` or `"staging"` is strict, never lenient)
+  and any of these holds: `ENABLE_MOCK_OAUTH` or `ENABLE_DEV_CREDENTIALS`
+  is on, `JWT_SECRET` is missing or a fallback, `API_URL` is missing while
+  an allowed origin is not on localhost, or `TRUST_PROXY=true`. Read
+  `TRUST_PROXY` as a hop count (`0`, `1`, `2`, ...) for Express's
+  `trust proxy`, never as a boolean: `true` trusts every hop, so any
+  caller sets its own IP (and slips the rate limits). Throw at startup
+  naming the variable; never log a warning and serve.
+
 ## Writes are tracked; frames are derived
 
 Entity frames, collection deltas and change topics are computed from the
@@ -251,6 +282,13 @@ writes made through `db`, after the response is sent:
   your own, nor a re-export from your own module. A
   `db` declared `PrismaClient` (a lazy `Proxy`, say) carries no mark:
   declare it `Tracked<PrismaClient>` to pass it to such a helper.
+- Make `db` that lazy `Proxy` when a build imports the services without a
+  database: `quickdraw-docs --services` in CI or a build step then loads
+  them with no `DATABASE_URL`, and the client is made at its first query.
+- Prisma 7's `prisma migrate dev` no longer runs `prisma generate`: give
+  the database package a `db:generate` script and make its build depend on
+  it in `turbo.json` (`"@project/db#build": { "dependsOn": ["db:generate"] }`),
+  or a fresh clone builds against a missing client.
 - Background work a handler starts and does not await (a push sent after
   the reply) runs in `qd.run(fn, { detached: true })`: a unit of its own,
   flushed when `fn` settles. Without `detached` it joins the handler's unit,
@@ -329,7 +367,9 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   `admin.contract` too, so the input schemas and MCP tools name only those):
   every other field is read-only, and a write naming one is `VALIDATION`.
   Without it the kit writes every field it shows but `id` and the
-  timestamps, owner and foreign-key columns included. No kit ever writes a
+  timestamps, owner and foreign-key columns included, and lint's
+  `quickdraw/require-admin-editable` reports an `admin.contract` without
+  the list: write `editable: []` when an admin edits nothing. No kit ever writes a
   relation field or a nested write (`{ connect }`, `{ update }`): either is
   `VALIDATION`, whoever the caller, and `adminMeta` shows a relation field
   (one a projection selects with a nested select) as read-only.

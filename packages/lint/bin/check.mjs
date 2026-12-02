@@ -47,7 +47,9 @@ Options:
       --plugin <name>       the name the quickdraw plugin is loaded under (default: quickdraw)
   -h, --help                show this help
 
-Every other option and every path goes to oxlint as given (-c, --fix, ...).
+Every other option and every path goes to oxlint as given (-c, --fix,
+--type-aware, ...). --type-aware runs the type-aware rules (the base config's
+typescript/no-unsafe-*); it needs oxlint-tsgolint installed.
 `;
 
 /** oxlint's options that take a value, so the value is not taken for a path. */

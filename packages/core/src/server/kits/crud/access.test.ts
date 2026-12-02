@@ -6,9 +6,8 @@
 
 import { describe, expect, it } from "vitest";
 import { defineContract } from "../../../index";
-import { describeAccessMatrix } from "../../../testing/index";
+import { createTestApp, describeAccessMatrix, type TestApp } from "../../../testing/index";
 import { projectContract, projectService, qd } from "../../emit/__tests__/live";
-import { createTestApp, type TestApp } from "../../../testing/index";
 import { crud, custom, inherit } from "../../index";
 import { rowLevel } from "./access";
 import { addTasks, as, kitApp, taskContract, taskEntity } from "./__tests__/fixture";

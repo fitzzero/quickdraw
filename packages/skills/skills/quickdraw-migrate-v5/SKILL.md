@@ -132,7 +132,8 @@ guide's sections as the report sends you to them.
 5. **Check**: `quickdraw-lint check` (`no-v4-api` lists every 4.x API left,
    with its replacement; `no-todo-schema` every placeholder; `prefer-kit`
    every hand-written method a kit implements; `require-describe` every
-   member without a `describe`), the typecheck, the tests,
+   member without a `describe`; `require-admin-editable` every
+   `admin.contract` without an `editable` list), the typecheck, the tests,
    and the running app (a change from a second session arrives live).
 
 Done when the report says nothing is left to review, lint is clean without

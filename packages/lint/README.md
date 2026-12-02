@@ -34,6 +34,44 @@ app's relaxed budgets) are `**/`-prefixed, so they apply whether lint runs
 from the app's root or from each package directory. The plugin runs on
 oxlint 1.52 or later.
 
+The web app (`**/apps/web/**`) needs no explicit return types. React
+components (`*.tsx`, `*.jsx`) also have no size or dependency budgets, but
+the web app's plain `.ts` modules (hooks, stores, helpers) keep
+`max-lines` (500), `max-lines-per-function` (80) and
+`import/max-dependencies` (10). The base config also warns on
+`import/no-duplicates` and on `import/no-cycle` (a cycle of `import type`
+alone is no cycle at run time, so it is not reported).
+
+### Type-aware rules
+
+The base config turns on five rules that need types:
+`typescript/no-unsafe-assignment`, `no-unsafe-call`,
+`no-unsafe-member-access`, `no-unsafe-return` and `no-unsafe-argument`.
+oxlint runs them only with `--type-aware`, through `oxlint-tsgolint` (an
+optional peer dependency). Without the flag, oxlint skips them and reports
+nothing for them.
+
+```bash
+bun add -d oxlint-tsgolint
+```
+
+```jsonc
+// package.json: pass --type-aware to the lint and the baseline alike
+{
+  "scripts": {
+    "lint": "quickdraw-lint check --type-aware -c .oxlintrc.json .",
+    "lint:baseline": "quickdraw-lint baseline --type-aware -c .oxlintrc.json",
+  },
+}
+```
+
+`quickdraw-lint check` passes `--type-aware` to oxlint like every other
+oxlint option. `quickdraw-lint baseline` takes `--type-aware`,
+`--type-check` and `--tsconfig <file>` and passes them to oxlint too. Write
+the baseline with the same options the app lints with: a baseline written
+without `--type-aware` records none of the type-aware rules' violations, so
+`check --type-aware` reports all of them.
+
 ## Rules
 
 Every rule is syntactic: oxlint's JS plugins see one file's syntax and no
@@ -63,30 +101,36 @@ correct code; each rule's file says what it leaves alone.
 | `prefer-kit`                                                                   | a method written by hand that a kit implements (`get`, `list`, `create`, `search`, `share`, `adminList`, or `getTask`, `listTasks`, `createTask`, `updateTask`, `deleteTask` for model `"task"`; `remove` only on a membership model or beside another sharing method) in a `defineService` whose `model` is a string (or a `const` of one) and whose `methods` spread no kit (a spread variable or call counts as one), or that duplicates what a kit spread beside it serves (`crud.handlers`' `access` literal names, `search` for `search.handlers`, every admin method for `admin.handlers`); a `// quickdraw: hand-written because <reason>` comment above it keeps it quiet | everywhere but tests   |
 | `no-todo-schema`                                                               | `todoSchema()`, the placeholder schema the 4.x migration (`@fitzzero/quickdraw-codemod`) leaves where a method had none: it validates nothing; as a `query()` or `mutation()` input without `keys`, it also hides the input's keys from `defineService`'s id-reach (rowless) check, and the message says so                                                                                                                                                                                                                                                                                                                                                                        | everywhere             |
 | `require-describe`                                                             | a contract member without a `describe`: the contract (`defineContract`), each `query` and `mutation`, collection, stream, channel and event, written as an object literal (a spread or a definition built elsewhere is left alone), and a static `describe` under `minWords` words (default 3); the MCP bridge describes a method's tool with it and `quickdraw-docs` leads each section with it                                                                                                                                                                                                                                                                                   | everywhere but tests   |
+| `require-admin-editable`                                                       | an `admin.contract({ ... })` object literal without `editable`: the admin kit's writes then take every field it shows but `id` and the timestamps (owner and foreign-key columns included) and `adminMeta` marks them editable, even when `expose` leaves the writes out; name the fields, or `editable: []` for none (a spread or options built elsewhere are left alone)                                                                                                                                                                                                                                                                                                         | everywhere but tests   |
 | `no-unused-baseline`                                                           | an allowance in the baseline file that no violation uses any more (below)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | baselined files        |
 | `no-raw-button-strings`, `no-raw-tooltip-strings`, `no-raw-typography-strings` | raw strings in MUI `Button`, `Typography` and `Tooltip` titles (`oxlint.template.jsonc`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `*.tsx`, `*.jsx`       |
 
 The base config turns on all but the last three, at `error`, except
-`no-unused-baseline`, `no-todo-schema`, `prefer-kit`, `require-describe` and
-`no-plain-error-refusal`, which warn. A warning never fails an upgrade's lint; once an app has no
+`no-unused-baseline`, `no-todo-schema`, `prefer-kit`, `require-describe`,
+`require-admin-editable` and `no-plain-error-refusal`, which warn. A warning never fails an upgrade's lint; once an app has no
 reports left from one, it can set the rule to `"error"` in its own config
 (`"quickdraw/require-describe": "error"`, say) so new code cannot add any.
-`oxlint.template.jsonc` extends the base and adds the last three.
+`oxlint.template.jsonc` extends the base, adds the last three and makes
+`require-admin-editable` an error.
 
 ### Which files a rule checks
 
 A rule about one layer checks only that layer's files. The defaults follow the
 template's layout. The rules scoped to services, jobs and routes,
-`no-raw-socket`, `prefer-kit` and `require-describe` skip tests (`__tests__/`, `test/`, `tests/`, `*.test.*`,
+`no-raw-socket`, `prefer-kit`, `require-describe` and `require-admin-editable` skip tests (`__tests__/`, `test/`, `tests/`, `*.test.*`,
 `*.spec.*`), which seed, inspect and probe on purpose; the other rules check
 tests too.
 
-| Layer       | Globs                                    |
-| ----------- | ---------------------------------------- |
-| services    | `**/services/**`                         |
-| jobs        | `**/jobs/**`                             |
-| routes      | `**/routes/**`, `**/routes.*`            |
-| client code | `**/*.tsx`, `**/*.jsx`, `**/apps/web/**` |
+| Layer       | Globs                                                    |
+| ----------- | -------------------------------------------------------- |
+| services    | `**/services/**`                                         |
+| jobs        | `**/jobs/**`                                             |
+| routes      | `**/routes/**`, `**/routes.*`, `**/rest/**`, `**/rest.*` |
+| client code | `**/*.tsx`, `**/*.jsx`, `**/apps/web/**`                 |
+
+Auth code (`apps/api/src/auth/**`) and the MCP setup are in none of these
+layers: a session store, a guest sign-in or a grants loader uses the
+untracked client on purpose.
 
 Client code is also any file that imports `@tanstack/react-query`,
 `socket.io-client` or `@fitzzero/quickdraw-core/client`, so a hook in a
@@ -150,7 +194,8 @@ bunx quickdraw-lint baseline -c .oxlintrc.json   # writes .quickdraw-lint-baseli
 ```
 
 `quickdraw-lint baseline` runs oxlint with your config (`-c` to pick one;
-paths after the options, the current directory by default) and records a
+`--type-aware` for the type-aware rules, above; paths after the options, the
+current directory by default) and records a
 fingerprint for every violation it reports: the rule, the file, and a hash
 of the violating line's trimmed text. A violation is then reported only when
 its fingerprint is not recorded, or occurs more often than recorded. So

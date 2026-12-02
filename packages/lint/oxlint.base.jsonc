@@ -60,6 +60,10 @@
     "no-promise-executor-return": "error",
     "eqeqeq": "error",
     "import/max-dependencies": ["error", { "max": 10 }],
+    // Warnings so an upgrade never breaks lint. A cycle of `import type` alone
+    // is no cycle at run time.
+    "import/no-duplicates": "warn",
+    "import/no-cycle": ["warn", { "ignoreTypes": true }],
 
     // Complexity budgets: keep units small enough to reason about (and small
     // enough for focused AI edits).
@@ -74,9 +78,10 @@
     // The quickdraw rules. A rule about one layer checks only that layer's
     // files, through its own `files` and `ignore` options; the defaults follow
     // the template's layout (services in `**/services/**`, jobs in
-    // `**/jobs/**`, routes in `**/routes/**` and `**/routes.*`, client code in
-    // `**/*.tsx`, `**/*.jsx` and `**/apps/web/**` plus any file importing
-    // TanStack Query, the Socket.IO client or quickdraw's client, tests
+    // `**/jobs/**`, routes in `**/routes/**`, `**/routes.*`, `**/rest/**` and
+    // `**/rest.*`, client code in `**/*.tsx`, `**/*.jsx` and `**/apps/web/**`
+    // plus any file importing TanStack Query, the Socket.IO client or
+    // quickdraw's client, tests
     // skipped where they write or read data directly). Another layout passes
     // `files`, e.g.
     //   "quickdraw/no-unbounded-read": ["error", { "files": ["**/server/services/**"] }]
@@ -115,6 +120,9 @@
     "quickdraw/no-raw-socket": "error",
     // A hand-written method a kit implements, in a service that uses no kit.
     "quickdraw/prefer-kit": "warn",
+    // admin.contract without an editable list: the admin kit's writes take every field of the
+    // entity, owner and foreign-key columns included. A warning so an upgrade never breaks lint.
+    "quickdraw/require-admin-editable": "warn",
     // Every 4.x API 5.0 removed, with its replacement.
     "quickdraw/no-v4-api": "error",
     // The migration's placeholder schema, until a real schema replaces it.
@@ -124,9 +132,19 @@
     "quickdraw/require-describe": "warn",
   },
   "overrides": [
-    // Client/React code: relax server-oriented strictness.
+    // The web app: relax server-oriented strictness. Its plain .ts modules
+    // (hooks, stores, helpers) keep the size and dependency budgets.
     {
-      "files": ["**/apps/web/**", "**/*.tsx"],
+      "files": ["**/apps/web/**"],
+      "rules": {
+        "typescript/explicit-function-return-type": "off",
+        "import/no-unassigned-import": "off",
+        "no-warning-comments": "off",
+      },
+    },
+    // React components, wherever they live: no size or dependency budgets.
+    {
+      "files": ["**/*.tsx", "**/*.jsx"],
       "rules": {
         "typescript/explicit-function-return-type": "off",
         "jsx_a11y/no-autofocus": "off",

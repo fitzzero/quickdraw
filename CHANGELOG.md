@@ -114,6 +114,32 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   `QuickdrawError("UNAUTHENTICATED")`, to refuse the session's user.
 - `no-inline-auth-guard`'s message for a kind check names
   `initQuickdraw`'s `defaultKinds` beside `kinds`.
+- **Routes include `rest`.** The route rules (`no-prisma-in-routes`) and
+  the server rules (`no-untracked-write`, `no-raw-sql-write`,
+  `no-manual-emit`, `no-db-call-in-loop`, `no-emit-in-loop`,
+  `no-load-then-filter`) now check `**/rest/**` and `**/rest.*` by default:
+  the template's `apps/api/src/rest.ts` and a service's
+  `services/<name>/rest.ts`. Auth code stays out of them.
+- **The web app's plain `.ts` modules keep their size budgets.**
+  `oxlint.base.jsonc` lifts `max-lines`, `max-lines-per-function` and
+  `import/max-dependencies` for React components (`*.tsx`, `*.jsx`) only,
+  no longer for every file under `apps/web`. Run `quickdraw-lint baseline`
+  to adopt the new reports without fixing them first.
+- **`import/no-duplicates` and `import/no-cycle` warn** in the base config.
+  `import/no-cycle` ignores cycles of `import type` alone.
+- **`quickdraw-lint baseline` takes `--type-aware`**, `--type-check` and
+  `--tsconfig <file>` and passes them to oxlint, as `quickdraw-lint check`
+  already did. `oxlint-tsgolint` (0.15.0 or later) is an optional peer
+  dependency: install it and lint with `--type-aware` to run the base
+  config's `typescript/no-unsafe-*` rules, which oxlint skips without it.
+- **`require-admin-editable`** reports an `admin.contract({ ... })` without
+  an `editable` list. Without one, `adminCreate` and `adminUpdate` write
+  every field the kit shows but `id` and the timestamps, owner and
+  foreign-key columns included, and `adminMeta` marks each of them
+  editable, even when `expose` leaves both writes out. Name the fields an
+  admin may change, or write `editable: []` when there are none. A spread
+  or options built elsewhere are left alone, and so are tests. The base
+  config warns; `oxlint.template.jsonc` makes it an error.
 
 ### Docs and skills
 
@@ -138,6 +164,35 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   what 5.1.3 and this release added.
 - The 5.1.4 section of this file was headed `[5.1.3]`, a second time; it
   is now `[5.1.4] - 2026-10-25`, the day 5.1.4 was published.
+- **The agent rules teach what every app built on the template needs for
+  sign-in and boot.** `quickdraw-services.md` gains "Sign-in and boot fail
+  closed": `onLogin` links by email only when `profile.emailVerified` is
+  true, an email change resets `emailVerified`, and boot refuses mock or
+  development sign-ins, a missing or fallback `JWT_SECRET`, a missing
+  `API_URL` and a boolean `TRUST_PROXY` whenever `NODE_ENV` is neither
+  `development` nor `test`. It also covers Prisma 7's `migrate dev`, which
+  no longer generates the client, and a lazy `db` for
+  `quickdraw-docs --services` without a database. `quickdraw-access.md`
+  keeps the users service's admin writes to `kinds: ["user"]` and out of
+  the MCP bridge; `quickdraw-client.md` reads the sign-ins from
+  `authProviders({ apiUrl })`, never build-time flags;
+  `quickdraw-testing.md` warns that `snapshotAccessMatrix`'s made inputs
+  can pin `NOT_FOUND` where access says `"ok"`. An app's local copies of
+  these rules can go.
+- **The rules load for fewer shared files.** `quickdraw-services.md`,
+  `quickdraw-access.md` and `quickdraw-client.md` load for
+  `packages/shared/src/contracts/**` and `packages/shared/src/index.ts`
+  (services and client also `packages/shared/src/types/**`), no longer for
+  every file in `packages/shared`, so the shared package's game logic and
+  helpers no longer pull in about 1,150 lines of rules.
+  `quickdraw-testing.md` also loads for `packages/**/*.test.ts`,
+  `**/testing.ts` and `**/vitest*.config.ts`.
+- **`quickdraw-skills link --check --strict`** also fails when a rule or
+  skill is not linked because a real file or directory, another package's
+  link, or a symlinked `.claude` or `.claude/<kind>` holds its place.
+  Plain `--check` still passes there with a warning, since that is how an
+  app keeps its own version of a rule. `--strict` without `--check` is a
+  usage error (exit 2). This repo's CI runs `--check --strict`.
 
 ## [5.1.4] - 2026-10-25
 

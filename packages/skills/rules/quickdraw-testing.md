@@ -5,13 +5,17 @@ paths:
   - "apps/**/__tests__/**"
   - "apps/**/__budgets__/**"
   - "apps/**/__access__/**"
+  - "packages/**/*.test.ts"
+  - "**/testing.ts"
+  - "**/vitest*.config.ts"
 ---
 
 # quickdraw 5.0: testing
 
 > From `@fitzzero/quickdraw-skills` (`quickdraw-skills link`). `paths` follow
 > the quickdraw template: integration tests in `apps/*/src/__tests__/`, unit
-> tests beside the code. Another layout replaces this link with a copy and
+> tests beside the code (in `packages/*` too), test helpers in a
+> `testing.ts`, and vitest configs. Another layout replaces this link with a copy and
 > edits them; when the app's own rules name other paths, theirs win.
 
 Test through the real server: the same dispatcher, access engine, tracked
@@ -143,6 +147,13 @@ expect(report.inconclusive).toEqual([]);
   `inputs: (ref, board) => ...` (`ref.service`, `ref.method`, `ref.row`).
   Cells never called are `VALIDATION` and listed in `report.inconclusive`:
   keep it empty.
+- A made input passes a dummy string (`"a"`) for every other id, which an
+  `entry` or `service` form lets through, and the handler then fails on it
+  with `NOT_FOUND` or `VALIDATION` (an `invite` or `share` naming a user
+  that does not exist). The snapshot then pins that code where access says
+  `"ok"`, and nothing lists the cell as inconclusive: read every
+  `NOT_FOUND` and `VALIDATION` cell of an allowed principal, and give such
+  methods a real target from the seed with `inputs: (ref, seeded) => ...`.
 - A changed cell fails, saying whether it opens or closes access. When the
   change is meant, rerun with `QD_UPDATE_ACCESS_SNAPSHOT=1` and commit the
   file; never set it in CI, which also fails a missing file and added or
