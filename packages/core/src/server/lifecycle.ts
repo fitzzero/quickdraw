@@ -3,7 +3,7 @@
 // `close()` is called, the opt-in signal handlers, and the opt-in event-loop
 // stall watchdog (`observability/stallWatchdog.ts`).
 
-import type { Server as HttpServer } from "node:http";
+import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Logger } from "../contract/logger";
 import { startTrackedModelsCheck } from "./access/trackedModels";
 import {
@@ -45,6 +45,59 @@ export function watchSignals(close: () => Promise<void>, logger: Logger): () => 
   return () => {
     process.off("SIGTERM", onSignal);
     process.off("SIGINT", onSignal);
+  };
+}
+
+/** The servers {@link guardUpgradeSockets} watches, so one shared by two setups is watched once. */
+const GUARDED_UPGRADE_SERVERS = new WeakSet<HttpServer>();
+/** The upgrade sockets given an `"error"` listener already. */
+const GUARDED_UPGRADE_SOCKETS = new WeakSet<object>();
+
+/** An upgrade's socket, as far as the guard needs it (a `Duplex`). */
+interface UpgradeSocket {
+  on(event: "error", listener: (error: Error) => void): unknown;
+}
+
+/**
+ * Gives every socket `httpServer` hands an `"upgrade"` listener an
+ * `"error"` listener, which logs at debug. Returns the function that stops,
+ * once `close()` runs or the start fails.
+ *
+ * Defense in depth for GHSA-v775-f652-7rv6 (CVE-2026-137200): with
+ * `engine.io < 6.6.12`, which an app's lockfile may still resolve
+ * (`socket.io` is a peer dependency), an `Upgrade: websocket` request to a
+ * path other than Socket.IO's, reset before engine.io's 1,000 ms destroy
+ * timer, emits `"error"` on a socket nothing listens on and crashes the
+ * process. Keep it after upgrading: it costs one listener per upgrade. It
+ * never writes to or destroys the socket: engine.io (or `ws`) owns
+ * Socket.IO's upgrades, and its timer closes the others.
+ */
+export function guardUpgradeSockets(httpServer: HttpServer, logger: Logger): () => void {
+  if (GUARDED_UPGRADE_SERVERS.has(httpServer)) {
+    return () => undefined;
+  }
+  GUARDED_UPGRADE_SERVERS.add(httpServer);
+  const onUpgrade = (_req: IncomingMessage, socket: UpgradeSocket): void => {
+    if (GUARDED_UPGRADE_SOCKETS.has(socket)) {
+      return;
+    }
+    GUARDED_UPGRADE_SOCKETS.add(socket);
+    socket.on("error", (error: Error) => {
+      logger.debug("Ignored error on HTTP upgrade socket", {
+        category: "quickdraw.server",
+        error: error.message,
+      });
+    });
+  };
+  httpServer.on("upgrade", onUpgrade);
+  let stopped = false;
+  return () => {
+    if (stopped) {
+      return;
+    }
+    stopped = true;
+    httpServer.off("upgrade", onUpgrade);
+    GUARDED_UPGRADE_SERVERS.delete(httpServer);
   };
 }
 
