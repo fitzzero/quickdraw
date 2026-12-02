@@ -4727,7 +4727,10 @@ optional peer dependency, and only this entry imports it):
 
 ```ts
 import { metrics, trace } from "@opentelemetry/api";
-import { otelOnCall } from "@fitzzero/quickdraw-core/server/otel";
+import { otelOnCall, otelOnCollectionRead } from "@fitzzero/quickdraw-core/server/otel";
+
+const meter = metrics.getMeter("api");
+const tracer = trace.getTracer("api");
 
 export const server = qd.createServer({
   app,
@@ -4735,7 +4738,9 @@ export const server = qd.createServer({
   db,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
-  onCall: otelOnCall({ meter: metrics.getMeter("api"), tracer: trace.getTracer("api") }),
+  onCall: otelOnCall({ meter, tracer }),
+  // qd:col:sub and qd:col:items are not calls: they have their own hook
+  onCollectionRead: otelOnCollectionRead({ meter, tracer }),
 });
 ```
 
@@ -4754,6 +4759,32 @@ is also a server span named `service.method`, with an error status for
 `INTERNAL` and `TIMEOUT`. With or without either, calls slower than `slowMs`
 (default 1 s) or larger than `maxResponseBytes` (default 1 MiB) log at
 `warn`.
+
+Collection reads (`qd:col:sub` and `qd:col:items`) are not calls, so they
+never reach `onCall`. `createServer({ onCollectionRead })` (and
+`createDispatcher`) receives a `CollectionReadRecord` for each one once its
+reply was sent: `service`, `collection`, `scope`, `kind` (`"sub"`, `"resume"`
+for a `since`, `"items"`), `cursor`, `resumed` (answered from the delta
+buffer), `outcome`, `durationMs`, `queueMs` (the wait for a slot in the
+socket's lane of subscription work), `bytes`, `itemCount` (deltas, for a
+resumed read) and, on a page with an index, `indexCount` or
+`indexTruncated`. `onCollectionReadStart` receives the same `requestId`
+when the read arrives, before it waits, to count reads in flight. `known`
+is false when the server serves no such collection: the names come from the
+client's frame. What either hook throws is logged and ignored.
+`otelOnCollectionRead({ meter, tracer })` records them:
+
+| Instrument                           | Kind      | Unit     |
+| ------------------------------------ | --------- | -------- |
+| `quickdraw.collection.reads`         | counter   | `{read}` |
+| `quickdraw.collection.duration`      | histogram | `s`      |
+| `quickdraw.collection.response.size` | histogram | `By`     |
+
+Every point carries `quickdraw.service`, `quickdraw.collection` (`_unknown`
+when `known` is false), `quickdraw.kind`, `quickdraw.resumed` and
+`quickdraw.outcome`, never the scope, which has a value per row. A span,
+`service.collection.kind`, carries the scope, the queue wait, the size and
+the item count.
 
 ## API docs from contracts
 

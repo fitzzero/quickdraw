@@ -1,6 +1,7 @@
 // The OpenTelemetry bridge (`otel.ts`, `./server/otel`): each completion
 // record becomes one point per instrument, with the call's service, method,
-// outcome and transport, and with a tracer one server span.
+// outcome and transport, and with a tracer one server span. Collection reads
+// (`otelOnCollectionRead`) the same, on their own instruments.
 
 import type { Attributes, Span, SpanOptions, Tracer } from "@opentelemetry/api";
 import {
@@ -13,8 +14,8 @@ import {
 import { afterEach, describe, expect, it } from "vitest";
 import { alice, db, qd, task, taskDefaults } from "../__tests__/fixtures";
 import { createDispatcher } from "../dispatcher";
-import type { CallRecord } from "../pipeline/metrics";
-import { otelOnCall, UNKNOWN_METHOD } from "./otel";
+import type { CallRecord, CollectionReadRecord } from "../pipeline/metrics";
+import { otelOnCall, otelOnCollectionRead, UNKNOWN_METHOD } from "./otel";
 
 /** A reader that collects on demand, in memory. */
 class TestReader extends MetricReader {
@@ -194,5 +195,124 @@ describe("otelOnCall", () => {
 
   it("needs a meter or a tracer", () => {
     expect(() => otelOnCall({})).toThrow("otelOnCall: pass a meter, a tracer, or both");
+  });
+});
+
+function read(overrides: Partial<CollectionReadRecord> = {}): CollectionReadRecord {
+  return {
+    requestId: "req-2",
+    service: "taskService",
+    collection: "board",
+    scope: "project-1",
+    kind: "sub",
+    cursor: false,
+    known: true,
+    resumed: false,
+    outcome: "ok",
+    durationMs: 30,
+    queueMs: 4,
+    bytes: 2048,
+    itemCount: 50,
+    indexCount: 120,
+    ...overrides,
+  };
+}
+
+const readAttributes: Attributes = {
+  "quickdraw.service": "taskService",
+  "quickdraw.collection": "board",
+  "quickdraw.kind": "sub",
+  "quickdraw.resumed": false,
+  "quickdraw.outcome": "ok",
+};
+
+describe("otelOnCollectionRead", () => {
+  it("records one point per instrument, hides unknown collections, and never records the scope", async () => {
+    const { meter, collect } = meterWithReader();
+    const onRead = otelOnCollectionRead({ meter });
+    onRead(read());
+    onRead(
+      read({
+        service: "anything",
+        collection: "aClientMadeUp",
+        known: false,
+        outcome: "NOT_FOUND",
+        bytes: 90,
+        itemCount: 0,
+        indexCount: undefined,
+      }),
+    );
+    onRead(read({ kind: "items", bytes: 0 }));
+    const metrics = await collect();
+    expect([...metrics.keys()].sort()).toEqual([
+      "quickdraw.collection.duration",
+      "quickdraw.collection.reads",
+      "quickdraw.collection.response.size",
+    ]);
+    const unknown = {
+      ...readAttributes,
+      "quickdraw.service": UNKNOWN_METHOD,
+      "quickdraw.collection": UNKNOWN_METHOD,
+      "quickdraw.outcome": "NOT_FOUND",
+    };
+    const items = { ...readAttributes, "quickdraw.kind": "items" };
+    const reads = metrics.get("quickdraw.collection.reads");
+    expect(reads?.descriptor).toMatchObject({ unit: "{read}" });
+    expect(reads?.dataPoints.map((point) => [point.attributes, point.value])).toEqual([
+      [readAttributes, 1],
+      [unknown, 1],
+      [items, 1],
+    ]);
+    const duration = metrics.get("quickdraw.collection.duration");
+    expect(duration?.descriptor).toMatchObject({ unit: "s" });
+    expect(duration?.dataPoints[0]?.value).toMatchObject({ count: 1, sum: 0.03 });
+    const size = metrics.get("quickdraw.collection.response.size");
+    expect(size?.descriptor).toMatchObject({ unit: "By" });
+    // A reply nothing measured (bytes 0) records no size.
+    expect(
+      size?.dataPoints.map((point) => [point.attributes, (point.value as { sum: number }).sum]),
+    ).toEqual([
+      [readAttributes, 2048],
+      [unknown, 90],
+    ]);
+    for (const metric of metrics.values()) {
+      for (const point of metric.dataPoints) {
+        expect(point.attributes).not.toHaveProperty("quickdraw.scope");
+      }
+    }
+  });
+
+  it("records a server span per read, with its scope when the collection is known", () => {
+    const { tracer, spans } = recordingTracer();
+    const onRead = otelOnCollectionRead({ tracer });
+    onRead(read());
+    onRead(read({ known: false, service: "x", collection: "y", outcome: "NOT_FOUND" }));
+    onRead(read({ kind: "resume", resumed: true, outcome: "INTERNAL" }));
+    expect(spans.map((span) => [span.name, span.status])).toEqual([
+      ["taskService.board.sub", []],
+      [`${UNKNOWN_METHOD}.${UNKNOWN_METHOD}.sub`, []],
+      ["taskService.board.resume", [{ code: 2, message: "INTERNAL" }]],
+    ]);
+    const [first, second] = spans;
+    expect(first?.options).toMatchObject({
+      kind: 1,
+      attributes: {
+        ...readAttributes,
+        "quickdraw.request_id": "req-2",
+        "quickdraw.scope": "project-1",
+        "quickdraw.queue_ms": 4,
+        "quickdraw.response.size": 2048,
+        "quickdraw.item_count": 50,
+        "quickdraw.index_count": 120,
+      },
+    });
+    expect(second?.options?.attributes).not.toHaveProperty("quickdraw.scope");
+    expect((first?.ended as number) - (first?.options?.startTime as number)).toBe(30);
+  });
+
+  it("needs a meter or a tracer", () => {
+    expect(() => otelOnCollectionRead({})).toThrow(
+      "otelOnCollectionRead: pass a meter, a tracer, or both",
+    );
   });
 });

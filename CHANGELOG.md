@@ -35,6 +35,20 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   gets `{ ok: false, e: { code: "RATE_LIMITED", data: { retryAfterMs } } }`
   and no event; other sockets keep 4.x's reply. It also takes `keyBy`, and
   `RateLimitKeyBy` is exported from `./server`.
+- **`onCollectionRead` and `onCollectionReadStart` report collection
+  reads.** `createServer` and `createDispatcher` hand each `qd:col:sub` and
+  `qd:col:items` a `CollectionReadRecord` once its reply was sent: its
+  collection and scope, its kind (`sub`, `resume`, `items`), its outcome, its
+  duration, its wait for a slot in the socket's lane, its reply's size, and
+  its item and index counts. `onCollectionReadStart` gets the read, by the
+  same `requestId`, when it arrives. A frame's names come from the client,
+  so `known` says whether the server serves that collection. What a hook
+  throws is logged and ignored; without either hook nothing is measured.
+  `otelOnCollectionRead({ meter, tracer })`, on `./server/otel`, records them
+  as `quickdraw.collection.reads`, `quickdraw.collection.duration` and
+  `quickdraw.collection.response.size`, with an unknown collection as
+  `_unknown` and never the scope as an attribute; its span carries the
+  scope.
 
 ## [5.1.3] - 2026-10-23
 
