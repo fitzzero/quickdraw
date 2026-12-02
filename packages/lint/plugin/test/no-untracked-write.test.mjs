@@ -3,6 +3,14 @@ import { JOB, ROUTE, SERVICE, SERVICE_TEST, run } from "./tester.mjs";
 run("no-untracked-write", {
   valid: [
     {
+      name: "auth code outside services, jobs and routes keeps its own client (sessions, guests)",
+      filename: "apps/api/src/auth/sessions.ts",
+      code: `
+        import { prisma } from "@project/db";
+        export const revoke = (id: string) => prisma.session.delete({ where: { id } });
+      `,
+    },
+    {
       name: "handlers write through their db argument (the e2e fixture app's task service)",
       filename: SERVICE,
       code: `
@@ -285,6 +293,18 @@ run("no-untracked-write", {
             "`prisma.invoice.update()` writes through the untracked client, so subscribers never see this change. Write through the handler's `db` argument, or through the tracked client inside `qd.run(() => ...)`. A parameter, variable or class member given the tracked client says so with its type, whatever its name: `Tracked<Db>`, imported from `@fitzzero/quickdraw-core/prisma`.",
         },
       ],
+    },
+    {
+      name: "writing through prisma in the app's rest.ts",
+      filename: "apps/api/src/rest.ts",
+      code: `await prisma.invoice.update({ where: { id }, data: { paid: true } });`,
+      errors: [{ messageId: "untrackedWrite" }],
+    },
+    {
+      name: "writing through prisma in a rest/ directory",
+      filename: "apps/api/src/rest/webhooks.ts",
+      code: `await prisma.invoice.delete({ where: { id } });`,
+      errors: [{ messageId: "untrackedWrite" }],
     },
     {
       name: "a client member named prisma, and every write method",

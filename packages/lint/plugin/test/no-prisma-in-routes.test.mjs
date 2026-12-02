@@ -28,6 +28,11 @@ run("no-prisma-in-routes", {
       code: `const user = await prisma.user.findUnique({ where: { id } });`,
     },
     {
+      name: "rest tests set up data directly",
+      filename: "apps/api/src/services/push-subscription/rest.test.ts",
+      code: `await prisma.pushSubscription.create({ data: { id: "s1" } });`,
+    },
+    {
       name: "route tests set up data directly",
       filename: "apps/api/src/routes/__tests__/webhooks.test.ts",
       code: `await prisma.invoice.create({ data: { id: "i1" } });`,
@@ -65,6 +70,37 @@ run("no-prisma-in-routes", {
           messageId: "prismaInRoute",
           data: { client: "prisma", model: "session", method: "count" },
         },
+      ],
+    },
+    {
+      name: "a service's rest.ts (the template's per-service REST routes)",
+      filename: "apps/api/src/services/push-subscription/rest.ts",
+      code: `
+        router.post("/push/subscribe", async (req, res) => {
+          res.json(await prisma.pushSubscription.findFirst({ where: { endpoint: req.body.endpoint } }));
+        });
+      `,
+      errors: [
+        {
+          messageId: "prismaInRoute",
+          data: { client: "prisma", model: "pushSubscription", method: "findFirst" },
+        },
+      ],
+    },
+    {
+      name: "the app's rest.ts",
+      filename: "apps/api/src/rest.ts",
+      code: `const n = await prisma.user.count();`,
+      errors: [
+        { messageId: "prismaInRoute", data: { client: "prisma", model: "user", method: "count" } },
+      ],
+    },
+    {
+      name: "a file under a rest/ directory",
+      filename: "apps/api/src/rest/health.ts",
+      code: `const n = await prisma.user.count();`,
+      errors: [
+        { messageId: "prismaInRoute", data: { client: "prisma", model: "user", method: "count" } },
       ],
     },
     {

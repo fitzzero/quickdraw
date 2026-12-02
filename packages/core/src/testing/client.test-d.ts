@@ -11,6 +11,7 @@ import {
   defineContract,
   mutation,
   query,
+  type AccessLevel,
   type ChangedFrame,
   type EntityFrame,
   type EntityOf,
@@ -28,7 +29,6 @@ import {
 } from "./client";
 import type { RecordedFrame, TestApp } from "./index";
 import { createMockClient as createMockFromMockEntry, type MockSession } from "./mock";
-import type { AccessLevel } from "../index";
 import type { ReactElement, ReactNode } from "react";
 
 const card = z.object({ id: z.string(), projectId: z.string(), title: z.string() });
