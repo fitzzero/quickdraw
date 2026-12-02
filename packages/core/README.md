@@ -1414,6 +1414,9 @@ socket)` passes any other event uncounted. `createServer` throws a
   `TypeError` for an unknown `keyBy`, an `exemptKinds` that is not a list of
   kinds, or `keyBy` with `keyGenerator`. A call over the limit is answered
   `RATE_LIMITED` with `data.retryAfterMs` (4.x clients get 4.1's reply).
+  The limiter's budgets are in memory on each node: behind a cluster
+  adapter, `keyBy: "principal"` shares one budget only among a user's
+  sockets on the same node, and a restart empties them.
   There is no default CORS origin: pass `cors`.
   `peers: true` serves peer links between the clients of an app room
   ([Peer links](#peer-links)).
