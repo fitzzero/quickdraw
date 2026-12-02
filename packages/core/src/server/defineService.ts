@@ -390,8 +390,9 @@ export interface ServiceDefinition<
   /**
    * The kinds of principal that may call the service's methods and
    * subscribe to its live data (RFC 0003 section 4.1): `kinds: ["user"]`.
-   * Within the app's `initQuickdraw({ kinds })`, which the service takes
-   * when it leaves this out; a method's own `kinds` narrows it further. A
+   * Within the app's `initQuickdraw({ kinds })`; the service takes the
+   * app's `defaultKinds`, or its `kinds` without one, when it leaves this
+   * out. A method's own `kinds` narrows the service's further. A
    * principal of another kind, or without a `kind`, gets `FORBIDDEN` before
    * any access form is asked, and a service-wide `Admin` grant does not
    * pass it; an anonymous caller is left to the form. Its entity, collection,

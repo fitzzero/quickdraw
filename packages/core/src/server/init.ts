@@ -52,8 +52,20 @@ export interface InitOptions<T extends QuickdrawTypes> {
    * only narrow it. A principal of another kind, or without a `kind`, gets
    * `FORBIDDEN` before any access form or `Admin` grant is asked; an
    * anonymous caller is left to the form. Leave it out to admit every kind.
+   * A service that leaves its own `kinds` out takes `defaultKinds` when it
+   * is given, and this list otherwise.
    */
   readonly kinds?: readonly PrincipalKindOf<T>[];
+  /**
+   * The kinds a service, or an MCP custom tool, admits when it declares no
+   * `kinds` of its own (RFC 0003 section 4.1), within `kinds`:
+   * `kinds: ["user", "agent", "runner"]` with `defaultKinds: ["user",
+   * "agent"]` keeps every service closed to runners, while a runner's own
+   * service declares `kinds: ["runner"]`. A service's or a tool's own
+   * `kinds` still narrows `kinds`, not this list. Leave it out to default
+   * to `kinds`.
+   */
+  readonly defaultKinds?: readonly PrincipalKindOf<T>[];
 }
 
 /** `initQuickdraw`'s arguments: the options are required when `T` declares `context`. */

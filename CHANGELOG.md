@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Server
+
+- **`initQuickdraw({ defaultKinds })`** is what a service, or an MCP custom
+  tool, declaring no `kinds` admits, within the app's `kinds`. `kinds`
+  stays what a service's or a tool's own `kinds` may name, so an app admits
+  a machine kind (`kinds: ["user", "agent", "runner"]`) while every service
+  that does not name it stays closed to it
+  (`defaultKinds: ["user", "agent"]`), and a runner's own service declares
+  `kinds: ["runner"]`. `initQuickdraw` throws a `TypeError` for an empty
+  `defaultKinds` or one naming a kind outside `kinds`. Without
+  `defaultKinds`, nothing changes.
+
 ## [5.1.3] - 2026-10-23
 
 ### Upgrading from 5.1.3

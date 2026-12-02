@@ -344,3 +344,187 @@ describe("a service's kinds", () => {
     expect(waves).toEqual([{ userId: board.ada, n: 2 }]);
   });
 });
+
+// An app with a machine kind (`runner`) that keeps its services closed to it
+// by default: `defaultKinds` is what a service without `kinds` admits, and
+// `kinds` stays what a service's own `kinds` may name.
+const machines = initQuickdraw<{ db: PrismaClient; principal: Principal }>({
+  kinds: ["user", "agent", "runner"],
+  defaultKinds: ["user", "agent"],
+});
+
+const humanContract = defineContract("humanTaskService", {
+  entity: z.object({ id: z.string(), projectId: z.string(), title: z.string() }),
+  methods: { get: query({ input: z.object({ id: z.string() }), output: "entity" }) },
+  collections: { byProject: { scope: "projectId", item: "entity", order: [["id", "asc"]] } },
+  streams: { logs: { item: z.string(), scope: "taskId", access: { entry: "Read" } } },
+  channels: { wave: { payload: z.object({ n: z.number() }) } },
+});
+
+const humanService = machines.defineService(humanContract, {
+  model: "task",
+  access: inherit({ from: projectContract, via: "projectId" }),
+  watchAccess: "authenticated",
+  collections: { byProject: { anchor: projectContract } },
+  methods: {
+    get: {
+      access: { entry: "Read" },
+      handler: ({ input, db }) => db.task.findUniqueOrThrow({ where: { id: input.id } }),
+    },
+  },
+  channels: {
+    wave: {
+      access: "authenticated",
+      handler: (payload, ctx) => {
+        waves.push({ userId: ctx.principal.userId, n: payload.n });
+      },
+    },
+  },
+});
+
+const runnerContract = defineContract("runnerService", {
+  methods: { heartbeat: mutation({ input: z.undefined(), output: z.string() }) },
+});
+
+const runnerService = machines.defineService(runnerContract, {
+  kinds: ["runner"],
+  methods: {
+    heartbeat: { access: "authenticated", handler: ({ ctx }) => String(ctx.principal.kind) },
+  },
+});
+
+describe("the app's defaultKinds", () => {
+  /** A runner with Admin grants on both services, and Ada. */
+  function machinePrincipals() {
+    const user: Principal = { userId: board.ada, kind: "user" };
+    const agent: Principal = { userId: board.ada, kind: "agent" };
+    const runner: Principal = {
+      userId: board.ada,
+      kind: "runner",
+      serviceAccess: { humanTaskService: "Admin", runnerService: "Admin" },
+    };
+    return { user, agent, runner };
+  }
+
+  async function startMachines() {
+    const app = await createTestApp({
+      services: [projectService, humanService, runnerService],
+      db: h.db,
+      auth: {
+        authenticate: ({ auth }) => {
+          if (isPrincipal(auth.principal)) {
+            return auth.principal;
+          }
+          return auth.token === "runner" ? machinePrincipals().runner : null;
+        },
+      },
+    });
+    apps.push(app as unknown as TestApp);
+    return app;
+  }
+
+  it("are what a service without kinds admits", () => {
+    expect(humanService.kinds).toEqual(["user", "agent"]);
+    expect(humanService.methods.get?.kinds).toEqual(["user", "agent"]);
+    expect(runnerService.kinds).toEqual(["runner"]);
+  });
+
+  it("keep a runner out of a service without kinds, on every surface, whatever its grants", async () => {
+    const app = await startMachines();
+    const { user, agent, runner } = machinePrincipals();
+    const refusal = refused("humanTaskService.get", "runner");
+    expect(await app.as(agent).humanTaskService.get({ id: board.t1 })).toMatchObject({
+      id: board.t1,
+    });
+    await expect(app.as(runner).humanTaskService.get({ id: board.t1 })).rejects.toMatchObject(
+      refusal,
+    );
+
+    // Over HTTP.
+    const response = await fetch(`${app.url}/qd/humanTaskService/get`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer runner" },
+      body: JSON.stringify({ id: board.t1 }),
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ ok: false, e: refusal });
+
+    // Over a socket: its calls and every subscription.
+    const ada = await app.connect(user);
+    const machine = await app.connect(runner);
+    await expect(machine.call.humanTaskService.get({ id: board.t1 })).rejects.toMatchObject(
+      refusal,
+    );
+    const frames: [string, Readonly<Record<string, unknown>>][] = [
+      ["qd:sub", { s: "humanTaskService", ids: [board.t1] }],
+      ["qd:col:sub", { s: "humanTaskService", c: "byProject", scope: board.p1 }],
+      ["qd:watch", { s: "humanTaskService", topic: `byProject:${board.p1}` }],
+      ["qd:watch", { s: "humanTaskService", topic: "service" }],
+      ["qd:stream:sub", { s: "humanTaskService", stream: "logs", scope: board.t1 }],
+    ];
+    for (const [event, frame] of frames) {
+      expect(await emitWithAck(ada.socket, event, frame), event).toMatchObject({ ok: true });
+      expect(await emitWithAck(machine.socket, event, frame), event).toEqual({
+        ok: false,
+        e: refused("humanTaskService", "runner"),
+      });
+    }
+
+    // Its channel messages are dropped.
+    machine.socket.emit("qd:ch", ["humanTaskService", "wave", { n: 0 }]);
+    ada.socket.emit("qd:ch", ["humanTaskService", "wave", { n: 1 }]);
+    await settle(machine.socket);
+    await settle(ada.socket);
+    expect(waves).toEqual([{ userId: board.ada, n: 1 }]);
+  });
+
+  it("leave a service its own kinds within the app's kinds", async () => {
+    const app = await startMachines();
+    const { user, runner } = machinePrincipals();
+    expect(await app.as(runner).runnerService.heartbeat()).toBe("runner");
+    await expect(app.as(user).runnerService.heartbeat()).rejects.toMatchObject(
+      refused("runnerService.heartbeat", "user"),
+    );
+  });
+
+  it("default services without kinds of the app's own", () => {
+    const app = initQuickdraw<{ principal: Principal }>({ defaultKinds: ["user"] });
+    const pingContract = defineContract("pingService", {
+      methods: { ping: query({ input: z.undefined(), output: z.string() }) },
+    });
+    const ping = { methods: { ping: { access: "authenticated", handler: () => "pong" } } } as const;
+    expect(app.defineService(pingContract, ping).kinds).toEqual(["user"]);
+    expect(app.defineService(pingContract, { ...ping, kinds: ["runner"] }).kinds).toEqual([
+      "runner",
+    ]);
+  });
+
+  it("are refused outside the app's kinds, or empty, when initQuickdraw is called", () => {
+    const init = (options: Record<string, unknown>) => () =>
+      initQuickdraw<{ principal: Principal }>(options as never);
+    expect(init({ kinds: ["user"], defaultKinds: ["runner"] })).toThrow(
+      'initQuickdraw: defaultKinds: kinds may only narrow the kinds initQuickdraw admits (user), and "runner" is not one of them',
+    );
+    expect(init({ kinds: ["user"], defaultKinds: [] })).toThrow(
+      "initQuickdraw: defaultKinds: kinds must be a non-empty list",
+    );
+    expect(init({ defaultKinds: "user" })).toThrow("initQuickdraw: defaultKinds:");
+  });
+
+  it("are narrowed, not widened, by a method's own kinds", () => {
+    const contract = defineContract("wideService", {
+      methods: { ping: query({ input: z.undefined(), output: z.string() }) },
+    });
+    expect(() =>
+      machines.defineService(contract, {
+        methods: { ping: { access: "authenticated", kinds: ["runner"], handler: () => "pong" } },
+      }),
+    ).toThrow('kinds may only narrow the kinds its service admits (user, agent), and "runner"');
+    expect(() =>
+      machines.defineService(contract, {
+        kinds: ["robot" as never],
+        methods: { ping: { access: "authenticated", handler: () => "pong" } },
+      }),
+    ).toThrow("kinds may only narrow the kinds initQuickdraw admits (user, agent, runner)");
+  });
+});
