@@ -49,6 +49,48 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
   `quickdraw.collection.response.size`, with an unknown collection as
   `_unknown` and never the scope as an attribute; its span carries the
   scope.
+- **`tokenPrecedence: "bearer-first"` lets a bearer token win over the
+  session cookie.** `requireSession`, `optionalSession` and
+  `createRequireAuth` take `tokenPrecedence` (`"cookie-first"`, the default
+  and the old behavior, or `"bearer-first"`), and
+  `extractBearerOrCookieToken` takes it as a third argument. Under
+  `"bearer-first"`, a request whose `Authorization` header names the Bearer
+  scheme is decided by that header alone, so a CLI's or a preview's token
+  signs it in as the token's user even when the browser also sends another
+  user's session cookie, with no Origin check. A token that is bad,
+  expired, revoked or empty answers 401 (`optionalSession`: anonymous) and
+  never falls back to the cookie. A request without the header still uses
+  the cookie under its Origin rule. Any other value is a `TypeError`.
+  `TokenPrecedence` is exported from `./server/auth`.
+- **`optionalSession(keys, options)` and `optionalSessionOf(req)`.** The
+  middleware reads a request's session as `requireSession` does, with the
+  same options, but refuses nothing, for routes anyone may call (a public
+  page's data, a share link whose own token is the permission). A request
+  with a live session goes on with its user, session and principal
+  (`optionalSessionOf(req)`, `sessionOf(req)`, `req.userId`, `req.sessionId`,
+  `req.principal`). Any other request goes on anonymous, with
+  `optionalSessionOf(req)` `null`: no credential; a token that is bad,
+  expired, revoked or empty; a user `loadPrincipal` has no principal for;
+  or the session cookie from a page `allowedOrigins` does not list. A
+  failing store or `loadPrincipal`, or a principal of another user, goes to
+  `next(error)`. `optionalSessionOf` throws a `TypeError` for a request no
+  `optionalSession` (or `requireSession`) checked.
+- **`github()` and `github.optional()` sign in with GitHub.** The profile's
+  `email` and `emailVerified` come from `GET /user/emails` (the default
+  scopes are `read:user user:email`): the primary verified address, else
+  another verified one; with none verified, the primary or the public
+  address, unverified. GitHub's `/user` email alone is never taken as
+  verified. `scopes` without `user:email` or `user` skip that request, and a
+  failed one fails the sign-in. `githubProvider`, `fetchGitHubEmails`,
+  `GitHubUser` and `GitHubEmail` are exported from `./server/auth`, and
+  `OAuthProvider` takes `userInfoHeaders` (GitHub's API asks for its media
+  type and a `User-Agent`).
+- **`exchangeOAuthCode` refuses a token response without an
+  `access_token`.** GitHub answers a bad or used code with HTTP 200 and
+  `{ error, error_description }`; the exchange took that for tokens and
+  asked for the user's profile with `Bearer undefined`. It now throws
+  `Token exchange failed: <error>: <description>`, naming only those two
+  fields, so the routes land on `?error=failed`.
 
 ### Security
 

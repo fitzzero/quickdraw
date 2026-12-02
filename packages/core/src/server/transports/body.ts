@@ -3,7 +3,7 @@
 // Node HTTP server, with or without the app's own body and cookie parsers.
 
 import type { IncomingMessage } from "node:http";
-import { extractBearerOrCookieToken } from "../auth/restMiddleware";
+import { bearerTokenOf, sendsBearer, type TokenPrecedence } from "../auth/restMiddleware";
 import {
   cookieDomainFromEnv,
   sessionCookieNamesFor,
@@ -221,20 +221,27 @@ export interface HttpCredentials {
  */
 export function httpCredentialsOf(req: HttpRequest, naming: SessionCookieNaming): HttpCredentials {
   const cookie = cookieToken(cookiesOf(req), sessionCookieNamesFor(req, naming));
-  const bearer = extractBearerOrCookieToken({
-    headers: { authorization: req.headers.authorization },
-  });
+  const bearer = bearerTokenOf(req.headers.authorization);
   return { cookie, bearer: bearer === "" ? null : bearer };
 }
 
 /**
- * The credential an HTTP call authenticates with: its session cookie (see
- * `httpCredentialsOf`), or else its bearer token; `null` with neither.
+ * The credential an HTTP call authenticates with: by default its session
+ * cookie (see `httpCredentialsOf`), or else its bearer token; `null` with
+ * neither. With `precedence` `"bearer-first"` (`requireSession`'s and
+ * `optionalSession`'s `tokenPrecedence`), a request whose `Authorization`
+ * header names the Bearer scheme authenticates with that header alone, never
+ * the cookie: its token, or `""` when it holds none, which names no session.
  */
 export function httpCredentialOf(
   req: HttpRequest,
   naming: SessionCookieNaming,
+  precedence: TokenPrecedence = "cookie-first",
 ): HttpCredential | null {
+  const { authorization } = req.headers;
+  if (precedence === "bearer-first" && sendsBearer(authorization)) {
+    return { token: bearerTokenOf(authorization) ?? "", from: "bearer" };
+  }
   const { cookie, bearer } = httpCredentialsOf(req, naming);
   if (cookie !== null) {
     return { token: cookie, from: "cookie" };

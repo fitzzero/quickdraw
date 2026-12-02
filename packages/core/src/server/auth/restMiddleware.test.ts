@@ -6,6 +6,7 @@ import {
   extractBearerOrCookieToken,
   type AuthRequest,
   type AuthResponse,
+  type RequireAuthOptions,
 } from "./restMiddleware";
 
 const SECRET = "test-secret";
@@ -32,14 +33,15 @@ function createFakeResponse(): {
 async function run(
   req: AuthRequest,
   getSession: (token: string) => Promise<{ expiresAt: Date } | null>,
-): Promise<{ status?: number; nextCalled: boolean; userId?: string }> {
-  const middleware = createRequireAuth({ getSession, jwtSecret: SECRET });
+  options: Partial<RequireAuthOptions> = {},
+): Promise<{ status?: number; body?: unknown; nextCalled: boolean; userId?: string }> {
+  const middleware = createRequireAuth({ getSession, jwtSecret: SECRET, ...options });
   const { res, state } = createFakeResponse();
   let nextCalled = false;
   await middleware(req, res, () => {
     nextCalled = true;
   });
-  return { status: state.status, nextCalled, userId: req.userId };
+  return { status: state.status, body: state.body, nextCalled, userId: req.userId };
 }
 
 const futureSession = async (): Promise<{ expiresAt: Date }> => ({
@@ -82,6 +84,41 @@ describe("extractBearerOrCookieToken", () => {
       extractBearerOrCookieToken({ cookies: both, headers: {}, secure: true }, "session"),
     ).toBe("plain-token");
   });
+
+  it('lets a Bearer header decide alone under "bearer-first", even when it holds no token', () => {
+    const cookies = { session: "cookie-token" };
+    const both: AuthRequest = { cookies, headers: { authorization: "Bearer header-token" } };
+    expect(extractBearerOrCookieToken(both, undefined, "bearer-first")).toBe("header-token");
+    expect(extractBearerOrCookieToken(both, undefined, "cookie-first")).toBe("cookie-token");
+    // A Bearer header without a token (HTTP trims "Bearer " to "Bearer"), or with the
+    // scheme in another case, is never replaced by the cookie: "" names no session.
+    for (const authorization of ["Bearer", "Bearer ", "bearer header-token", "BEARER"]) {
+      expect(
+        extractBearerOrCookieToken(
+          { cookies, headers: { authorization } },
+          undefined,
+          "bearer-first",
+        ),
+      ).toBe("");
+    }
+    // Without a Bearer header, the cookie, then nothing.
+    expect(
+      extractBearerOrCookieToken(
+        { cookies, headers: { authorization: "Basic dXNlcjpwYXNz" } },
+        undefined,
+        "bearer-first",
+      ),
+    ).toBe("cookie-token");
+    expect(extractBearerOrCookieToken({ cookies, headers: {} }, undefined, "bearer-first")).toBe(
+      "cookie-token",
+    );
+    expect(extractBearerOrCookieToken({ headers: {} }, undefined, "bearer-first")).toBeNull();
+    expect(() =>
+      extractBearerOrCookieToken({ headers: {} }, undefined, "header-first" as never),
+    ).toThrow(
+      'extractBearerOrCookieToken: tokenPrecedence must be "cookie-first" or "bearer-first"',
+    );
+  });
 });
 
 describe("createRequireAuth", () => {
@@ -120,5 +157,54 @@ describe("createRequireAuth", () => {
     const result = await run({ cookies: { session: jwt }, headers: {} }, futureSession);
     expect(result.nextCalled).toBe(true);
     expect(result.userId).toBe("user-2");
+  });
+
+  it("authenticates as the bearer token's user beside another user's cookie under \"bearer-first\"", async () => {
+    const ada = await createJWT({ userId: "ada" }, SECRET);
+    const bob = await createJWT({ userId: "bob" }, SECRET);
+    const bearerFirst = { tokenPrecedence: "bearer-first" } as const;
+    const both = (authorization: string): AuthRequest => ({
+      cookies: { session: ada },
+      headers: { authorization },
+    });
+    const asBob = await run(both(`Bearer ${bob}`), futureSession, bearerFirst);
+    expect(asBob).toMatchObject({ nextCalled: true, userId: "bob" });
+    // The default stays the cookie's user.
+    expect(await run(both(`Bearer ${bob}`), futureSession)).toMatchObject({ userId: "ada" });
+    // Only the cookie: the cookie's user.
+    expect(
+      await run({ cookies: { session: ada }, headers: {} }, futureSession, bearerFirst),
+    ).toMatchObject({ nextCalled: true, userId: "ada" });
+  });
+
+  it('refuses a bad, revoked or empty bearer token under "bearer-first", never taking the cookie for it', async () => {
+    const ada = await createJWT({ userId: "ada" }, SECRET);
+    const bob = await createJWT({ userId: "bob" }, SECRET);
+    const forged = await createJWT({ userId: "bob" }, "another-secret");
+    // Bob's session was revoked; Ada's is live.
+    const sessions = async (token: string) => (token === bob ? null : futureSession());
+    const both = (authorization: string): AuthRequest => ({
+      cookies: { session: ada },
+      headers: { authorization },
+    });
+    const bearerFirst = { tokenPrecedence: "bearer-first" } as const;
+    const cases: [string, string][] = [
+      ["Bearer not-a-jwt", "Invalid or expired token"],
+      [`Bearer ${forged}`, "Invalid or expired token"],
+      [`Bearer ${bob}`, "Session expired or revoked"],
+      ["Bearer", "Missing or invalid authorization"],
+      ["Bearer ", "Missing or invalid authorization"],
+    ];
+    for (const [authorization, error] of cases) {
+      const result = await run(both(authorization), sessions, bearerFirst);
+      expect(result).toMatchObject({ status: 401, body: { error }, nextCalled: false });
+      expect(result.userId).toBeUndefined();
+    }
+  });
+
+  it("refuses an unknown tokenPrecedence when it is made", () => {
+    expect(() =>
+      createRequireAuth({ getSession: futureSession, tokenPrecedence: "bearer" as never }),
+    ).toThrow('createRequireAuth: tokenPrecedence must be "cookie-first" or "bearer-first"');
   });
 });

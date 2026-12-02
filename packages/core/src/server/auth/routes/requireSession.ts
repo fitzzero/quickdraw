@@ -28,17 +28,32 @@
 // want of a list logs an error naming both fixes, which a page in
 // development is told too (finding F11.4 of the quickdraw-chat migration).
 // A bearer token needs no Origin.
+//
+// `tokenPrecedence: "bearer-first"` lets an `Authorization: Bearer` header
+// win over the cookie: a CLI's or a preview's token, sent by a browser that
+// also holds a session cookie, signs the request in as the token's user, and
+// a token that is bad, expired, revoked or empty is refused, never replaced
+// by the cookie's user.
+//
+// `optionalSession(keys)` reads the request the same way but refuses
+// nothing: a request without a live session (no credential, a bad or
+// revoked one, a user `loadPrincipal` has no principal for, or the cookie
+// from a page the origin list does not name) goes on anonymous, and
+// `optionalSessionOf(req)` is `null` for it, so a route behind a capability
+// URL decides what an anonymous caller may do. A failing store or
+// `loadPrincipal` still goes to `next(error)`.
 
 import type { ServerResponse } from "node:http";
 import { consoleLogger, type Logger } from "../../../contract/logger";
 import { httpCredentialOf, transportCookieNaming, type HttpRequest } from "../../transports/body";
 import type { Principal } from "../../types";
+import { checkTokenPrecedence, type TokenPrecedence } from "../restMiddleware";
 import { originAllowlist, routeOriginsOf, type AllowedOrigin } from "./origins";
 import { refuse } from "./respond";
 import { COOKIE_REFUSED, httpCookieOriginAllowed, type PrincipalLoader } from "./socketAuth";
 import { checkSessionKeys, liveSession, type SessionKeys } from "./tokens";
 
-/** Options of {@link requireSession}. */
+/** Options of {@link requireSession} and {@link optionalSession}. */
 export interface RequireSessionOptions<P extends Principal = Principal> {
   /**
    * The session cookie's name, when the app gave the routes one
@@ -51,21 +66,35 @@ export interface RequireSessionOptions<P extends Principal = Principal> {
    * Builds the principal of the session's user, as `socketAuth`'s option of
    * the same name builds a socket's: give both the same function, so a REST
    * route calls the services as the user's sockets do. Its `userId` must be
-   * the session's; `null` answers 401. Default `{ userId, kind: "user" }`.
+   * the session's; `null` answers 401 (`optionalSession`: no session).
+   * Default `{ userId, kind: "user" }`.
    */
   readonly loadPrincipal?: PrincipalLoader<P>;
   /**
    * The pages that may use the session cookie on these routes, as
    * `createAuthRoutes` and `socketAuth` take them: a request with the cookie
-   * and an `Origin` outside the list is answered 403 `FORBIDDEN`. Default:
-   * the list of the `createAuthRoutes` that writes to the same session store
-   * object (`keys.sessions` must be the object the routes were given: a
-   * second store over the same table is another object), else none, so only
-   * a request without `Origin` (curl, a server forwarding the cookie) uses
-   * the cookie, and the first one refused for want of a list is logged. A
-   * bearer token needs no Origin.
+   * and an `Origin` outside the list is answered 403 `FORBIDDEN`
+   * (`optionalSession`: no session). Default: the list of the
+   * `createAuthRoutes` that writes to the same session store object
+   * (`keys.sessions` must be the object the routes were given: a second
+   * store over the same table is another object), else none, so only a
+   * request without `Origin` (curl, a server forwarding the cookie) uses the
+   * cookie, and the first one refused for want of a list is logged. A bearer
+   * token needs no Origin.
    */
   readonly allowedOrigins?: readonly AllowedOrigin[];
+  /**
+   * Which credential wins when a request carries both the session cookie
+   * and an `Authorization: Bearer` header. Default `"cookie-first"`: the
+   * cookie, as `GET /auth/me` and the HTTP transport read it.
+   * `"bearer-first"`: a header that names the Bearer scheme decides alone,
+   * so a CLI's or a preview's token signs the request in as its own user
+   * beside the browser's cookie, with no Origin check, and a token that is
+   * bad, expired, revoked or empty answers 401 (`optionalSession`: no
+   * session), never the cookie's user. A request without that header still
+   * uses the cookie, under the Origin rule.
+   */
+  readonly tokenPrecedence?: TokenPrecedence;
   /**
    * Where a session cookie refused for want of any origin list (no
    * `allowedOrigins`, and no `createAuthRoutes` over the same session store
@@ -75,7 +104,7 @@ export interface RequireSessionOptions<P extends Principal = Principal> {
   readonly logger?: Logger;
 }
 
-/** What {@link sessionOf} answers for a request `requireSession` let through. */
+/** What {@link sessionOf} answers for a request `requireSession` or `optionalSession` let through with a session. */
 export interface RequestSession<P extends Principal = Principal> {
   /** The signed-in user. */
   readonly userId: string;
@@ -98,25 +127,109 @@ export type SessionRequest<P extends Principal = Principal> = HttpRequest & {
   principal?: P;
 };
 
-/** What {@link requireSession} returns: an Express (4 or 5) middleware. */
+/** What {@link requireSession} and {@link optionalSession} return: an Express (4 or 5) middleware. */
 export type SessionMiddleware<P extends Principal = Principal> = (
   req: SessionRequest<P>,
   res: ServerResponse,
   next: (error?: unknown) => void,
 ) => void;
 
-/** The sessions `requireSession` let requests through with, by request. */
+/** The sessions `requireSession` and `optionalSession` let requests through with, by request. */
 const SESSIONS = new WeakMap<object, RequestSession>();
+
+/** The requests `optionalSession` checked, with a session or without. */
+const CHECKED = new WeakSet<object>();
 
 /** No page may use the cookie: what applies without `allowedOrigins` and without the routes' list. */
 const NO_ORIGINS = originAllowlist([], "requireSession", true);
+
+/** The middleware a check is made for: the name its errors and its log give. */
+type Owner = "requireSession" | "optionalSession";
 
 /**
  * Why the cookie is refused when there is no list at all (finding F11.4):
  * logged once, and what a page in development is told.
  */
-const NO_LIST =
-  "requireSession has no origin list, so no page may use the session cookie: pass it the sessions object createAuthRoutes was given (the same store object: a second store over the same table is another), or pass allowedOrigins";
+function noListMessage(owner: Owner): string {
+  return `${owner} has no origin list, so no page may use the session cookie: pass it the sessions object createAuthRoutes was given (the same store object: a second store over the same table is another), or pass allowedOrigins`;
+}
+
+/** What a request's credential came to: its session, or the answer `requireSession` gives without one. */
+type Checked =
+  | { readonly session: RequestSession }
+  | { readonly refused: "UNAUTHENTICATED" | "FORBIDDEN"; readonly message: string };
+
+/**
+ * Checks `keys` and `options` for `owner`, and returns the check each
+ * request goes through: its credential (by `tokenPrecedence`), the cookie's
+ * Origin, the session in the store, and the principal. A failing store or
+ * `loadPrincipal`, or a principal of another user, rejects.
+ */
+function sessionCheck(
+  keys: SessionKeys,
+  options: RequireSessionOptions,
+  owner: Owner,
+): (req: SessionRequest) => Promise<Checked> {
+  checkSessionKeys(keys, owner);
+  const naming = transportCookieNaming(options.cookieName);
+  const { loadPrincipal } = options;
+  if (loadPrincipal !== undefined && typeof loadPrincipal !== "function") {
+    throw new TypeError(`${owner}: loadPrincipal must be a function`);
+  }
+  const precedence = checkTokenPrecedence(options.tokenPrecedence, owner);
+  const given =
+    options.allowedOrigins === undefined
+      ? undefined
+      : originAllowlist(options.allowedOrigins, owner, true);
+  const logger = options.logger ?? consoleLogger;
+  const noList = noListMessage(owner);
+  let toldNoList = false;
+  return async (req) => {
+    const credential = httpCredentialOf(req, naming, precedence);
+    if (credential?.from === "cookie") {
+      // Read now: the routes may be made after this middleware.
+      const routes = given === undefined ? routeOriginsOf(keys.sessions) : undefined;
+      if (!httpCookieOriginAllowed(req.headers, given ?? routes ?? NO_ORIGINS)) {
+        const listless = given === undefined && routes === undefined;
+        if (listless && !toldNoList) {
+          toldNoList = true;
+          logger.error(noList, { category: "quickdraw.auth", origin: req.headers.origin });
+        }
+        const development = process.env.NODE_ENV !== "production";
+        return { refused: "FORBIDDEN", message: listless && development ? noList : COOKIE_REFUSED };
+      }
+    }
+    // A bearer header without a token (under "bearer-first") names no session.
+    const token = credential === null || credential.token === "" ? null : credential.token;
+    const session = token === null ? null : await liveSession(keys, token);
+    if (session === null) {
+      return { refused: "UNAUTHENTICATED", message: "Not signed in" };
+    }
+    const principal: Principal | null | undefined =
+      loadPrincipal === undefined
+        ? { userId: session.userId, kind: "user" }
+        : await loadPrincipal(session.userId, session);
+    if (principal === null || principal === undefined) {
+      return { refused: "UNAUTHENTICATED", message: "The session's user has no principal" };
+    }
+    if (principal.userId !== session.userId) {
+      throw new TypeError(
+        `${owner}: loadPrincipal must return the principal of the session's user`,
+      );
+    }
+    return {
+      session: Object.freeze({ userId: session.userId, sessionId: session.id, principal }),
+    };
+  };
+}
+
+/** Keeps the session found for `req`, for `sessionOf` and `optionalSessionOf`, and sets it on `req`. */
+function attach(req: SessionRequest, session: RequestSession): void {
+  SESSIONS.set(req, session);
+  req.userId = session.userId;
+  req.sessionId = session.sessionId;
+  req.principal = session.principal;
+}
 
 /**
  * A middleware that lets a request through only with a live session of the
@@ -126,7 +239,9 @@ const NO_LIST =
  * `{ error: "UNAUTHENTICATED", message }`, the routes' own failure shape, and
  * the session cookie sent from a page `allowedOrigins` does not list answers
  * 403 `{ error: "FORBIDDEN", message }`. A failing session store or
- * `loadPrincipal` is passed to `next(error)`.
+ * `loadPrincipal` is passed to `next(error)`. With `tokenPrecedence:
+ * "bearer-first"`, an `Authorization: Bearer` header decides alone, beside
+ * any cookie. {@link optionalSession} is the same check, refusing nothing.
  *
  * @example
  * app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, res) => {
@@ -146,74 +261,76 @@ export function requireSession(
   keys: SessionKeys,
   options: RequireSessionOptions = {},
 ): SessionMiddleware {
-  checkSessionKeys(keys, "requireSession");
-  const naming = transportCookieNaming(options.cookieName);
-  const { loadPrincipal } = options;
-  if (loadPrincipal !== undefined && typeof loadPrincipal !== "function") {
-    throw new TypeError("requireSession: loadPrincipal must be a function");
-  }
-  const given =
-    options.allowedOrigins === undefined
-      ? undefined
-      : originAllowlist(options.allowedOrigins, "requireSession", true);
-  const logger = options.logger ?? consoleLogger;
-  let toldNoList = false;
+  const check = sessionCheck(keys, options, "requireSession");
   return (req, res, next) => {
-    const check = async (): Promise<void> => {
-      const credential = httpCredentialOf(req, naming);
-      if (credential?.from === "cookie") {
-        // Read now: the routes may be made after this middleware.
-        const routes = given === undefined ? routeOriginsOf(keys.sessions) : undefined;
-        if (!httpCookieOriginAllowed(req.headers, given ?? routes ?? NO_ORIGINS)) {
-          const noList = given === undefined && routes === undefined;
-          if (noList && !toldNoList) {
-            toldNoList = true;
-            logger.error(NO_LIST, { category: "quickdraw.auth", origin: req.headers.origin });
-          }
-          const development = process.env.NODE_ENV !== "production";
-          refuse(res, "FORBIDDEN", noList && development ? NO_LIST : COOKIE_REFUSED);
-          return;
-        }
-      }
-      const token = credential?.token ?? null;
-      const session = token === null ? null : await liveSession(keys, token);
-      if (session === null) {
-        refuse(res, "UNAUTHENTICATED", "Not signed in");
+    const run = async (): Promise<void> => {
+      const checked = await check(req);
+      if ("refused" in checked) {
+        refuse(res, checked.refused, checked.message);
         return;
       }
-      const principal: Principal | null | undefined =
-        loadPrincipal === undefined
-          ? { userId: session.userId, kind: "user" }
-          : await loadPrincipal(session.userId, session);
-      if (principal === null || principal === undefined) {
-        refuse(res, "UNAUTHENTICATED", "The session's user has no principal");
-        return;
-      }
-      if (principal.userId !== session.userId) {
-        throw new TypeError(
-          "requireSession: loadPrincipal must return the principal of the session's user",
-        );
-      }
-      SESSIONS.set(
-        req,
-        Object.freeze({ userId: session.userId, sessionId: session.id, principal }),
-      );
-      req.userId = session.userId;
-      req.sessionId = session.id;
-      req.principal = principal;
+      attach(req, checked.session);
       next();
     };
-    check().catch((error: unknown) => {
+    run().catch((error: unknown) => {
       next(error);
     });
   };
 }
 
 /**
- * The user, session and principal `requireSession` let `req` through with,
- * typed: `P` is the type its `loadPrincipal` returns
- * (`sessionOf<AppPrincipal>(req)`). Throws a `TypeError` for a request no
- * `requireSession` let through, a route mounted without it.
+ * A middleware that reads the request's session as {@link requireSession}
+ * does, with the same options, but refuses nothing: a request with a live
+ * session goes on with its user, session and principal (for
+ * {@link optionalSessionOf}, `sessionOf`, and `req.userId`, `req.sessionId`
+ * and `req.principal`), and any other goes on anonymous, with nothing set:
+ * no credential; a token that is bad, expired, revoked or empty; a user
+ * `loadPrincipal` has no principal for; or the session cookie from a page
+ * `allowedOrigins` does not list, which never stands for its user there.
+ * A failing session store or `loadPrincipal`, or a principal of another
+ * user, is passed to `next(error)`. For a route anyone with its link may
+ * use (a capability URL) that tells a signed-in user apart.
+ *
+ * @example
+ * app.get("/api/shared/:token", optionalSession(keys), (req, res) => {
+ *   const viewer = optionalSessionOf(req)?.userId ?? null;
+ *   // answer what the link's token grants, and what viewer may see besides
+ * });
+ */
+export function optionalSession<P extends Principal>(
+  keys: SessionKeys,
+  options: RequireSessionOptions<P> & { readonly loadPrincipal: PrincipalLoader<P> },
+): SessionMiddleware<P>;
+export function optionalSession(
+  keys: SessionKeys,
+  options?: RequireSessionOptions,
+): SessionMiddleware;
+export function optionalSession(
+  keys: SessionKeys,
+  options: RequireSessionOptions = {},
+): SessionMiddleware {
+  const check = sessionCheck(keys, options, "optionalSession");
+  return (req, _res, next) => {
+    const run = async (): Promise<void> => {
+      const checked = await check(req);
+      CHECKED.add(req);
+      if ("session" in checked) {
+        attach(req, checked.session);
+      }
+      next();
+    };
+    run().catch((error: unknown) => {
+      next(error);
+    });
+  };
+}
+
+/**
+ * The user, session and principal `requireSession` (or `optionalSession`)
+ * let `req` through with, typed: `P` is the type its `loadPrincipal` returns
+ * (`sessionOf<AppPrincipal>(req)`). Throws a `TypeError` for a request
+ * neither let through with a session: a route mounted without
+ * `requireSession`.
  *
  * @example
  * const { principal } = sessionOf(req);
@@ -227,4 +344,27 @@ export function sessionOf<P extends Principal = Principal>(req: object): Request
     );
   }
   return session as RequestSession<P>;
+}
+
+/**
+ * The user, session and principal `optionalSession` (or `requireSession`)
+ * let `req` through with, typed as {@link sessionOf}'s; `null` for a request
+ * `optionalSession` let through anonymous. Throws a `TypeError` for a
+ * request neither checked: a route mounted without `optionalSession`, which
+ * would otherwise take every caller for anonymous.
+ *
+ * @example
+ * const session = optionalSessionOf<AppPrincipal>(req);
+ * const caller = session === null ? null : qd.caller(session.principal);
+ */
+export function optionalSessionOf<P extends Principal = Principal>(
+  req: object,
+): RequestSession<P> | null {
+  const session = SESSIONS.get(req);
+  if (session === undefined && !CHECKED.has(req)) {
+    throw new TypeError(
+      "optionalSessionOf: no optionalSession checked this request; mount optionalSession(keys) before the route",
+    );
+  }
+  return (session as RequestSession<P> | undefined) ?? null;
 }

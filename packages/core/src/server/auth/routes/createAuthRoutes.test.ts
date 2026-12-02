@@ -5,7 +5,7 @@
 
 import { createRequire } from "node:module";
 import express from "express";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { INTERNAL_MESSAGE, QuickdrawError } from "../../../protocol/errors";
 import { captureLogger } from "../../__tests__/fixtures";
 import { createAuthLimiter } from "../../express/rateLimit";
@@ -30,7 +30,7 @@ import {
 } from "./__tests__/harness";
 import { createAuthRoutes } from "./createAuthRoutes";
 import { guest } from "./guest";
-import { discord, google, mock } from "./providers";
+import { discord, github, google, mock } from "./providers";
 import { isMockOAuthEnabled } from "../mock";
 import { createMemorySessionStore } from "./sessions";
 import { encodePending, OAUTH_STATE_TTL_MS, oauthStateKey } from "./state";
@@ -39,6 +39,32 @@ import { encodePending, OAUTH_STATE_TTL_MS, oauthStateKey } from "./state";
 const express5 = createRequire(import.meta.url)("express5") as typeof express;
 
 const harness = authHarness();
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+/**
+ * Answers the requests to GitHub with `answers` (a body, and a status, 200
+ * when left out), in order, and records them; any other request, the test's
+ * own to the routes among them, goes to the network.
+ */
+function stubGitHub(answers: (readonly [unknown, number?])[]): {
+  readonly requests: [string, RequestInit | undefined][];
+} {
+  const requests: [string, RequestInit | undefined][] = [];
+  const network = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (!url.startsWith("https://github.com/") && !url.startsWith("https://api.github.com/")) {
+      return network(input, init);
+    }
+    requests.push([url, init]);
+    const [body, status = 200] = answers.shift() ?? [{ message: "unexpected" }, 500];
+    return Promise.resolve(new Response(JSON.stringify(body), { status }));
+  });
+  return { requests };
+}
 
 describe("the OAuth state", () => {
   it("refuses a callback without the state cookie, so a sign-in cannot be finished in another browser", async () => {
@@ -327,6 +353,106 @@ describe("signing in", () => {
     expect(routeWarnings(logger).map((entry) => entry.message)).toEqual([
       "A sign-in's code exchange failed",
     ]);
+  });
+
+  it("signs in with GitHub: its headers, the primary verified address, and ?error=failed for a code it refuses with HTTP 200", async () => {
+    const { url, logins, logger } = await harness.boot({
+      providers: [github({ clientId: "gh-client", clientSecret: "gh-secret" })],
+    });
+    const { requests } = stubGitHub([
+      [{ access_token: "gho_at", token_type: "bearer", scope: "read:user,user:email" }],
+      [{ id: 583231, login: "octocat", name: null, email: null, avatar_url: null }],
+      [[{ email: "octocat@github.test", primary: true, verified: true, visibility: "private" }]],
+      // The second sign-in's code: GitHub refuses it with HTTP 200.
+      [
+        {
+          error: "bad_verification_code",
+          error_description: "The code passed is incorrect or expired.",
+        },
+      ],
+    ]);
+    const startAt = async (): Promise<{ stateCookie: string; state: string }> => {
+      const started = await get(
+        `${url}/auth/github/start?returnTo=${encodeURIComponent(APP_ORIGIN)}`,
+      );
+      const authorize = new URL(locationOf(started));
+      expect(authorize.origin + authorize.pathname).toBe(
+        "https://github.com/login/oauth/authorize",
+      );
+      expect(authorize.searchParams.get("redirect_uri")).toBe(`${url}/auth/github/callback`);
+      expect(authorize.searchParams.get("scope")).toBe("read:user user:email");
+      return {
+        stateCookie: `qd_oauth=${cookieValue(started, "qd_oauth")}`,
+        state: authorize.searchParams.get("state") ?? "",
+      };
+    };
+    const first = await startAt();
+    const callback = await get(
+      `${url}/auth/github/callback?code=the-code&state=${first.state}`,
+      first.stateCookie,
+    );
+    expect(locationOf(callback)).toBe(`${APP_ORIGIN}/`);
+    expect(logins).toEqual([
+      [
+        {
+          providerAccountId: "583231",
+          email: "octocat@github.test",
+          emailVerified: true,
+          name: "octocat",
+          image: null,
+          tokens: expect.objectContaining({ access_token: "gho_at" }),
+          raw: expect.objectContaining({ id: "583231", login: "octocat" }),
+        },
+        "github",
+      ],
+    ]);
+    const session = `session=${cookieValue(callback, "session")}`;
+    expect(await (await get(`${url}/auth/me`, session)).json()).toEqual({
+      userId: userIdOf("octocat@github.test"),
+    });
+    const [token, user, emails] = requests;
+    expect(token?.[0]).toBe("https://github.com/login/oauth/access_token");
+    expect(token?.[1]?.headers).toMatchObject({ Accept: "application/json" });
+    expect(Object.fromEntries(token?.[1]?.body as URLSearchParams)).toMatchObject({
+      client_id: "gh-client",
+      client_secret: "gh-secret",
+      code: "the-code",
+      redirect_uri: `${url}/auth/github/callback`,
+    });
+    for (const [request, path] of [
+      [user, "/user"],
+      [emails, "/user/emails"],
+    ] as const) {
+      expect(request?.[0]).toBe(`https://api.github.com${path}`);
+      expect(request?.[1]?.headers).toEqual({
+        Accept: "application/vnd.github+json",
+        "User-Agent": "@fitzzero/quickdraw-core",
+        Authorization: "Bearer gho_at",
+      });
+    }
+
+    const second = await startAt();
+    const refused = await get(
+      `${url}/auth/github/callback?code=stale-code&state=${second.state}`,
+      second.stateCookie,
+    );
+    expect(locationOf(refused)).toBe(`${APP_ORIGIN}/?error=failed`);
+    expect(cookiesSet(refused).has("session")).toBe(false);
+    expect(routeWarnings(logger)).toEqual([
+      {
+        level: "warn",
+        message: "A sign-in's code exchange failed",
+        meta: {
+          category: "quickdraw.auth",
+          provider: "github",
+          error:
+            "Token exchange failed: bad_verification_code: The code passed is incorrect or expired.",
+        },
+      },
+    ]);
+    // GitHub was asked nothing after the refused code.
+    expect(requests).toHaveLength(4);
+    expect(logins).toHaveLength(1);
   });
 
   it("works the same on Express 5", async () => {
@@ -993,6 +1119,7 @@ describe("the providers it serves (findings F9.1, F10.1 and F10.3)", () => {
     const all = [
       { id: "google", name: "Google", kind: "oauth" },
       { id: "discord", name: "Discord", kind: "oauth" },
+      { id: "github", name: "GitHub", kind: "oauth" },
       { id: "mock", name: "Mock", kind: "mock" },
       { id: "guest", name: "Guest", kind: "guest" },
       { id: "acme", name: "Acme ID", kind: "oauth" },
@@ -1008,6 +1135,7 @@ describe("the providers it serves (findings F9.1, F10.1 and F10.3)", () => {
     const { routes, answer, logger } = await served([
       google({ clientId: "a", clientSecret: "b" }),
       discord({ clientId: "c", clientSecret: "d" }),
+      github({ clientId: "e", clientSecret: "f" }),
       mock({ listUsers: () => Promise.resolve([]) }),
       guest({ createUser: () => "g" }),
       own("acme", "Acme ID"),

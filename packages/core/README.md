@@ -3821,11 +3821,11 @@ export function matchPlayersLag(host: Host<typeof arena>, self: string | undefin
 
 ### Auth routes kit
 
-Sign-in for Google, Discord, a development mock and guests, as one Express
-middleware (design: section 12.6). The app supplies how a provider's profile
-becomes its user (`onLogin`, returning the user's id) and where sessions are
-stored (a `SessionStore`); `socketAuth` then authenticates the server's
-sockets and HTTP calls by those sessions:
+Sign-in for Google, Discord, GitHub, a development mock and guests, as one
+Express middleware (design: section 12.6). The app supplies how a provider's
+profile becomes its user (`onLogin`, returning the user's id) and where
+sessions are stored (a `SessionStore`); `socketAuth` then authenticates the
+server's sockets and HTTP calls by those sessions:
 
 <!-- example: apps/api/src/auth/routes.ts#routes -->
 
@@ -3834,6 +3834,7 @@ import {
   createAuthRoutes,
   createMemorySessionStore,
   discord,
+  github,
   google,
   guest,
   mock,
@@ -3855,6 +3856,8 @@ app.use(
     providers: [
       // nothing without its credentials: the routes skip it
       google.optional({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }),
+      // emailVerified only for an address GitHub's /user/emails lists as verified
+      github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
       mock({ listUsers: listSeededUsers }),
@@ -3987,17 +3990,34 @@ nothing is cached:
   included: set `NODE_ENV=development`), refuses such a handshake once
   `NODE_ENV` says otherwise, and `createServer` warns at startup while it
   is on; pass it only behind the app's own flag.
-- `google.optional(...)` and `discord.optional(...)` build nothing when
-  neither credential is set (only one is a misconfiguration, refused), and
-  `providers` skips `undefined`, `null` and `false` entries, so an
-  environment without a provider's app leaves it out in place.
+- `google.optional(...)`, `discord.optional(...)` and `github.optional(...)`
+  build nothing when neither credential is set (only one is a
+  misconfiguration, refused), and `providers` skips `undefined`, `null` and
+  `false` entries, so an environment without a provider's app leaves it out
+  in place.
+- `github({ clientId, clientSecret })` signs in with a GitHub OAuth app (or
+  a GitHub App); register `{publicUrl}/auth/github/callback` as its
+  callback URL. GitHub's `/user` gives only the profile's public email
+  (`null` when the user keeps it private) and never says whether it is
+  verified, so with the default scopes (`read:user user:email`) the
+  profile's `email` comes from `/user/emails`: the primary verified address,
+  else another verified one, with `emailVerified: true`; with none
+  verified, the primary address, else the public one, with
+  `emailVerified: false`. A failed `/user/emails` request fails the sign-in
+  (`?error=failed`), as a failed `/user` does. `scopes` naming neither
+  `user:email` nor `user` skip that request: the public address,
+  unverified. A GitHub App ignores scopes, so give it the "Email
+  addresses" (read) permission, or pass `scopes: ["read:user"]`. GitHub
+  refuses a bad or used code with HTTP 200 and an `error`, which
+  `exchangeOAuthCode` takes for a failed exchange (it refuses any token
+  response without an `access_token`).
 - A guest's `createUser` may return `{ userId, name }` when the name it gave
   differs from the one asked (a numbered one after a collision), and the
   route answers it; `guest({ createUser, token: true })` also answers the
   session's token, for clients that keep no cookies (a game engine, a page
   in a third-party iframe), at the cost of the token being readable by the
   page's scripts.
-- `requireSession({ sessions, jwtSecret }, { loadPrincipal?, allowedOrigins?, logger? })`
+- `requireSession({ sessions, jwtSecret }, { loadPrincipal?, allowedOrigins?, tokenPrecedence?, logger? })`
   guards the app's own REST routes (below): the credential is read as `/me`
   reads it, the JWT verified once and the session checked in the store;
   otherwise 401 `{ error: "UNAUTHENTICATED", message }`. The session cookie
@@ -4010,7 +4030,20 @@ nothing is cached:
   bearer token needs none. With neither list no page may use the cookie
   there: the first refusal logs an error naming both fixes (to `logger`,
   default the console), and a page in development is told them in the 403.
+  `optionalSession` takes the same options and refuses nothing (below).
   4.1's `createRequireAuth` stays for token-keyed sessions.
+- `tokenPrecedence` says which credential wins when a request carries both
+  the session cookie and an `Authorization: Bearer` header:
+  `"cookie-first"` (the default, as `/me`, `logout` and the `/qd`
+  transport read them) or `"bearer-first"`, for clients that send a token
+  of their own from a browser that may also hold the cookie (a CLI's
+  sign-in page, a preview). Under `"bearer-first"` a header that names the
+  Bearer scheme decides alone, with no Origin check: a token that is bad,
+  expired, revoked or empty (the header with nothing after `Bearer`)
+  answers 401, never the cookie's user; a request without that header uses
+  the cookie, under its Origin rule. `requireSession`, `optionalSession` and
+  `createRequireAuth` take it as an option, and `extractBearerOrCookieToken`
+  as its third argument; any other value is a `TypeError`.
 - Rate limits: the sign-in routes share `createAuthLimiter({ max: 60 })` (60
   requests per 15 minutes per IP), the session routes
   `createAuthStatusLimiter()` (120), and `GET /providers` has
@@ -4175,6 +4208,52 @@ app.get("/api/projects/:projectId/task-count", signedIn, (req, res) => {
     const { principal } = sessionOf<AppPrincipal>(req);
     try {
       // the method's validation, access check (with the user's grants) and writes, as over a socket
+      const count = await qd.caller(principal).taskService.countOnBoard({
+        projectId: req.params.projectId,
+      });
+      res.json({ count });
+    } catch (error) {
+      const failure = toWire(error);
+      res.status(httpStatus(failure.code)).json(failure);
+    }
+  })();
+});
+```
+
+A route anyone may call (a public page's data, a share link whose own token
+is the permission) uses `optionalSession` instead. It reads the session as
+`requireSession` does but refuses nothing: a request without a live session
+goes on anonymous, with nothing set on it. That is a request with no
+credential; a token that is bad, expired, revoked or empty; a user
+`loadPrincipal` has no principal for; or the session cookie from a page
+`allowedOrigins` does not list, which never stands for its user there.
+`optionalSessionOf(req)` is then `null`, and for a live session it is what
+`sessionOf(req)` gives. It throws a `TypeError` for a request no
+`optionalSession` checked, so a route mounted without it does not take every
+caller for anonymous. A failing store or `loadPrincipal` still goes to
+`next(error)`. `qd.caller(null)` calls anonymously, so the method's access
+check decides what such a caller gets:
+
+<!-- example: apps/api/src/auth/routes.ts#optional -->
+
+```ts
+import { optionalSession, optionalSessionOf } from "@fitzzero/quickdraw-core/server/auth";
+
+// never 401: a request without a live session goes on anonymous
+const maybeSignedIn = optionalSession(
+  { sessions, jwtSecret: env.JWT_SECRET },
+  {
+    loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
+    // a CLI's token decides alone, even beside the browser's cookie; a bad one is anonymous
+    tokenPrecedence: "bearer-first",
+  },
+);
+
+app.get("/api/projects/:projectId/public-task-count", maybeSignedIn, (req, res) => {
+  void (async () => {
+    // null without a live session: the method's access check decides what an anonymous caller gets
+    const principal = optionalSessionOf<AppPrincipal>(req)?.principal ?? null;
+    try {
       const count = await qd.caller(principal).taskService.countOnBoard({
         projectId: req.params.projectId,
       });

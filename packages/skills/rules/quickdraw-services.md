@@ -166,7 +166,16 @@ once:
 
 - `socketAuth(...)` is `createServer`'s `authenticate`: the session cookie
   from an allowed page (the Origin rule), or a bearer token.
-- `requireSession(keys)` guards the app's own REST routes.
+- `requireSession(keys)` guards the app's own REST routes. A route anyone
+  may call (a public page's data, a share link) uses `optionalSession(keys)`
+  instead, which refuses nothing: `optionalSessionOf(req)` is the session,
+  or `null` for an anonymous caller, who is called as `qd.caller(null)`.
+  Never read the cookie or the token by hand to tell the two apart.
+- A client that sends its own bearer token from a browser that may also
+  hold the session cookie (a CLI's sign-in page, a preview) needs
+  `tokenPrecedence: "bearer-first"` on `requireSession` or
+  `optionalSession`: the token then decides alone, and a bad one is refused
+  rather than replaced by the cookie's user.
 - `bearerAuth(...)` is for a hook handed a bearer token alone: the MCP
   bridge's `principal`, an `authenticate` that reads `auth.token`.
 - MCP clients connect to `createMcpHttpRouter`'s path itself (`POST /mcp`,

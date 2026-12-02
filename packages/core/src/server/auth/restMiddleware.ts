@@ -24,6 +24,48 @@ export interface AuthResponse {
   status(code: number): { json(body: unknown): unknown };
 }
 
+/**
+ * Which credential wins when a request carries both the session cookie and
+ * an `Authorization: Bearer` header. `"cookie-first"` (the default): the
+ * cookie. `"bearer-first"`: a header that names the Bearer scheme decides
+ * the request alone, so a CLI's or a preview's token is used even where the
+ * browser also sends a session cookie, and a token that is bad, expired,
+ * revoked or empty is refused rather than replaced by the cookie.
+ */
+export type TokenPrecedence = "cookie-first" | "bearer-first";
+
+/**
+ * `precedence`, or `"cookie-first"` when it is `undefined`; a `TypeError`
+ * naming `owner` for anything else.
+ */
+export function checkTokenPrecedence(precedence: unknown, owner: string): TokenPrecedence {
+  if (precedence === undefined) {
+    return "cookie-first";
+  }
+  if (precedence !== "cookie-first" && precedence !== "bearer-first") {
+    throw new TypeError(`${owner}: tokenPrecedence must be "cookie-first" or "bearer-first"`);
+  }
+  return precedence;
+}
+
+/** An `Authorization` value of the Bearer scheme, in any case, with or without a token. */
+const BEARER_SCHEME = /^bearer(?:\s|$)/i;
+
+/**
+ * Whether an `Authorization` header names the Bearer scheme:
+ * `"Bearer <token>"`, or `"Bearer"` alone, which is what `"Bearer "` arrives
+ * as once HTTP trims the value. Under `"bearer-first"` such a header decides
+ * the request, whatever it holds.
+ */
+export function sendsBearer(authorization: string | undefined): boolean {
+  return typeof authorization === "string" && BEARER_SCHEME.test(authorization);
+}
+
+/** The token of an `Authorization: Bearer <token>` header, else `null`. */
+export function bearerTokenOf(authorization: string | undefined): string | null {
+  return authorization?.startsWith("Bearer ") === true ? authorization.slice(7) : null;
+}
+
 export interface RequireAuthOptions {
   /**
    * Look up the session for a token. Return null when the session does not
@@ -41,25 +83,42 @@ export interface RequireAuthOptions {
    * HTTP or when `COOKIE_DOMAIN` is set.
    */
   cookieName?: string;
+  /**
+   * Which credential wins when a request carries both the cookie and an
+   * `Authorization: Bearer` header. Default `"cookie-first"`. With
+   * `"bearer-first"` the header decides alone: a token that is bad,
+   * expired, revoked or empty answers 401, never the cookie's user.
+   */
+  tokenPrecedence?: TokenPrecedence;
 }
 
 /**
  * Extract a JWT from the session cookie (`req.cookies`, from `cookie-parser`)
- * or Authorization header (cookie takes priority). Without a `cookieName`,
- * the cookie is read under the names `setSessionCookie` sets on the same
- * request.
+ * or Authorization header (by default, the cookie takes priority). Without a
+ * `cookieName`, the cookie is read under the names `setSessionCookie` sets on
+ * the same request. With `tokenPrecedence` `"bearer-first"`, a header that
+ * names the Bearer scheme decides alone: its token, or `""` when it holds
+ * none (or names the scheme in another case), which no session matches;
+ * never the cookie.
  */
-export function extractBearerOrCookieToken(req: AuthRequest, cookieName?: string): string | null {
+export function extractBearerOrCookieToken(
+  req: AuthRequest,
+  cookieName?: string,
+  tokenPrecedence: TokenPrecedence = "cookie-first",
+): string | null {
+  const precedence = checkTokenPrecedence(tokenPrecedence, "extractBearerOrCookieToken");
+  const authHeader = req.headers.authorization;
+  if (precedence === "bearer-first" && sendsBearer(authHeader)) {
+    return bearerTokenOf(authHeader) ?? "";
+  }
+
   const { cookies } = req;
   const names = sessionCookieNamesFor(req, { cookieName, domain: cookieDomainFromEnv() });
   const name = names.find((candidate) => cookies?.[candidate] !== undefined);
   const cookieToken = name === undefined ? undefined : cookies?.[name];
   if (cookieToken) return cookieToken;
 
-  const authHeader = req.headers.authorization;
-  if (authHeader?.startsWith("Bearer ")) return authHeader.slice(7);
-
-  return null;
+  return bearerTokenOf(authHeader);
 }
 
 /**
@@ -69,8 +128,9 @@ export function extractBearerOrCookieToken(req: AuthRequest, cookieName?: string
 export function createRequireAuth(
   options: RequireAuthOptions,
 ): (req: AuthRequest, res: AuthResponse, next: () => void) => Promise<void> {
+  const precedence = checkTokenPrecedence(options.tokenPrecedence, "createRequireAuth");
   return async (req, res, next) => {
-    const token = extractBearerOrCookieToken(req, options.cookieName);
+    const token = extractBearerOrCookieToken(req, options.cookieName, precedence);
     if (!token) {
       res.status(401).json({ error: "Missing or invalid authorization" });
       return;

@@ -9,7 +9,7 @@ import type { AuthProfile, MockSignInProvider, OAuthSignInProvider } from "./pro
 import type { AuthRouteRequest, AuthRouteResponse } from "./respond";
 import type { SessionStore } from "./sessions";
 
-/** A sign-in provider: `google()`, `discord()`, `mock()`, `guest()`, or the app's own OAuth provider. */
+/** A sign-in provider: `google()`, `discord()`, `github()`, `mock()`, `guest()`, or the app's own OAuth provider. */
 export type AuthProvider = OAuthSignInProvider | MockSignInProvider | GuestProvider;
 
 /** The session cookie. */
@@ -125,7 +125,7 @@ export type AuthRoutes = ((
 export interface AuthProviderInfo {
   /** Its id: `GET {basePath}/{id}/start` starts it; a guest's is `POST {basePath}/guest`. */
   readonly id: string;
-  /** A name to show on its button: `"Google"`, `"Discord"`, `"Mock"`, `"Guest"`, or an OAuth provider's own. */
+  /** A name to show on its button: `"Google"`, `"Discord"`, `"GitHub"`, `"Mock"`, `"Guest"`, or an OAuth provider's own. */
   readonly name: string;
   /** `"oauth"` (a redirecting provider), `"mock"` (the development picker) or `"guest"`. */
   readonly kind: AuthProvider["kind"];
