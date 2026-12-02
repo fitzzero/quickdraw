@@ -24,6 +24,8 @@ const env = {
   // a provider's credentials may be unset where the app has none (development)
   GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
+  GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID,
+  GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET,
   DISCORD_CLIENT_ID: setting("DISCORD_CLIENT_ID"),
   DISCORD_CLIENT_SECRET: setting("DISCORD_CLIENT_SECRET"),
   // how many proxies are in front (a TLS tunnel, a load balancer): 0 when none
@@ -36,6 +38,7 @@ import {
   createAuthRoutes,
   createMemorySessionStore,
   discord,
+  github,
   google,
   guest,
   mock,
@@ -57,6 +60,8 @@ app.use(
     providers: [
       // nothing without its credentials: the routes skip it
       google.optional({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }),
+      // emailVerified only for an address GitHub's /user/emails lists as verified
+      github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
       mock({ listUsers: listSeededUsers }),
@@ -111,6 +116,36 @@ app.get("/api/projects/:projectId/task-count", signedIn, (req, res) => {
     const { principal } = sessionOf<AppPrincipal>(req);
     try {
       // the method's validation, access check (with the user's grants) and writes, as over a socket
+      const count = await qd.caller(principal).taskService.countOnBoard({
+        projectId: req.params.projectId,
+      });
+      res.json({ count });
+    } catch (error) {
+      const failure = toWire(error);
+      res.status(httpStatus(failure.code)).json(failure);
+    }
+  })();
+});
+// #endregion
+
+// #region optional
+import { optionalSession, optionalSessionOf } from "@fitzzero/quickdraw-core/server/auth";
+
+// never 401: a request without a live session goes on anonymous
+const maybeSignedIn = optionalSession(
+  { sessions, jwtSecret: env.JWT_SECRET },
+  {
+    loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
+    // a CLI's token decides alone, even beside the browser's cookie; a bad one is anonymous
+    tokenPrecedence: "bearer-first",
+  },
+);
+
+app.get("/api/projects/:projectId/public-task-count", maybeSignedIn, (req, res) => {
+  void (async () => {
+    // null without a live session: the method's access check decides what an anonymous caller gets
+    const principal = optionalSessionOf<AppPrincipal>(req)?.principal ?? null;
+    try {
       const count = await qd.caller(principal).taskService.countOnBoard({
         projectId: req.params.projectId,
       });
