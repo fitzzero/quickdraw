@@ -14,26 +14,37 @@ import { acknowledge, INTERNAL_FAILURE, type Acknowledge } from "../transports/a
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
 import { laneOf } from "./lane";
 
-/** Acknowledges a subscription event, when the client asked for an acknowledgement. Never throws. */
+/**
+ * Acknowledges a subscription event, when the client asked for an
+ * acknowledgement, and returns the reply's size as the transport measured
+ * it (0 when it measured nothing). Never throws.
+ */
 export function reply(
   socket: QuickdrawServerSocket,
   context: SocketContext,
   ack: unknown,
   message: unknown,
-): void {
+): number {
   if (typeof ack !== "function") {
-    return;
+    return 0;
   }
-  acknowledge(context.meter, ack as Acknowledge, message, INTERNAL_FAILURE, (error) => {
-    context.logger.error(
-      "A subscription reply could not be encoded; it was answered with INTERNAL",
-      {
-        category: "quickdraw.socket",
-        socketId: socket.id,
-        error: describeError(error),
-      },
-    );
-  });
+  const bytes = acknowledge(
+    context.meter,
+    ack as Acknowledge,
+    message,
+    INTERNAL_FAILURE,
+    (error) => {
+      context.logger.error(
+        "A subscription reply could not be encoded; it was answered with INTERNAL",
+        {
+          category: "quickdraw.socket",
+          socketId: socket.id,
+          error: describeError(error),
+        },
+      );
+    },
+  );
+  return bytes ?? 0;
 }
 
 /** The failure a frame's handler answers with for what it threw; an `INTERNAL` one is logged. */

@@ -230,7 +230,10 @@ const expectations = {
     ],
     client: false,
   },
-  "./server/otel": { symbols: ["otelOnCall", "UNKNOWN_METHOD"], client: false },
+  "./server/otel": {
+    symbols: ["otelOnCall", "otelOnCollectionRead", "UNKNOWN_METHOD"],
+    client: false,
+  },
   "./client": {
     symbols: [
       "createQuickdrawClient",
