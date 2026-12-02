@@ -377,6 +377,7 @@ export {
   createRateLimiter,
   applyRateLimitMiddleware,
   createTieredRateLimiter,
+  type RateLimitKeyBy,
   type RateLimitOptions,
   type RateLimiter,
 } from "./rateLimit";

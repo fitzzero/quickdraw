@@ -5,7 +5,6 @@
 
 import type { ExtendedError } from "socket.io";
 import { CLIENT_EVENTS } from "../../contract/names";
-import type { Failure } from "../../protocol/envelope";
 import {
   PROTOCOL_MISMATCH,
   PROTOCOL_VERSION,
@@ -19,9 +18,12 @@ import { describeError } from "../pipeline/metrics";
 import {
   applyRateLimitMiddleware,
   createRateLimiter,
+  rateLimitedFailure,
+  rateLimitKeyOf,
   type RateLimiter,
   type RateLimitOptions,
 } from "../rateLimit";
+import type { Principal } from "../types";
 import {
   isForbiddenCredential,
   isRefusal,
@@ -165,8 +167,24 @@ export function authMiddleware(
   };
 }
 
-/** The socket rate limiter's options, as `createServer` takes them. */
-export type SocketRateLimitOptions = Omit<RateLimitOptions, "logger" | "ackPayload">;
+/** The kinds of principal `P` declares, or any string when it declares none. */
+type KindOf<P extends Principal> = [NonNullable<P["kind"]>] extends [never]
+  ? string
+  : NonNullable<P["kind"]>;
+
+/**
+ * The socket rate limiter's options, as `createServer` takes them: its
+ * callbacks get the server's typed sockets, and `exemptKinds` passes every
+ * event of a socket whose principal is of one of those kinds uncounted
+ * (trusted machine principals, such as `"agent"` or `"runner"`).
+ */
+export type SocketRateLimitOptions<P extends Principal = Principal> = Omit<
+  RateLimitOptions<QuickdrawServerSocket<P>>,
+  "logger" | "ackPayload"
+> & {
+  /** Principal kinds whose sockets the limiter never counts. Default: none. */
+  readonly exemptKinds?: readonly KindOf<P>[];
+};
 
 /**
  * Events the limiter never counts: channel messages, which carry their own
@@ -211,23 +229,15 @@ function isPeerBye(eventName: string, args: readonly unknown[]): boolean {
   return eventName === CLIENT_EVENTS.peer && frame?.sig?.bye === true;
 }
 
-function rateLimited(retryAfterMs: number): Failure {
-  return {
-    ok: false,
-    e: { code: "RATE_LIMITED", message: "Rate limit exceeded", data: { retryAfterMs } },
-  };
-}
-
 function isLegacy(socket: { readonly data: unknown }): boolean {
   return (socket.data as Partial<QuickdrawServerSocket["data"]>).protocol === "legacy";
 }
 
 /** 4.1's default notice, which 4.x clients listen for; v5 clients read the acknowledgement instead. */
 function noticeForLegacyClients(
-  limiter: RateLimiter,
-  options: SocketRateLimitOptions,
-): NonNullable<RateLimitOptions["onRateLimitExceeded"]> {
-  const keyOf = options.keyGenerator ?? ((socket) => socket.id);
+  limiter: RateLimiter<QuickdrawServerSocket>,
+  keyOf: (socket: QuickdrawServerSocket, eventName: string) => string,
+): NonNullable<RateLimitOptions<QuickdrawServerSocket>["onRateLimitExceeded"]> {
   return (socket, eventName) => {
     if (isLegacy(socket)) {
       socket.emit("error", {
@@ -248,23 +258,31 @@ export interface SocketLimitContext extends Pick<SocketContext, "logger"> {
 /**
  * Applies the socket rate limiter, answering a dropped call in its client's
  * reply shape. Each refusal is counted by the dispatcher's loop watch
- * (`../devWarnings.ts`).
+ * (`../devWarnings.ts`). A socket whose principal's kind is in
+ * `exemptKinds` is never counted, so never refused.
  */
 export function applySocketRateLimit(
   io: QuickdrawIo,
   options: SocketRateLimitOptions,
   context: SocketLimitContext,
 ): void {
-  const { skip } = options;
-  const limiter = createRateLimiter({
-    ...options,
+  const { skip, exemptKinds, ...limits } = options;
+  const exempt = new Set<string>(exemptKinds);
+  const isExempt = (socket: QuickdrawServerSocket): boolean => {
+    const kind = socket.data.principal?.kind;
+    return kind !== undefined && exempt.has(kind);
+  };
+  const limiter = createRateLimiter<QuickdrawServerSocket>({
+    ...limits,
     excludeEvents: [...UNLIMITED_EVENTS, ...(options.excludeEvents ?? [])],
-    skip: (eventName, args) => isPeerBye(eventName, args) || skip?.(eventName, args) === true,
+    skip: (eventName, args, socket) =>
+      isPeerBye(eventName, args) || isExempt(socket) || skip?.(eventName, args, socket) === true,
   });
-  const notice = options.onRateLimitExceeded ?? noticeForLegacyClients(limiter, options);
+  const keyOf = rateLimitKeyOf(options);
+  const notice = options.onRateLimitExceeded ?? noticeForLegacyClients(limiter, keyOf);
   applyRateLimitMiddleware(io, limiter, {
     logger: context.logger,
-    keyGenerator: options.keyGenerator,
+    keyGenerator: keyOf,
     onRateLimitExceeded: (socket, eventName) => {
       context.loops?.refused(socket.id, eventName);
       notice(socket, eventName);
@@ -272,6 +290,6 @@ export function applySocketRateLimit(
     ackPayload: (socket, _eventName, retryAfterMs) =>
       isLegacy(socket)
         ? legacyFailure("RATE_LIMITED", "Rate limit exceeded")
-        : rateLimited(retryAfterMs),
+        : rateLimitedFailure(retryAfterMs),
   });
 }

@@ -1406,7 +1406,15 @@ over three transports (design: sections 3, 8 and 10):
   restores the stock one. The socket rate limiter is on by default (600
   events per minute per socket; channels, cancels and subscription events not
   counted); configure it with `rateLimit`, or turn it off with
-  `rateLimit: false`. There is no default CORS origin: pass `cors`.
+  `rateLimit: false`. `rateLimit.keyBy: "principal"` gives a signed-in user
+  one budget across all their sockets (an anonymous socket keeps its own);
+  `rateLimit.exemptKinds: ["agent", "runner"]` never counts a socket whose
+  principal is of one of those kinds; `rateLimit.skip(eventName, args,
+socket)` passes any other event uncounted. `createServer` throws a
+  `TypeError` for an unknown `keyBy`, an `exemptKinds` that is not a list of
+  kinds, or `keyBy` with `keyGenerator`. A call over the limit is answered
+  `RATE_LIMITED` with `data.retryAfterMs` (4.x clients get 4.1's reply).
+  There is no default CORS origin: pass `cors`.
   `peers: true` serves peer links between the clients of an app room
   ([Peer links](#peer-links)).
   Socket.IO's connection state recovery is refused: `createServer` throws

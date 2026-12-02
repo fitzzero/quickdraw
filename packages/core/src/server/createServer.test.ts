@@ -284,6 +284,24 @@ describe("the app's own Express app and HTTP server", () => {
     expect(() => createServer({ ...base, shutdownTimeoutMs: -1 })).toThrow(
       "createServer: shutdownTimeoutMs must be a whole number of milliseconds",
     );
+    expect(() =>
+      // @ts-expect-error -- keyBy is "socket" or "principal"
+      createServer({ ...base, rateLimit: { keyBy: "user" } }),
+    ).toThrow('createServer: rateLimit.keyBy must be "socket" or "principal"');
+    expect(() =>
+      // @ts-expect-error -- exemptKinds lists principal kinds
+      createServer({ ...base, rateLimit: { exemptKinds: [1] } }),
+    ).toThrow("createServer: rateLimit.exemptKinds must be a list of principal kinds");
+    expect(() =>
+      // @ts-expect-error -- the app's principal has no kind ""
+      createServer({ ...base, rateLimit: { exemptKinds: [""] } }),
+    ).toThrow("createServer: rateLimit.exemptKinds must be a list of principal kinds");
+    expect(() =>
+      createServer({
+        ...base,
+        rateLimit: { keyBy: "principal", keyGenerator: (socket) => socket.id },
+      }),
+    ).toThrow("createServer: rateLimit cannot set both keyBy and keyGenerator");
     // A recovered socket would skip authentication (the 5.1 audit's TRANSPORT-1).
     expect(() =>
       createServer({
