@@ -2,10 +2,10 @@
 // quickdraw-chat migration: 4.x's generator printed each method's access
 // level, while 5.0's read contracts alone, which do not say). The services
 // module's `defineService` results are read as data: each method's access
-// form, `rowless` and principal kinds, the service's row policy, admin
-// bypass, kinds and `watchAccess`, its `model`, `writes` and `affects`
-// (`dependencies.ts`), who may open each collection, each channel's access,
-// and each stream's computed seed and validation. Functions (a `custom` check,
+// form, `rowless`, principal kinds and whether it checks `claims`, the
+// service's row policy, admin bypass, kinds and `watchAccess`, its `model`,
+// `writes` and `affects` (`dependencies.ts`), who may open each collection,
+// each channel's access, and each stream's computed seed and validation. Functions (a `custom` check,
 // an `id` selector, a `resolver`) are named, never printed. A service is
 // recognized by its shape, not by identity, so a services module that loaded
 // its own copy of the framework is read as well.
@@ -26,6 +26,8 @@ export interface MethodAccessDoc {
   readonly rowless: boolean;
   /** The kinds of principal that may call it (its own, its service's or the app's); `undefined`: every kind. */
   readonly kinds: readonly string[] | undefined;
+  /** It declares `claims`, a check on the caller's verified claims beside its form. */
+  readonly claims: boolean;
 }
 
 /** What the docs read of one collection of a defined service. */
@@ -144,7 +146,12 @@ export function serviceDocOf(value: unknown): ServiceDoc | undefined {
     methods: new Map(
       Object.entries(methods as Readonly<Record<string, UnknownRecord>>).map(([name, method]) => [
         name,
-        { access: method.access, rowless: method.rowless === true, kinds: kindsOf(method.kinds) },
+        {
+          access: method.access,
+          rowless: method.rowless === true,
+          kinds: kindsOf(method.kinds),
+          claims: typeof method.claims === "function",
+        },
       ]),
     ),
     collections: mapEach(collections, (collection) => ({

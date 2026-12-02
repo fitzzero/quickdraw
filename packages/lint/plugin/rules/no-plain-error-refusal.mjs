@@ -9,8 +9,8 @@
 // reports a throw of a built-in error (`new Error(...)`, `TypeError(...)`,
 // with or without `new`) in a function given as `auth.authenticate` to
 // `createServer` (`qd.createServer` too) or `createHttpRouter`, as
-// `loadPrincipal` to `socketAuth`, which passes on what that throws, or as
-// `principal` to `createMcpRegistry`: the function written there, or the one
+// `loadPrincipal` to `socketAuth` or `bearerAuth`, which pass on what that
+// throws, or as `principal` to `createMcpRegistry`: the function written there, or the one
 // this file declares under the name given (a `function`, or a `const`), and
 // an `auth` or options object written there or held by a `const` of this
 // file.
@@ -126,9 +126,12 @@ function checkedFunction(context, call) {
     const fn = functionOf(context, auth, "authenticate");
     return fn === undefined ? undefined : [fn, "authenticate"];
   }
-  if (name === "socketAuth") {
+  if (name === "socketAuth" || name === "bearerAuth") {
     const fn = functionOf(context, options, "loadPrincipal");
-    return fn === undefined ? undefined : [fn, "loadPrincipal"];
+    if (fn === undefined) {
+      return undefined;
+    }
+    return [fn, name === "socketAuth" ? "loadPrincipal" : "bearerLoadPrincipal"];
   }
   if (name === "createMcpRegistry") {
     const fn = functionOf(context, options, "principal");
@@ -143,7 +146,7 @@ export default {
     type: "problem",
     docs: {
       description:
-        "Disallow refusing credentials with a plain `Error` in `authenticate`, `socketAuth`'s `loadPrincipal` or an MCP registry's `principal` hook, which reads as an outage the client retries for ever: throw `QuickdrawError(\"UNAUTHENTICATED\")`.",
+        "Disallow refusing credentials with a plain `Error` in `authenticate`, the `loadPrincipal` of `socketAuth` or `bearerAuth`, or an MCP registry's `principal` hook, which reads as an outage the client retries for ever: throw `QuickdrawError(\"UNAUTHENTICATED\")`.",
     },
     messages: {
       authenticate:
@@ -154,6 +157,10 @@ export default {
         "`loadPrincipal` throws a plain error here, which `socketAuth` passes on as the server's own failure: " +
         "a socket's handshake is refused `INTERNAL` and the client keeps the user and connects again, for ever if the session's user is gone, and an HTTP call is answered `INTERNAL`. " +
         'To refuse the session\'s user, return `null` (or `throw new QuickdrawError("UNAUTHENTICATED", ...)`), which signs the client out.',
+      bearerLoadPrincipal:
+        "`loadPrincipal` throws a plain error here, which `bearerAuth` passes on as the server's own failure: " +
+        "the hook it serves (an MCP registry's `principal`, an `authenticate`) answers `INTERNAL`, so the caller is never told its token is refused, and may keep sending it. " +
+        'To refuse the session\'s user, return `null` (or `throw new QuickdrawError("UNAUTHENTICATED", ...)`), which refuses the token.',
       principal:
         "The MCP registry's `principal` hook throws a plain error here, which the registry takes for the server's own failure (its token store down, say): " +
         "the call is answered `INTERNAL` (500 over HTTP), so the agent is never told its token is refused, and may keep sending it. " +

@@ -87,7 +87,11 @@ export const teamService = qd.defineService(teamContract, {
     get: { access: { entry: "Read" }, handler: nothing },
     profile: { access: "public", rowless: true, handler: nothing },
     rename: { access: { service: "Admin", entry: "Moderate" }, kinds: ["user"], handler: nothing },
-    stats: { access: { service: "Moderate" }, handler: nothing },
+    stats: {
+      access: { service: "Moderate" },
+      claims: (claims) => claims?.scope === "stats",
+      handler: nothing,
+    },
     audit: { access: custom(() => true), handler: nothing },
     ping: { access: "authenticated", handler: nothing },
     roster: { access: { entry: "Read", id: "teamId" }, handler: nothing },
