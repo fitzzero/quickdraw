@@ -15,6 +15,7 @@ import {
 } from "../../index";
 import {
   alice,
+  bob,
   captureLogger,
   db,
   granted,
@@ -24,6 +25,7 @@ import {
   type AppPrincipal,
 } from "../__tests__/fixtures";
 import {
+  applyRateLimitMiddleware,
   createRateLimiter,
   initQuickdraw,
   type PipelineOptions,
@@ -258,6 +260,116 @@ describe("the socket rate limiter", () => {
       d: expect.objectContaining({ id: "t1" }),
     });
     expect(socket.connected).toBe(true);
+  });
+
+  it("with keyBy principal, gives each signed-in user one budget across their sockets and methods", async () => {
+    const { url } = await serve({
+      rateLimit: { maxRequests: 3, windowMs: 60_000, keyBy: "principal" },
+    });
+    const open = async (principal: AppPrincipal | null) => {
+      const opened = harness.open(url, v5Auth(principal));
+      await opened.hello;
+      return opened.socket;
+    };
+    const [first, second, other] = [await open(alice), await open(alice), await open(bob)];
+    const get = (socket: typeof first, id: number) =>
+      call(socket, { id, s: "taskService", m: "get", i: { id: "t1" } });
+    const echo = (socket: typeof first, id: number) =>
+      call(socket, { id, s: "probeService", m: "echo", i: { text: "x" } });
+    expect(await get(first, 1)).toMatchObject({ ok: true });
+    expect(await echo(second, 2)).toMatchObject({ ok: true });
+    expect(await echo(first, 3)).toMatchObject({ ok: true });
+    const limited = (await get(second, 4)) as { readonly e: { readonly data: unknown } };
+    expect(limited).toEqual({
+      ok: false,
+      e: {
+        code: "RATE_LIMITED",
+        message: "Rate limit exceeded",
+        data: { retryAfterMs: expect.any(Number) },
+      },
+    });
+    expect((limited.e.data as { readonly retryAfterMs: number }).retryAfterMs).toBeGreaterThan(0);
+    // Another user has a budget of their own.
+    for (let id = 5; id < 8; id += 1) {
+      expect(await get(other, id)).toMatchObject({ ok: true });
+    }
+    expect(await get(other, 8)).toMatchObject({ ok: false, e: { code: "RATE_LIMITED" } });
+    // Anonymous sockets keep one budget each.
+    const [anonymous, stranger] = [await open(null), await open(null)];
+    for (let id = 9; id < 12; id += 1) {
+      expect(await echo(anonymous, id)).toMatchObject({ ok: true });
+    }
+    expect(await echo(anonymous, 12)).toMatchObject({ ok: false, e: { code: "RATE_LIMITED" } });
+    expect(await echo(stranger, 13)).toMatchObject({ ok: true });
+  });
+
+  it("never counts a socket whose principal's kind is in exemptKinds", async () => {
+    const { url, logger } = await serve({
+      rateLimit: { maxRequests: 3, windowMs: 60_000, exemptKinds: ["agent"] },
+    });
+    const agent = harness.open(url, v5Auth({ userId: "runner-1", kind: "agent" }));
+    const user = harness.open(url, v5Auth(alice));
+    await Promise.all([agent.hello, user.hello]);
+    const get = (socket: typeof agent.socket, id: number) =>
+      call(socket, { id, s: "taskService", m: "get", i: { id: "t1" } });
+    for (let id = 0; id < 40; id += 1) {
+      expect(await get(agent.socket, id)).toMatchObject({ ok: true });
+    }
+    for (let id = 0; id < 3; id += 1) {
+      expect(await get(user.socket, id)).toMatchObject({ ok: true });
+    }
+    expect(await get(user.socket, 3)).toMatchObject({ ok: false, e: { code: "RATE_LIMITED" } });
+    const refusals = logger
+      .at("warn")
+      .filter((entry) => entry.message.startsWith("Rate limit exceeded"));
+    expect(refusals).toEqual([
+      expect.objectContaining({ message: expect.stringContaining(user.socket.id ?? "") }),
+    ]);
+  });
+
+  it("gives skip the typed socket, so an app may pass its own trusted sockets", async () => {
+    const seen: (AppPrincipal | null)[] = [];
+    const { url } = await serve({
+      rateLimit: {
+        maxRequests: 1,
+        windowMs: 60_000,
+        skip: (_eventName, _args, socket) => {
+          seen.push(socket.data.principal);
+          return socket.data.principal?.claims?.trusted === true;
+        },
+      },
+    });
+    const trusted: AppPrincipal = { userId: "ci", kind: "user", claims: { trusted: true } };
+    const opened = harness.open(url, v5Auth(trusted));
+    await opened.hello;
+    for (let id = 0; id < 5; id += 1) {
+      expect(
+        await call(opened.socket, { id, s: "taskService", m: "get", i: { id: "t1" } }),
+      ).toMatchObject({ ok: true });
+    }
+    expect(seen[0]).toEqual(trusted);
+  });
+
+  it("answers in protocol 5's shape when applyRateLimitMiddleware is attached on its own", async () => {
+    const { server, url } = await serve({ rateLimit: false });
+    const limiter = createRateLimiter({ maxRequests: 1, windowMs: 60_000 });
+    applyRateLimitMiddleware(server.io, limiter, { logger: captureLogger() });
+    const opened = harness.open(url, v5Auth(alice));
+    const errors: unknown[] = [];
+    opened.socket.on("error", (error: unknown) => errors.push(error));
+    await opened.hello;
+    const get = (id: number) =>
+      call(opened.socket, { id, s: "taskService", m: "get", i: { id: "t1" } });
+    expect(await get(1)).toMatchObject({ ok: true });
+    expect(await get(2)).toEqual({
+      ok: false,
+      e: {
+        code: "RATE_LIMITED",
+        message: "Rate limit exceeded",
+        data: { retryAfterMs: expect.any(Number) },
+      },
+    });
+    expect(errors).toEqual([]);
   });
 
   it("can be turned off", async () => {

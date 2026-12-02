@@ -301,7 +301,13 @@ export {
   type StorageWhere,
 } from "./storage";
 export type { VersionRequest, VersionSource } from "./pipeline/notModified";
-export type { CallOutcome, CallRecord } from "./pipeline/metrics";
+export type {
+  CallOutcome,
+  CallRecord,
+  CollectionReadKind,
+  CollectionReadRecord,
+  CollectionReadStart,
+} from "./pipeline/metrics";
 
 // Development warnings (N+1 statements, unbounded reads, oversized replies,
 // untracked writes) and the event-loop stall watchdog. The OpenTelemetry
@@ -377,6 +383,7 @@ export {
   createRateLimiter,
   applyRateLimitMiddleware,
   createTieredRateLimiter,
+  type RateLimitKeyBy,
   type RateLimitOptions,
   type RateLimiter,
 } from "./rateLimit";

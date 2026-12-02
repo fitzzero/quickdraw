@@ -9,7 +9,7 @@ const MCP = "apps/api/src/mcp.ts";
 run("no-plain-error-refusal", {
   valid: [
     {
-      name: "refusals made with QuickdrawError, anonymous callers let in with null, and socketAuth",
+      name: "refusals made with QuickdrawError, anonymous callers let in with null, socketAuth and bearerAuth",
       filename: SERVER,
       code: `
         export const server = qd.createServer({
@@ -40,6 +40,15 @@ run("no-plain-error-refusal", {
                 return { userId, kind: user.kind };
               },
             }),
+          },
+        });
+        export const verifySession = bearerAuth({
+          sessions,
+          jwtSecret,
+          loadPrincipal: async (userId) => {
+            const agent = await db.agent.findUnique({ where: { userId } });
+            if (agent === null) throw new QuickdrawError("UNAUTHENTICATED", "No such agent");
+            return agent.revoked ? null : { userId, kind: "agent" };
           },
         });
       `,
@@ -98,6 +107,7 @@ run("no-plain-error-refusal", {
         });
         export const secure = https.createServer({ key, cert }, app);
         export const quiet = createServer({ app, services, db });
+        export const agents = bearerAuth({ sessions, jwtSecret });
         export const devOnly = socketAuth({ sessions, jwtSecret, allowedOrigins, devCredentials: (userId) => { throw new Error(userId); } });
       `,
     },
@@ -262,6 +272,40 @@ run("no-plain-error-refusal", {
             "a socket's handshake is refused `INTERNAL` and the client keeps the user and connects again, for ever if the session's user is gone, and an HTTP call is answered `INTERNAL`. " +
             'To refuse the session\'s user, return `null` (or `throw new QuickdrawError("UNAUTHENTICATED", ...)`), which signs the client out.',
         },
+      ],
+    },
+    {
+      name: "bearerAuth's loadPrincipal written in place, and one held by a const",
+      filename: MCP,
+      code: `
+        const verifySession = bearerAuth({
+          sessions,
+          jwtSecret,
+          loadPrincipal: async (userId) => {
+            const agent = await db.agent.findUnique({ where: { userId } });
+            if (agent === null) throw new Error("No such agent");
+            return { userId, kind: "agent" };
+          },
+        });
+        const options = {
+          sessions,
+          jwtSecret,
+          loadPrincipal(userId) {
+            if (!userId) throw TypeError("No user");
+            return { userId, kind: "agent" };
+          },
+        };
+        export const other = bearerAuth(options);
+        export const registry = createMcpRegistry({ services, dispatcher, principal: (request) => verifySession(request.token) });
+      `,
+      errors: [
+        {
+          message:
+            "`loadPrincipal` throws a plain error here, which `bearerAuth` passes on as the server's own failure: " +
+            "the hook it serves (an MCP registry's `principal`, an `authenticate`) answers `INTERNAL`, so the caller is never told its token is refused, and may keep sending it. " +
+            'To refuse the session\'s user, return `null` (or `throw new QuickdrawError("UNAUTHENTICATED", ...)`), which refuses the token.',
+        },
+        { messageId: "bearerLoadPrincipal" },
       ],
     },
     {

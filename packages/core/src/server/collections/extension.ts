@@ -17,12 +17,17 @@
 // never has; `CONFLICT` for a `qd:col:sub` of a new scope on a socket that
 // holds `MAX_SCOPES_PER_SOCKET` (`subscribe.ts`); and `INTERNAL`, logged,
 // for a lookup or read that failed. No listener throws (`emit/answer.ts`).
+// When the dispatcher has `onCollectionReadStart` or `onCollectionRead`,
+// `qd:col:sub` and `qd:col:items` are measured and handed to them
+// (`reads.ts`); without either, nothing is measured.
 
 import { CLIENT_EVENTS } from "../../contract/names";
 import { checkKind } from "../access/kinds";
 import { answerEvent, answerNow, onDisconnect } from "../emit/answer";
+import type { CollectionReadRecorder } from "../pipeline/metrics";
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
 import type { CollectionHub } from "./bind";
+import { answerCollectionRead } from "./reads";
 import {
   loadItems,
   readItemsRequest,
@@ -34,19 +39,32 @@ import { subscribeScope } from "./subscribe";
 
 /**
  * The socket extension (`transports/socketio.ts`) that serves `qd:col:sub`,
- * `qd:col:items` and `qd:col:unsub` for one dispatcher's collections.
+ * `qd:col:items` and `qd:col:unsub` for one dispatcher's collections,
+ * handing `qd:col:sub` and `qd:col:items` to `recorder` when given.
  */
 export function collectionSubscriptions(
   hub: CollectionHub,
+  recorder?: CollectionReadRecorder,
 ): (socket: QuickdrawServerSocket, context: SocketContext) => void {
   return (socket, context) => {
-    answerEvent(socket, context, CLIENT_EVENTS.collectionSub, async (frame) => {
+    const answer = (
+      event: string,
+      read: "sub" | "items",
+      work: (frame: unknown) => Promise<unknown>,
+    ): void => {
+      if (recorder === undefined) {
+        answerEvent(socket, context, event, work);
+      } else {
+        answerCollectionRead(hub, recorder, socket, context, event, read, work);
+      }
+    };
+    answer(CLIENT_EVENTS.collectionSub, "sub", async (frame) => {
       const request = readSubscribe(frame);
       const { collection } = servedCollection(hub, socket, request);
       checkKind(collection.service.kinds, socket.data.principal, collection.service.name);
       return await subscribeScope(hub, socket, collection, request);
     });
-    answerEvent(socket, context, CLIENT_EVENTS.collectionItems, async (frame) => {
+    answer(CLIENT_EVENTS.collectionItems, "items", async (frame) => {
       return await loadItems(hub, socket, readItemsRequest(frame));
     });
     socket.on(CLIENT_EVENTS.collectionUnsub, (frame: unknown, ack: unknown) => {

@@ -3,6 +3,7 @@
 // `qd.createServer` as the dispatcher `qd.caller` calls through.
 
 import { createServer as createHttpServer } from "node:http";
+import { connect, Socket, type AddressInfo } from "node:net";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -22,6 +23,7 @@ import {
   type AppPrincipal,
 } from "./__tests__/fixtures";
 import { createServer, initQuickdraw, type ServiceGrants } from "./index";
+import { guardUpgradeSockets } from "./lifecycle";
 import { call, next, trustingAuth, transportHarness, v5Auth } from "./transports/__tests__/harness";
 import { createProbe } from "./transports/__tests__/probe";
 
@@ -127,7 +129,11 @@ describe("close()", () => {
       limits: { callTimeoutMs: 1_000 },
       shutdownTimeoutMs: 50,
     });
-    void server.dispatcher.caller(null).stuckService.save({});
+    // It runs past callTimeoutMs after the test: its TIMEOUT is no one's to handle.
+    void server.dispatcher
+      .caller(null)
+      .stuckService.save({})
+      .catch(() => undefined);
     await tick();
     const started = performance.now();
     await server.close();
@@ -284,6 +290,24 @@ describe("the app's own Express app and HTTP server", () => {
     expect(() => createServer({ ...base, shutdownTimeoutMs: -1 })).toThrow(
       "createServer: shutdownTimeoutMs must be a whole number of milliseconds",
     );
+    expect(() =>
+      // @ts-expect-error -- keyBy is "socket" or "principal"
+      createServer({ ...base, rateLimit: { keyBy: "user" } }),
+    ).toThrow('createServer: rateLimit.keyBy must be "socket" or "principal"');
+    expect(() =>
+      // @ts-expect-error -- exemptKinds lists principal kinds
+      createServer({ ...base, rateLimit: { exemptKinds: [1] } }),
+    ).toThrow("createServer: rateLimit.exemptKinds must be a list of principal kinds");
+    expect(() =>
+      // @ts-expect-error -- the app's principal has no kind ""
+      createServer({ ...base, rateLimit: { exemptKinds: [""] } }),
+    ).toThrow("createServer: rateLimit.exemptKinds must be a list of principal kinds");
+    expect(() =>
+      createServer({
+        ...base,
+        rateLimit: { keyBy: "principal", keyGenerator: (socket) => socket.id },
+      }),
+    ).toThrow("createServer: rateLimit cannot set both keyBy and keyGenerator");
     // A recovered socket would skip authentication (the 5.1 audit's TRANSPORT-1).
     expect(() =>
       createServer({
@@ -331,5 +355,94 @@ describe("qd.createServer", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+describe("upgrade sockets (GHSA-v775-f652-7rv6)", () => {
+  it("survives an upgrade to another path reset before engine.io destroys it, and serves on", async () => {
+    const uncaught = vi.fn();
+    process.on("uncaughtException", uncaught);
+    try {
+      const logger = captureLogger();
+      const { server, url } = await harness.start({
+        services: services().list,
+        db,
+        logger,
+        auth: trustingAuth,
+      });
+      const { port } = server.httpServer.address() as AddressInfo;
+      const raw = connect(port, "127.0.0.1");
+      raw.on("error", () => undefined);
+      await new Promise<void>((resolve) => {
+        raw.once("connect", resolve);
+      });
+      raw.write(
+        "GET /not-socket-io HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+      );
+      await tick(10);
+      raw.resetAndDestroy();
+      // Past engine.io's 1,000 ms destroy timer.
+      await tick(1100);
+      expect(uncaught).not.toHaveBeenCalled();
+      expect(logger.at("debug").map((entry) => entry.message)).toContain(
+        "Ignored error on HTTP upgrade socket",
+      );
+      const response = await fetch(`${url}/qd/taskService/get`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: '{"id":"t1"}',
+      });
+      expect(await response.json()).toEqual({ ok: true, d: taskRow() });
+      const opened = harness.open(url, v5Auth(alice));
+      expect((await opened.hello).protocol).toBe(5);
+    } finally {
+      process.off("uncaughtException", uncaught);
+    }
+  });
+
+  it("gives an upgrade's socket one error listener, once per server, until stopped", () => {
+    const httpServer = createHttpServer();
+    const logger = captureLogger();
+    const stop = guardUpgradeSockets(httpServer, logger);
+    const again = guardUpgradeSockets(httpServer, logger);
+    expect(httpServer.listenerCount("upgrade")).toBe(1);
+    const socket = new Socket();
+    httpServer.emit("upgrade", {}, socket, Buffer.alloc(0));
+    httpServer.emit("upgrade", {}, socket, Buffer.alloc(0));
+    expect(socket.listenerCount("error")).toBe(1);
+    expect(() => socket.emit("error", new Error("read ECONNRESET"))).not.toThrow();
+    expect(logger.at("debug")).toEqual([
+      {
+        level: "debug",
+        message: "Ignored error on HTTP upgrade socket",
+        meta: { category: "quickdraw.server", error: "read ECONNRESET" },
+      },
+    ]);
+    again();
+    expect(httpServer.listenerCount("upgrade")).toBe(1);
+    stop();
+    stop();
+    expect(httpServer.listenerCount("upgrade")).toBe(0);
+    guardUpgradeSockets(httpServer, logger)();
+    expect(httpServer.listenerCount("upgrade")).toBe(0);
+  });
+
+  it("takes its listener off the app's HTTP server when the start fails, and on close()", async () => {
+    const base = { services: services().list, db, logger: captureLogger(), http: false as const };
+    const httpServer = createHttpServer();
+    // Socket.IO makes its adapter (with `new`) before it attaches to the HTTP server.
+    function failingAdapter(): never {
+      throw new Error("no adapter");
+    }
+    expect(() =>
+      createServer({ ...base, httpServer, socket: { adapter: failingAdapter as never } }),
+    ).toThrow("no adapter");
+    expect(httpServer.listenerCount("upgrade")).toBe(0);
+    const { server } = await harness.start({ ...base, httpServer });
+    const started = httpServer.listenerCount("upgrade");
+    expect(started).toBe(2);
+    await server.close();
+    // engine.io keeps its own.
+    expect(httpServer.listenerCount("upgrade")).toBe(started - 1);
   });
 });

@@ -10,7 +10,10 @@ const services = [projectService, taskService];
 
 // #region otel
 import { metrics, trace } from "@opentelemetry/api";
-import { otelOnCall } from "@fitzzero/quickdraw-core/server/otel";
+import { otelOnCall, otelOnCollectionRead } from "@fitzzero/quickdraw-core/server/otel";
+
+const meter = metrics.getMeter("api");
+const tracer = trace.getTracer("api");
 
 export const server = qd.createServer({
   app,
@@ -18,6 +21,8 @@ export const server = qd.createServer({
   db,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
-  onCall: otelOnCall({ meter: metrics.getMeter("api"), tracer: trace.getTracer("api") }),
+  onCall: otelOnCall({ meter, tracer }),
+  // qd:col:sub and qd:col:items are not calls: they have their own hook
+  onCollectionRead: otelOnCollectionRead({ meter, tracer }),
 });
 // #endregion

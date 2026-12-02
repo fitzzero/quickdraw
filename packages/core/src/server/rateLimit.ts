@@ -22,11 +22,23 @@
 import type { Server as SocketIOServer, Socket } from "socket.io";
 import type { Logger } from "../contract/logger";
 import { consoleLogger } from "../contract/logger";
+import type { Failure } from "../protocol/envelope";
+import { PROTOCOL_VERSION } from "../protocol/version";
 
 /**
- * Rate limiter configuration options.
+ * What a rate limiter counts a socket's events against: `"socket"`, one
+ * budget per socket (the default), or `"principal"`, one budget per signed-in
+ * user shared by all of that user's sockets (`user:<userId>`, from
+ * `socket.data.principal`), and one per socket for an anonymous one
+ * (`socket:<socket.id>`).
  */
-export interface RateLimitOptions {
+export type RateLimitKeyBy = "socket" | "principal";
+
+/**
+ * Rate limiter configuration options. `S` is the socket type the callbacks
+ * receive: `createServer` gives them its typed `QuickdrawServerSocket`.
+ */
+export interface RateLimitOptions<S extends Socket = Socket> {
   /**
    * Time window in milliseconds (default: 60000 = 1 minute)
    */
@@ -51,30 +63,42 @@ export interface RateLimitOptions {
   excludePrefixes?: string[];
 
   /**
-   * Passes an event uncounted when it returns true, given the event's name
-   * and arguments. `createServer`'s socket limiter passes a peer link's bye
-   * (`qd:peer` whose `sig` is `{ bye: true }`), which only ends what the
-   * server holds for the pair and has its own bucket.
+   * Passes an event uncounted when it returns true, given the event's name,
+   * its arguments and the socket that sent it. `createServer`'s socket
+   * limiter passes a peer link's bye (`qd:peer` whose `sig` is
+   * `{ bye: true }`), which only ends what the server holds for the pair and
+   * has its own bucket.
    */
-  skip?: (eventName: string, args: readonly unknown[]) => boolean;
+  skip?: (eventName: string, args: readonly unknown[], socket: S) => boolean;
+
+  /**
+   * What the socket's events are counted against (default `"socket"`). Set
+   * `keyGenerator` instead for any other grouping; not both.
+   */
+  keyBy?: RateLimitKeyBy;
 
   /**
    * Custom key generator for grouping requests.
-   * Default uses socket.id.
+   * Default uses socket.id (see `keyBy`).
    */
-  keyGenerator?: (socket: Socket, eventName: string) => string;
+  keyGenerator?: (socket: S, eventName: string) => string;
 
   /**
-   * Callback when rate limit is exceeded.
+   * Callback when rate limit is exceeded. Default: 4.1's `"error"` event
+   * (`{ code: "RATE_LIMITED", message, retryAfter }`), sent to every socket
+   * but a protocol 5 one, which reads the acknowledgement instead.
    */
-  onRateLimitExceeded?: (socket: Socket, eventName: string) => void;
+  onRateLimitExceeded?: (socket: S, eventName: string) => void;
 
   /**
    * The acknowledgement a dropped event's callback receives, given the socket,
-   * the event name and the milliseconds until the limit resets. Default: the
-   * 4.x `{ success: false, error: "Rate limit exceeded", code: 429 }`.
+   * the event name and the milliseconds until the limit resets. Default:
+   * protocol 5's `{ ok: false, e: { code: "RATE_LIMITED", message: "Rate
+   * limit exceeded", data: { retryAfterMs } } }` for a socket whose
+   * `socket.data.protocol` is 5, and the 4.x `{ success: false, error: "Rate
+   * limit exceeded", code: 429 }` for any other.
    */
-  ackPayload?: (socket: Socket, eventName: string, retryAfterMs: number) => unknown;
+  ackPayload?: (socket: S, eventName: string, retryAfterMs: number) => unknown;
 
   /**
    * Logger instance
@@ -101,7 +125,7 @@ interface RateLimitEntry {
 /**
  * Rate limiter instance.
  */
-export interface RateLimiter {
+export interface RateLimiter<S extends Socket = Socket> {
   /**
    * Check if a request should be allowed.
    * Returns true if allowed, false if rate limited.
@@ -128,10 +152,48 @@ export interface RateLimiter {
    */
   options: Required<
     Pick<
-      RateLimitOptions,
+      RateLimitOptions<S>,
       "windowMs" | "maxRequests" | "excludeEvents" | "excludePrefixes" | "skip"
     >
   >;
+}
+
+/**
+ * The key a socket's events are counted against: `keyGenerator` when given,
+ * else by `keyBy` (`"socket"`, the default: the socket's id; `"principal"`:
+ * `user:<userId>` for a signed-in socket, `socket:<socket.id>` for an
+ * anonymous one, so neither can take the other's budget).
+ */
+export function rateLimitKeyOf<S extends Socket = Socket>(
+  options: Pick<RateLimitOptions<S>, "keyBy" | "keyGenerator">,
+): (socket: S, eventName: string) => string {
+  if (options.keyGenerator !== undefined) {
+    return options.keyGenerator;
+  }
+  if (options.keyBy === "principal") {
+    return (socket) => {
+      const data = socket.data as { readonly principal?: { readonly userId?: unknown } | null };
+      const userId = data?.principal?.userId;
+      return typeof userId === "string" && userId.length > 0
+        ? `user:${userId}`
+        : `socket:${socket.id}`;
+    };
+  }
+  return (socket) => socket.id;
+}
+
+/** Protocol 5's reply to a call the limiter dropped. */
+export function rateLimitedFailure(retryAfterMs: number): Failure {
+  return {
+    ok: false,
+    e: { code: "RATE_LIMITED", message: "Rate limit exceeded", data: { retryAfterMs } },
+  };
+}
+
+/** Whether the socket speaks protocol 5 (`socket.data.protocol`, as `createServer` records it). */
+function speaksV5(socket: Socket): boolean {
+  const data = socket.data as { readonly protocol?: unknown } | null | undefined;
+  return data?.protocol === PROTOCOL_VERSION;
 }
 
 /**
@@ -154,7 +216,9 @@ export interface RateLimiter {
  * }
  * ```
  */
-export function createRateLimiter(options: RateLimitOptions = {}): RateLimiter {
+export function createRateLimiter<S extends Socket = Socket>(
+  options: RateLimitOptions<S> = {},
+): RateLimiter<S> {
   const {
     windowMs = 60000,
     maxRequests = DEFAULT_MAX_REQUESTS,
@@ -253,29 +317,33 @@ export function createRateLimiter(options: RateLimitOptions = {}): RateLimiter {
  * const rateLimiter = createRateLimiter({ maxRequests: 100 });
  *
  * applyRateLimitMiddleware(io, rateLimiter, {
- *   keyGenerator: (socket) => socket.userId ?? socket.id,
+ *   keyBy: 'principal', // one budget per signed-in user, across their tabs
  *   onRateLimitExceeded: (socket, event) => {
  *     socket.emit('error', { code: 'RATE_LIMITED', event });
  *   },
  * });
  * ```
  */
-export function applyRateLimitMiddleware(
+export function applyRateLimitMiddleware<S extends Socket = Socket>(
   io: SocketIOServer,
-  rateLimiter: RateLimiter,
+  rateLimiter: RateLimiter<S>,
   options: Pick<
-    RateLimitOptions,
-    "keyGenerator" | "onRateLimitExceeded" | "logger" | "ackPayload"
+    RateLimitOptions<S>,
+    "keyBy" | "keyGenerator" | "onRateLimitExceeded" | "logger" | "ackPayload"
   > = {},
 ): void {
   const logger =
     options.logger?.child({ service: "RateLimiter" }) ??
     consoleLogger.child({ service: "RateLimiter" });
 
-  const keyGenerator = options.keyGenerator ?? ((socket) => socket.id);
+  const keyGenerator = rateLimitKeyOf(options);
   const onRateLimitExceeded =
     options.onRateLimitExceeded ??
-    ((socket, eventName) => {
+    ((socket: S, eventName: string) => {
+      // A protocol 5 client reads the acknowledgement; 4.x clients listen for this.
+      if (speaksV5(socket)) {
+        return;
+      }
       socket.emit("error", {
         code: "RATE_LIMITED",
         message: `Rate limit exceeded for event: ${eventName}`,
@@ -285,15 +353,16 @@ export function applyRateLimitMiddleware(
 
   const ackPayload =
     options.ackPayload ??
-    (() => ({
-      success: false,
-      error: "Rate limit exceeded",
-      code: 429,
-    }));
+    ((socket: S, _eventName: string, retryAfterMs: number) =>
+      speaksV5(socket)
+        ? rateLimitedFailure(retryAfterMs)
+        : { success: false, error: "Rate limit exceeded", code: 429 });
 
   const { excludeEvents, excludePrefixes, skip } = rateLimiter.options;
 
-  io.on("connection", (socket) => {
+  io.on("connection", (connected) => {
+    // The caller names the socket type its callbacks take (`S`): the sockets of the server it passes.
+    const socket = connected as S;
     // Use Socket.io's built-in middleware for incoming packets
     socket.use(([eventName, ...args], next) => {
       // A client may name an event with a number, which Socket.IO accepts;
@@ -321,7 +390,7 @@ export function applyRateLimitMiddleware(
         return;
       }
 
-      if (skip(eventName, args)) {
+      if (skip(eventName, args, socket)) {
         next();
         return;
       }

@@ -823,6 +823,14 @@ export const taskService = qd.defineService(task, {
   it signed out. A service's list also holds for its entity, collection,
   topic and stream subscriptions, and its channels drop the messages of
   other kinds.
+- `initQuickdraw({ defaultKinds })` is what a service without `kinds`
+  takes, within the app's `kinds`; it is `kinds` when left out. An app
+  with machine credentials admits them in `kinds` and leaves them out of
+  `defaultKinds` (`kinds: ["user", "agent", "runner"]`,
+  `defaultKinds: ["user", "agent"]`), so every service starts closed to
+  runners, and a runner's own service declares `kinds: ["runner"]`. A
+  service's own `kinds` narrows `kinds`, not `defaultKinds`, and a method's
+  narrows its service's.
 - `claims: (claims, input) => boolean`, beside `access` on a method, is a
   requirement on the caller's verified claims (`principal.claims`, a
   token's `scope`; `triage` above). It adds to the form, so `triage` needs
@@ -1398,7 +1406,18 @@ over three transports (design: sections 3, 8 and 10):
   restores the stock one. The socket rate limiter is on by default (600
   events per minute per socket; channels, cancels and subscription events not
   counted); configure it with `rateLimit`, or turn it off with
-  `rateLimit: false`. There is no default CORS origin: pass `cors`.
+  `rateLimit: false`. `rateLimit.keyBy: "principal"` gives a signed-in user
+  one budget across all their sockets (an anonymous socket keeps its own);
+  `rateLimit.exemptKinds: ["agent", "runner"]` never counts a socket whose
+  principal is of one of those kinds; `rateLimit.skip(eventName, args,
+socket)` passes any other event uncounted. `createServer` throws a
+  `TypeError` for an unknown `keyBy`, an `exemptKinds` that is not a list of
+  kinds, or `keyBy` with `keyGenerator`. A call over the limit is answered
+  `RATE_LIMITED` with `data.retryAfterMs` (4.x clients get 4.1's reply).
+  The limiter's budgets are in memory on each node: behind a cluster
+  adapter, `keyBy: "principal"` shares one budget only among a user's
+  sockets on the same node, and a restart empties them.
+  There is no default CORS origin: pass `cors`.
   `peers: true` serves peer links between the clients of an app room
   ([Peer links](#peer-links)).
   Socket.IO's connection state recovery is refused: `createServer` throws
@@ -1625,10 +1644,13 @@ createMcpStdioServer({ registry, name: "my-app", version: "1.0.0" });
   `kinds: ["user"]` refuses it. Check a session token against the store on
   every call (`bearerAuth`), never with `verifyJWT` alone, which a
   signed-out session still passes. A custom tool obeys the app's
-  `initQuickdraw({ kinds })` too, and takes `kinds` of its own within it
-  (`FORBIDDEN` for another kind, before its arguments are read); a
-  `"public"` tool takes none. Custom tools served beside the services of
-  apps that admit no kind in common stop the registry at startup.
+  `initQuickdraw({ kinds })` too: without `kinds` of its own it admits the
+  app's `defaultKinds` (its `kinds` without them), and it takes `kinds` of
+  its own within `kinds` (`FORBIDDEN` for another kind, before its
+  arguments are read); a `"public"` tool takes none. Custom tools served
+  beside the services of apps that admit no kind in common stop the
+  registry at startup, as does a tool without `kinds` beside apps whose
+  defaults share none.
 - To refuse a token, the `principal` hook throws
   `QuickdrawError("UNAUTHENTICATED")` (or `"FORBIDDEN"`): the call is
   answered `UNAUTHENTICATED` (401 over HTTP), logged at debug, as the
@@ -3799,11 +3821,11 @@ export function matchPlayersLag(host: Host<typeof arena>, self: string | undefin
 
 ### Auth routes kit
 
-Sign-in for Google, Discord, a development mock and guests, as one Express
-middleware (design: section 12.6). The app supplies how a provider's profile
-becomes its user (`onLogin`, returning the user's id) and where sessions are
-stored (a `SessionStore`); `socketAuth` then authenticates the server's
-sockets and HTTP calls by those sessions:
+Sign-in for Google, Discord, GitHub, a development mock and guests, as one
+Express middleware (design: section 12.6). The app supplies how a provider's
+profile becomes its user (`onLogin`, returning the user's id) and where
+sessions are stored (a `SessionStore`); `socketAuth` then authenticates the
+server's sockets and HTTP calls by those sessions:
 
 <!-- example: apps/api/src/auth/routes.ts#routes -->
 
@@ -3812,6 +3834,7 @@ import {
   createAuthRoutes,
   createMemorySessionStore,
   discord,
+  github,
   google,
   guest,
   mock,
@@ -3833,6 +3856,8 @@ app.use(
     providers: [
       // nothing without its credentials: the routes skip it
       google.optional({ clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET }),
+      // emailVerified only for an address GitHub's /user/emails lists as verified
+      github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
       mock({ listUsers: listSeededUsers }),
@@ -3965,17 +3990,34 @@ nothing is cached:
   included: set `NODE_ENV=development`), refuses such a handshake once
   `NODE_ENV` says otherwise, and `createServer` warns at startup while it
   is on; pass it only behind the app's own flag.
-- `google.optional(...)` and `discord.optional(...)` build nothing when
-  neither credential is set (only one is a misconfiguration, refused), and
-  `providers` skips `undefined`, `null` and `false` entries, so an
-  environment without a provider's app leaves it out in place.
+- `google.optional(...)`, `discord.optional(...)` and `github.optional(...)`
+  build nothing when neither credential is set (only one is a
+  misconfiguration, refused), and `providers` skips `undefined`, `null` and
+  `false` entries, so an environment without a provider's app leaves it out
+  in place.
+- `github({ clientId, clientSecret })` signs in with a GitHub OAuth app (or
+  a GitHub App); register `{publicUrl}/auth/github/callback` as its
+  callback URL. GitHub's `/user` gives only the profile's public email
+  (`null` when the user keeps it private) and never says whether it is
+  verified, so with the default scopes (`read:user user:email`) the
+  profile's `email` comes from `/user/emails`: the primary verified address,
+  else another verified one, with `emailVerified: true`; with none
+  verified, the primary address, else the public one, with
+  `emailVerified: false`. A failed `/user/emails` request fails the sign-in
+  (`?error=failed`), as a failed `/user` does. `scopes` naming neither
+  `user:email` nor `user` skip that request: the public address,
+  unverified. A GitHub App ignores scopes, so give it the "Email
+  addresses" (read) permission, or pass `scopes: ["read:user"]`. GitHub
+  refuses a bad or used code with HTTP 200 and an `error`, which
+  `exchangeOAuthCode` takes for a failed exchange (it refuses any token
+  response without an `access_token`).
 - A guest's `createUser` may return `{ userId, name }` when the name it gave
   differs from the one asked (a numbered one after a collision), and the
   route answers it; `guest({ createUser, token: true })` also answers the
   session's token, for clients that keep no cookies (a game engine, a page
   in a third-party iframe), at the cost of the token being readable by the
   page's scripts.
-- `requireSession({ sessions, jwtSecret }, { loadPrincipal?, allowedOrigins?, logger? })`
+- `requireSession({ sessions, jwtSecret }, { loadPrincipal?, allowedOrigins?, tokenPrecedence?, logger? })`
   guards the app's own REST routes (below): the credential is read as `/me`
   reads it, the JWT verified once and the session checked in the store;
   otherwise 401 `{ error: "UNAUTHENTICATED", message }`. The session cookie
@@ -3988,7 +4030,20 @@ nothing is cached:
   bearer token needs none. With neither list no page may use the cookie
   there: the first refusal logs an error naming both fixes (to `logger`,
   default the console), and a page in development is told them in the 403.
+  `optionalSession` takes the same options and refuses nothing (below).
   4.1's `createRequireAuth` stays for token-keyed sessions.
+- `tokenPrecedence` says which credential wins when a request carries both
+  the session cookie and an `Authorization: Bearer` header:
+  `"cookie-first"` (the default, as `/me`, `logout` and the `/qd`
+  transport read them) or `"bearer-first"`, for clients that send a token
+  of their own from a browser that may also hold the cookie (a CLI's
+  sign-in page, a preview). Under `"bearer-first"` a header that names the
+  Bearer scheme decides alone, with no Origin check: a token that is bad,
+  expired, revoked or empty (the header with nothing after `Bearer`)
+  answers 401, never the cookie's user; a request without that header uses
+  the cookie, under its Origin rule. `requireSession`, `optionalSession` and
+  `createRequireAuth` take it as an option, and `extractBearerOrCookieToken`
+  as its third argument; any other value is a `TypeError`.
 - Rate limits: the sign-in routes share `createAuthLimiter({ max: 60 })` (60
   requests per 15 minutes per IP), the session routes
   `createAuthStatusLimiter()` (120), and `GET /providers` has
@@ -4153,6 +4208,52 @@ app.get("/api/projects/:projectId/task-count", signedIn, (req, res) => {
     const { principal } = sessionOf<AppPrincipal>(req);
     try {
       // the method's validation, access check (with the user's grants) and writes, as over a socket
+      const count = await qd.caller(principal).taskService.countOnBoard({
+        projectId: req.params.projectId,
+      });
+      res.json({ count });
+    } catch (error) {
+      const failure = toWire(error);
+      res.status(httpStatus(failure.code)).json(failure);
+    }
+  })();
+});
+```
+
+A route anyone may call (a public page's data, a share link whose own token
+is the permission) uses `optionalSession` instead. It reads the session as
+`requireSession` does but refuses nothing: a request without a live session
+goes on anonymous, with nothing set on it. That is a request with no
+credential; a token that is bad, expired, revoked or empty; a user
+`loadPrincipal` has no principal for; or the session cookie from a page
+`allowedOrigins` does not list, which never stands for its user there.
+`optionalSessionOf(req)` is then `null`, and for a live session it is what
+`sessionOf(req)` gives. It throws a `TypeError` for a request no
+`optionalSession` checked, so a route mounted without it does not take every
+caller for anonymous. A failing store or `loadPrincipal` still goes to
+`next(error)`. `qd.caller(null)` calls anonymously, so the method's access
+check decides what such a caller gets:
+
+<!-- example: apps/api/src/auth/routes.ts#optional -->
+
+```ts
+import { optionalSession, optionalSessionOf } from "@fitzzero/quickdraw-core/server/auth";
+
+// never 401: a request without a live session goes on anonymous
+const maybeSignedIn = optionalSession(
+  { sessions, jwtSecret: env.JWT_SECRET },
+  {
+    loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
+    // a CLI's token decides alone, even beside the browser's cookie; a bad one is anonymous
+    tokenPrecedence: "bearer-first",
+  },
+);
+
+app.get("/api/projects/:projectId/public-task-count", maybeSignedIn, (req, res) => {
+  void (async () => {
+    // null without a live session: the method's access check decides what an anonymous caller gets
+    const principal = optionalSessionOf<AppPrincipal>(req)?.principal ?? null;
+    try {
       const count = await qd.caller(principal).taskService.countOnBoard({
         projectId: req.params.projectId,
       });
@@ -4705,7 +4806,10 @@ optional peer dependency, and only this entry imports it):
 
 ```ts
 import { metrics, trace } from "@opentelemetry/api";
-import { otelOnCall } from "@fitzzero/quickdraw-core/server/otel";
+import { otelOnCall, otelOnCollectionRead } from "@fitzzero/quickdraw-core/server/otel";
+
+const meter = metrics.getMeter("api");
+const tracer = trace.getTracer("api");
 
 export const server = qd.createServer({
   app,
@@ -4713,7 +4817,9 @@ export const server = qd.createServer({
   db,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
-  onCall: otelOnCall({ meter: metrics.getMeter("api"), tracer: trace.getTracer("api") }),
+  onCall: otelOnCall({ meter, tracer }),
+  // qd:col:sub and qd:col:items are not calls: they have their own hook
+  onCollectionRead: otelOnCollectionRead({ meter, tracer }),
 });
 ```
 
@@ -4732,6 +4838,32 @@ is also a server span named `service.method`, with an error status for
 `INTERNAL` and `TIMEOUT`. With or without either, calls slower than `slowMs`
 (default 1 s) or larger than `maxResponseBytes` (default 1 MiB) log at
 `warn`.
+
+Collection reads (`qd:col:sub` and `qd:col:items`) are not calls, so they
+never reach `onCall`. `createServer({ onCollectionRead })` (and
+`createDispatcher`) receives a `CollectionReadRecord` for each one once its
+reply was sent: `service`, `collection`, `scope`, `kind` (`"sub"`, `"resume"`
+for a `since`, `"items"`), `cursor`, `resumed` (answered from the delta
+buffer), `outcome`, `durationMs`, `queueMs` (the wait for a slot in the
+socket's lane of subscription work), `bytes`, `itemCount` (deltas, for a
+resumed read) and, on a page with an index, `indexCount` or
+`indexTruncated`. `onCollectionReadStart` receives the same `requestId`
+when the read arrives, before it waits, to count reads in flight. `known`
+is false when the server serves no such collection: the names come from the
+client's frame. What either hook throws is logged and ignored.
+`otelOnCollectionRead({ meter, tracer })` records them:
+
+| Instrument                           | Kind      | Unit     |
+| ------------------------------------ | --------- | -------- |
+| `quickdraw.collection.reads`         | counter   | `{read}` |
+| `quickdraw.collection.duration`      | histogram | `s`      |
+| `quickdraw.collection.response.size` | histogram | `By`     |
+
+Every point carries `quickdraw.service`, `quickdraw.collection` (`_unknown`
+when `known` is false), `quickdraw.kind`, `quickdraw.resumed` and
+`quickdraw.outcome`, never the scope, which has a value per row. A span,
+`service.collection.kind`, carries the scope, the queue wait, the size and
+the item count.
 
 ## API docs from contracts
 
@@ -4757,7 +4889,7 @@ each page also says who may call what, read from the services'
 definitions: an "Access" section with the row policy, whether a
 service-wide `Admin` grant passes every check, who may watch the change
 topic (`watchAccess`) and the field levels; each method's access form, in
-words, and its `rowless`; who may open a collection's scope; a channel's
+words, its `rowless` and its `claims` check; who may open a collection's scope; a channel's
 access; a stream's computed seed and when its items are checked. Each
 page also gets a "Depends on" section: the other services its
 declarations name, and which declaration names each one. A service depends
@@ -4852,13 +4984,13 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.`                | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction` |
 | `./server`         | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                              |
-| `./server/auth`    | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, providers (`google`, `discord`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers                                                            |
+| `./server/auth`    | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
 | `./server/express` | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
 | `./server/mcp`     | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
-| `./server/otel`    | `otelOnCall`                                                                                                                                                                                                                                                                 |
+| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`                                                                                                                                                                                                                                         |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
-| `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useAdminServices`, `createQuickdrawConnection`, `call`, `callData`, `liveDataOf`, the coordinator; everything in `./utils`                                                                     |
-| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`; everything in `./utils`                                                                                                    |
+| `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
+| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`                      |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |

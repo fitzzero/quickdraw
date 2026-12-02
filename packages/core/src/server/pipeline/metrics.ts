@@ -177,3 +177,107 @@ export function createRecorder(
     warnOversized(options, record);
   };
 }
+
+/**
+ * What a collection read was: `"sub"` for a `qd:col:sub` page (the first, or
+ * a later one with `cursor`), `"resume"` for a `qd:col:sub` that carried
+ * `since`, and `"items"` for a `qd:col:items` batch.
+ */
+export type CollectionReadKind = "sub" | "resume" | "items";
+
+/**
+ * A collection read that arrived, handed to `onCollectionReadStart` before
+ * it waits for a slot in its socket's lane of subscription work.
+ */
+export interface CollectionReadStart {
+  /** Pairs this start with the read's {@link CollectionReadRecord}. */
+  readonly requestId: string;
+  /** The frame's service (`s`); `""` when the frame named none. */
+  readonly service: string;
+  /** The frame's collection (`c`); `""` when the frame named none. */
+  readonly collection: string;
+  /** The frame's scope value; `""` when the frame named none. Never a metric attribute: it is unbounded. */
+  readonly scope: string;
+  readonly kind: CollectionReadKind;
+  /** True when a `qd:col:sub` asked for a later page (`cursor`). */
+  readonly cursor: boolean;
+  /**
+   * True when the server serves this service's collection. A frame's names
+   * come from the client: record an unknown one under a fixed value, as
+   * `otelOnCollectionRead` does.
+   */
+  readonly known: boolean;
+}
+
+/**
+ * One collection read's completion record (`qd:col:sub` or `qd:col:items`),
+ * handed to the dispatcher's `onCollectionRead` after the reply was sent.
+ */
+export interface CollectionReadRecord extends CollectionReadStart {
+  /** True when a `"resume"` was answered from the server's buffer of deltas, not with a fresh page. */
+  readonly resumed: boolean;
+  readonly outcome: CallOutcome;
+  /** From the frame's arrival until its reply was ready, in milliseconds. */
+  readonly durationMs: number;
+  /** Time spent waiting for a slot in the socket's lane, in milliseconds. */
+  readonly queueMs: number;
+  /** The reply's size as the transport measured it; 0 when it measured nothing (a binary parser). */
+  readonly bytes: number;
+  /** Items in the reply, or deltas for a resumed read; 0 for a failure. */
+  readonly itemCount: number;
+  /** Rows of the index on a page that carries one. */
+  readonly indexCount?: number;
+  /** True on a page whose scope has more members than the index holds. */
+  readonly indexTruncated?: boolean;
+}
+
+/** Hands collection reads to the dispatcher's hooks; what a hook throws is logged, never thrown. */
+export interface CollectionReadRecorder {
+  start(info: CollectionReadStart): void;
+  end(record: CollectionReadRecord): void;
+}
+
+/** Options of {@link createCollectionReadRecorder}. */
+export interface CollectionReadRecorderOptions {
+  readonly logger: Logger;
+  readonly onCollectionReadStart: ((info: CollectionReadStart) => void) | undefined;
+  readonly onCollectionRead: ((record: CollectionReadRecord) => void) | undefined;
+}
+
+function safely<T>(logger: Logger, name: string, hook: ((value: T) => void) | undefined) {
+  return (value: T): void => {
+    if (hook === undefined) {
+      return;
+    }
+    try {
+      hook(value);
+    } catch (error) {
+      logger.error(`${name} threw; the read was not affected`, {
+        category: "quickdraw.collection",
+        error: describeError(error),
+      });
+    }
+  };
+}
+
+/** The recorder of collection reads, or `undefined` when the dispatcher has neither hook (nothing is measured). */
+export function createCollectionReadRecorder(
+  options: CollectionReadRecorderOptions,
+): CollectionReadRecorder | undefined {
+  const { logger, onCollectionReadStart, onCollectionRead } = options;
+  for (const [name, hook] of [
+    ["onCollectionReadStart", onCollectionReadStart],
+    ["onCollectionRead", onCollectionRead],
+  ] as const) {
+    if (hook !== undefined && typeof hook !== "function") {
+      throw new TypeError(`createDispatcher: ${name} must be a function`);
+    }
+  }
+  if (onCollectionReadStart === undefined && onCollectionRead === undefined) {
+    return undefined;
+  }
+  return Object.freeze({
+    start: safely(logger, "onCollectionReadStart", onCollectionReadStart),
+    end: safely(logger, "onCollectionRead", onCollectionRead),
+  });
+}

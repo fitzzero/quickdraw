@@ -7,6 +7,7 @@
 
 import type { AnyContract } from "../../contract/defineContract";
 import type { Hub } from "../emit/hub";
+import type { CollectionReadRecorder } from "../pipeline/metrics";
 import { nextRev } from "../rev";
 import { createCollectionState, type CollectionHub } from "./bind";
 import { createCollectionSink } from "./collectionSink";
@@ -31,15 +32,19 @@ export interface LiveCollections {
   listen(): void;
 }
 
-/** Gives `hub` its collections. Throws a `TypeError` for an anchor the dispatcher cannot authorize through. */
-export function createLiveCollections(hub: Hub): LiveCollections {
+/**
+ * Gives `hub` its collections, their reads handed to `reads` when the
+ * dispatcher has a hook for them. Throws a `TypeError` for an anchor the
+ * dispatcher cannot authorize through.
+ */
+export function createLiveCollections(hub: Hub, reads?: CollectionReadRecorder): LiveCollections {
   const withCollections: CollectionHub = Object.assign(hub, {
     collections: createCollectionState(hub.registry, hub.storage),
   });
   return Object.freeze({
     hub: withCollections,
     sink: createCollectionSink(withCollections),
-    extension: collectionSubscriptions(withCollections),
+    extension: collectionSubscriptions(withCollections, reads),
     revocation: createScopeRevocation(withCollections),
     reset(contract: AnyContract, collection: string, scope: string): void {
       const service = (contract as { readonly name?: unknown } | null)?.name;

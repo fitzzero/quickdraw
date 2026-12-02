@@ -19,7 +19,14 @@ import {
   type PolicyEngine,
 } from "./accessSettings";
 import { warnDefinitions } from "./definitionWarnings";
-import { createRecorder, type CallRecord, type RecordDetails } from "./metrics";
+import {
+  createCollectionReadRecorder,
+  createRecorder,
+  type CallRecord,
+  type CollectionReadRecord,
+  type CollectionReadStart,
+  type RecordDetails,
+} from "./metrics";
 import type { VersionSource } from "./notModified";
 import { resolveTracking, storageFor, type Tracking, type TrackingOptions } from "./tracking";
 
@@ -128,6 +135,20 @@ export interface PipelineOptions extends TrackingOptions {
   readonly freezeSharedResults?: boolean;
   /** Receives every call's completion record. An error it throws is logged and ignored. */
   readonly onCall?: (record: CallRecord) => void;
+  /**
+   * Receives each collection read (`qd:col:sub` and `qd:col:items`) as it
+   * arrives, before it waits for a slot in its socket's lane: pair it with
+   * `onCollectionRead` by `requestId` to count reads in flight. An error it
+   * throws is logged and ignored.
+   */
+  readonly onCollectionReadStart?: (info: CollectionReadStart) => void;
+  /**
+   * Receives each collection read's completion record once its reply was
+   * sent: duration, queue wait, reply size and item count. Collection reads
+   * are not calls, so they never reach `onCall`. An error it throws is
+   * logged and ignored.
+   */
+  readonly onCollectionRead?: (record: CollectionReadRecord) => void;
 }
 
 /** Everything the pipeline stages read, resolved from the dispatcher's options. */
@@ -226,6 +247,11 @@ export function resolveSettings(
     logger,
     changeLog: options.changeLog,
     outputValidation,
+    collectionReads: createCollectionReadRecorder({
+      logger,
+      onCollectionReadStart: options.onCollectionReadStart,
+      onCollectionRead: options.onCollectionRead,
+    }),
   });
   return Object.freeze({
     registry,

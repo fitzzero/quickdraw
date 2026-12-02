@@ -888,16 +888,19 @@ task's project, whose policy reads the membership table.
 A check of the caller's kind, written in a handler
 (`if (ctx.principal.kind !== "user") throw ...`) or as a `custom` form
 (`custom((ctx) => ctx.principal.kind === "user")`), becomes `kinds` beside
-`access`. `claim` above keeps its `entry` form and adds `kinds: ["user"]`;
-a `custom` form could only do both by checking the row by hand. No grant
-passes the check, a service-wide `Admin` grant included.
-`initQuickdraw({ kinds })` sets the kinds every service admits,
-`defineService(contract, { kinds })` narrows them for one service, and a
-method's `kinds` narrows them again. A service's list also holds for its
-subscriptions and channels. A check on a token's claims (a `scope`) becomes
-`claims` beside `access` (`triage` above): it adds to the form, and no grant
-passes it. The `no-inline-auth-guard` lint rule reports a kind check that
-throws in a handler.
+`access`. `claim` above keeps its `entry` form and adds `kinds: ["user"]`; a
+`custom` form could only do both by checking the row by hand. No grant passes
+the check, a service-wide `Admin` grant included. `initQuickdraw({ kinds })`
+sets the kinds any service may admit, `defineService(contract, { kinds })`
+narrows them for one service, and a method's `kinds` narrows them again. A
+service without `kinds` admits the app's `defaultKinds`, or its `kinds`
+without them: an app with machine principals (a runner, a cluster node) lists
+every kind in `kinds` and the human ones in `defaultKinds`, so a new service
+starts closed to machines and only a machine's own service declares its kind.
+A service's list also holds for its subscriptions and channels. A check on a
+token's claims (a `scope`) becomes `claims` beside `access` (`triage` above):
+it adds to the form, and no grant passes it. The `no-inline-auth-guard` lint
+rule reports a kind check that throws in a handler.
 
 ### `defineCollection` becomes contract `collections`
 
@@ -1648,7 +1651,7 @@ CREATE INDEX "sessions_expires_at_idx" ON "sessions"("expires_at");
 model Session {
   id        String   @id @default(cuid())
   userId    String   @map("user_id")
-  // "google", "discord", "mock", "guest", or an app's own flow
+  // "google", "discord", "github", "mock", "guest", or an app's own flow
   provider  String
   userAgent String?  @map("user_agent")
   ip        String?
@@ -1695,7 +1698,7 @@ links and calls changed to match. Every POST needs
 
 | 4.x (hand-built)                                  | 5.0 (the kit)                                                                                       |
 | ------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `GET /auth/google`, `/auth/discord`, `/auth/mock` | `GET /auth/{provider}/start?returnTo=<page>`                                                        |
+| `GET /auth/google`, `/auth/discord`, `/auth/mock` | `GET /auth/{provider}/start?returnTo=<page>` (`github` too)                                         |
 | `GET /auth/{provider}/callback`                   | the same path; register `{publicUrl}/auth/{provider}/callback` with the provider                    |
 | `POST /auth/guest`                                | the same, with a JSON body; answers `{ userId, name? }` (and `token` with `guest({ token: true })`) |
 | `DELETE /auth/logout`                             | `POST /auth/logout`: 204, revokes the session and clears the cookie                                 |
@@ -1742,21 +1745,28 @@ existing user by email only when `emailVerified` is true.
 **4. Wire it.** One `{ sessions, jwtSecret }` serves the routes, `socketAuth`
 and the app's own REST routes. A provider without credentials in an
 environment (development without a Google app) is left out in place with
-`google.optional(...)`. 4.x's development sign-in by a user id in the
-handshake becomes `socketAuth({ devCredentials })`, which runs only when
-`NODE_ENV` is `development` or `test`. `createRequireAuth({ getSession })` on REST routes becomes
-`requireSession(keys)`, which verifies the JWT once; the route reads the
-user with `sessionOf(req)` instead of `req.userId` (Express's `Request` type
-has no such member), and calls the services as `sessionOf(req).principal`
+`google.optional(...)` (`discord.optional` and `github.optional` too; the
+kit's providers are `google`, `discord` and `github`). 4.x's development
+sign-in by a user id in the handshake becomes
+`socketAuth({ devCredentials })`, which runs only when `NODE_ENV` is
+`development` or `test`. `createRequireAuth({ getSession })` on REST routes
+becomes `requireSession(keys)`, which verifies the JWT once; the route reads
+the user with `sessionOf(req)` instead of `req.userId` (Express's `Request`
+type has no such member), and calls the services as `sessionOf(req).principal`
 through `qd.caller`, which loads the user's grants as a socket's handshake
-does (the README's auth routes kit section shows such a route). Give
-`requireSession` the `sessions` object the routes were given: it takes their
-`allowedOrigins` by that same store object, and a second
-`prismaSessions(...)` over the same table is another one. `onRevoke` ends
-the sockets of a revoked session. `trust proxy` comes from `TRUST_PROXY`,
-the number of proxies in front of the app (0 by default): trusting a proxy
-that is not there lets a client pick its own `X-Forwarded-For`, and with it
-every per-IP rate limit:
+does (the README's auth routes kit section shows such a route). A route
+anonymous callers may call too uses `optionalSession(keys)`, which refuses
+nothing: `optionalSessionOf(req)` is the session or `null`. A client that
+sends its own bearer token from a browser that may also hold the session
+cookie needs `tokenPrecedence: "bearer-first"` on either: a present
+`Authorization: Bearer` header then decides alone, and a bad one is refused
+(no session, under `optionalSession`), never replaced by the cookie's user. Give `requireSession` the `sessions`
+object the routes were given: it takes their `allowedOrigins` by that same
+store object, and a second `prismaSessions(...)` over the same table is
+another one. `onRevoke` ends the sockets of a revoked session. `trust proxy`
+comes from `TRUST_PROXY`, the number of proxies in front of the app (0 by
+default): trusting a proxy that is not there lets a client pick its own
+`X-Forwarded-For`, and with it every per-IP rate limit:
 
 <!-- example: apps/api/src/auth/migrating.ts#wiring -->
 
@@ -1944,7 +1954,13 @@ native client sends the token as `auth.token`.
   whose watched query refetches four times a second. `createRateLimiter()`
   without `maxRequests` allows 600 too (4.x: 100). An app that built the
   limiter itself (`createRateLimiter` plus `applyRateLimitMiddleware`) drops
-  that code and passes the same options as `rateLimit`, or `false`.
+  that code and passes the same options as `rateLimit`, or `false` (a
+  standalone `applyRateLimitMiddleware`, on another Socket.IO server,
+  answers a 5.0 client with protocol 5's `RATE_LIMITED` acknowledgement).
+  `rateLimit: { exemptKinds: ["agent"] }` passes trusted machine principals
+  uncounted, `keyBy: "principal"` gives a user's tabs one budget, and
+  `skip(eventName, args, socket)` passes any other event uncounted. Each
+  node counts in its own memory: Valkey shares no budget.
 - **The client drops its cache when the user changes**: a hello naming
   another user removes everything quickdraw cached, so one user's rows never
   show to the next.
@@ -1999,7 +2015,8 @@ native client sends the token as `auth.token`.
 - **A mutation ignores its caller's cancel**: only its time limit (30 s by
   default) ends the call early, and its handler runs on even then (above).
 - **MCP custom tools default to `access: "authenticated"`**, and obey the
-  app's `initQuickdraw({ kinds })`.
+  app's `initQuickdraw({ kinds })`: a tool without `kinds` of its own
+  admits the app's `defaultKinds`, or its `kinds` without them.
 - **The MCP HTTP routes refuse a request from a web page** (one carrying an
   `Origin` header) with 403 unless `createMcpHttpRouter({ allowedOrigins })`
   lists its origin, and their queries share one lane per bearer token, or

@@ -106,9 +106,14 @@ export interface Live {
  * Creates a dispatcher's live data. Throws a `TypeError` for an `affects` it
  * cannot follow, or a collection anchor it cannot authorize through.
  */
-export function createLive(options: HubOptions): Live {
+export function createLive(
+  options: HubOptions & {
+    /** The dispatcher's `onCollectionReadStart` and `onCollectionRead`; `undefined` when it has neither. */
+    readonly collectionReads?: Parameters<typeof createLiveCollections>[1];
+  },
+): Live {
   const hub = createHub(options);
-  const collections = createLiveCollections(hub);
+  const collections = createLiveCollections(hub, options.collectionReads);
   const topics = createTopics(collections.hub);
   const sinks = createEntitySinks(hub);
   const peers = createPeerLinks(hub);

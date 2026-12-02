@@ -24,6 +24,7 @@ import {
 } from "./service";
 import {
   checkAppKinds,
+  checkDefaultKinds,
   checkMethodClaims,
   checkMethodKinds,
   checkServiceData,
@@ -322,8 +323,9 @@ function checkHandlers(service: AnyService, fail: Fail): void {
 /**
  * The runtime every service of one `initQuickdraw` keeps, from that call's
  * options, checked: `context`, which adds the app's fields to every
- * handler's `ctx`, and `kinds`, the kinds of principal every service admits
- * unless it narrows them (RFC 0003 section 4.1). `adopt` makes a dispatcher
+ * handler's `ctx`, `kinds`, the kinds of principal a service may admit, and
+ * `defaultKinds`, those a service declaring no `kinds` admits (RFC 0003
+ * section 4.1). `adopt` makes a dispatcher
  * the instance's own.
  */
 export function createRuntime(
@@ -331,18 +333,29 @@ export function createRuntime(
   adopt: NonNullable<ServiceRuntime["adopt"]>,
 ): ServiceRuntime {
   if (options === undefined) {
-    return Object.freeze({ extendContext: undefined, kinds: undefined, adopt });
+    return Object.freeze({
+      extendContext: undefined,
+      kinds: undefined,
+      defaultKinds: undefined,
+      adopt,
+    });
   }
   if (typeof options !== "object" || options === null) {
     throw new TypeError("initQuickdraw: options must be an object");
   }
-  const { context, kinds } = options as { readonly context?: unknown; readonly kinds?: unknown };
+  const { context, kinds, defaultKinds } = options as {
+    readonly context?: unknown;
+    readonly kinds?: unknown;
+    readonly defaultKinds?: unknown;
+  };
   if (context !== undefined && typeof context !== "function") {
     throw new TypeError("initQuickdraw: context must be a function of the base context");
   }
+  const appKinds = checkAppKinds(kinds);
   return Object.freeze({
     extendContext: context as ServiceRuntime["extendContext"],
-    kinds: checkAppKinds(kinds),
+    kinds: appKinds,
+    defaultKinds: checkDefaultKinds(defaultKinds, appKinds),
     adopt,
   });
 }
@@ -371,7 +384,7 @@ export function buildService(
   if (onHostLeave !== undefined && typeof onHostLeave !== "function") {
     fail("onHostLeave must be a function of the leave and a run context");
   }
-  const data = checkServiceData(definition, runtime.kinds, fail);
+  const data = checkServiceData(definition, runtime, fail);
   const projections = compileProjections(checked, definition.project, fail);
   const collections = compileCollections(
     checked,

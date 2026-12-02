@@ -73,10 +73,17 @@ export const taskService = qd.defineService(task, {
 });
 ```
 
-- `qd` comes from one `initQuickdraw<{ db: typeof db; principal: AppPrincipal }>()`
-  for the whole app (`context: (base) => ({...})` adds app fields to every
-  `ctx`; `kinds: ["user", "agent"]` the kinds of principal every service
-  admits). `db` is `trackPrisma(new PrismaClient({ adapter }))` from
+- `qd` comes from one
+  `initQuickdraw<{ db: typeof db; principal: AppPrincipal }>()` for the
+  whole app (`context: (base) => ({...})` adds app fields to every `ctx`;
+  `kinds: ["user", "agent"]` the kinds of principal any service may admit;
+  `defaultKinds` the kinds a service or MCP custom tool without `kinds` of
+  its own admits, `kinds` without it). An app with machine principals sets
+  `kinds: ["user", "agent", "runner"]` with
+  `defaultKinds: ["user", "agent"]`: every new service stays closed to
+  runners, and only the runner's own service declares `kinds: ["runner"]`
+  (quickdraw-access.md). `db` is
+  `trackPrisma(new PrismaClient({ adapter }))` from
   `@fitzzero/quickdraw-core/prisma`, applied as the last extension.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
@@ -166,9 +173,20 @@ once:
 
 - `socketAuth(...)` is `createServer`'s `authenticate`: the session cookie
   from an allowed page (the Origin rule), or a bearer token.
-- `requireSession(keys)` guards the app's own REST routes.
+- `requireSession(keys)` guards the app's own REST routes. A route anyone
+  may call (a public page's data, a share link) uses `optionalSession(keys)`
+  instead, which refuses nothing: `optionalSessionOf(req)` is the session,
+  or `null` for an anonymous caller, who is called as `qd.caller(null)`.
+  Never read the cookie or the token by hand to tell the two apart.
+- A client that sends its own bearer token from a browser that may also
+  hold the session cookie (a CLI's sign-in page, a preview) needs
+  `tokenPrecedence: "bearer-first"` on `requireSession` or
+  `optionalSession`: the token then decides alone, and a bad one is refused
+  rather than replaced by the cookie's user.
 - `bearerAuth(...)` is for a hook handed a bearer token alone: the MCP
-  bridge's `principal`, an `authenticate` that reads `auth.token`.
+  bridge's `principal`, an `authenticate` that reads `auth.token`. It takes
+  the same `loadPrincipal` as `socketAuth` (`kind: "agent"` for an MCP
+  caller, say), which refuses a session's user by returning `null`.
 - MCP clients connect to `createMcpHttpRouter`'s path itself (`POST /mcp`,
   MCP's Streamable HTTP transport: `claude mcp add --transport http`), each
   call as the bearer token's principal through the registry's `principal`
@@ -196,9 +214,9 @@ allowedOrigins)`, and checks it with `liveSession`; `auth.token` holds
   `INTERNAL` (500). Never throw a plain `Error` for bad credentials, which
   the client would retry for ever: the server warns
   `[quickdraw:authenticate-threw]` in development, and lint's
-  `no-plain-error-refusal` reports one thrown in an `authenticate` (or
-  `socketAuth`'s `loadPrincipal`, which refuses by returning `null`)
-  written where the server is made.
+  `no-plain-error-refusal` reports one thrown in an `authenticate` (or the
+  `loadPrincipal` of `socketAuth` or `bearerAuth`, which refuses by
+  returning `null`) written where the server is made.
 - The MCP registry's `principal` hook refuses a token the same way: a
   `QuickdrawError("UNAUTHENTICATED")` (or `"FORBIDDEN"`) fails the call
   `UNAUTHENTICATED` (401 over HTTP), and anything else it throws is an
@@ -488,4 +506,13 @@ names a client loop: `[quickdraw:repeated-call]` when one connection calls
 a method with the same input more than 10 times within a second, or is
 refused `RATE_LIMITED` more than 30 times within a minute. Find the client
 code that repeats it (quickdraw-client.md); never raise the rate limit to
-quiet it.
+quiet it. For trusted machine sockets (agents, runners, project tokens),
+set `createServer({ rateLimit: { exemptKinds: ["agent", "runner"] } })`
+with the principal's `kind`s, rather than wrapping Socket.IO with a limiter
+of your own; `keyBy: "principal"` makes a user's tabs share one budget,
+and `skip(eventName, args, socket)` passes anything else uncounted.
+Measure before tuning: `createServer({ onCall })` reports every method call
+(its duration, size and SQL), and `onCollectionRead` every collection read
+(a `qd:col:sub` snapshot, a resume, a `qd:col:items` page); `otelOnCall`
+and `otelOnCollectionRead` from `@fitzzero/quickdraw-core/server/otel`
+record them as OpenTelemetry metrics and spans.

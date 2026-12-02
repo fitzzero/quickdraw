@@ -97,6 +97,8 @@ A query.
 
 Access: `{ service: "Moderate" }`: a service-wide grant of Moderate or more.
 
+`claims`: the caller's verified claims must also pass the method's check, which no grant passes, `Admin` included.
+
 Input: none.
 
 Output: `integer`.

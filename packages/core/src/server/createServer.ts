@@ -32,6 +32,7 @@ import {
 } from "./emit/live";
 import {
   closer,
+  guardUpgradeSockets,
   prepareWatchdog,
   startStartupChecks,
   trackCalls,
@@ -131,9 +132,13 @@ export interface ServerOnlyOptions<P extends Principal = Principal> {
    * `qd:stream:unsub`) and peer link relay messages (`qd:relay`, which keep
    * their own buckets) are never counted; the ones that read run in a
    * per-socket lane instead (`limits.subscriptions`: 8 at once, 64 waiting,
-   * then `RATE_LIMITED`).
+   * then `RATE_LIMITED`). `keyBy: "principal"` gives each signed-in user one
+   * budget shared by all their sockets (an anonymous socket keeps its own);
+   * `exemptKinds: ["agent"]` never counts a socket whose principal is of
+   * one of those kinds; `skip(eventName, args, socket)` passes any other
+   * event uncounted.
    */
-  readonly rateLimit?: SocketRateLimitOptions | false;
+  readonly rateLimit?: SocketRateLimitOptions<P> | false;
   /**
    * The HTTP transport's options, or `false` to serve no HTTP calls. It has
    * no rate limit unless `rateLimit` is given: `http: { rateLimit:
@@ -351,11 +356,40 @@ function checkOptions<P extends Principal>(options: ServerOnlyOptions<P>): void 
       );
     }
   }
+  checkRateLimit(options.rateLimit);
   // Socket.IO turns recovery on for any truthy value, `{}` included.
   const socket = options.socket as Readonly<Record<string, unknown>> | undefined;
   if (socket?.connectionStateRecovery) {
     throw new TypeError(
       "createServer: socket.connectionStateRecovery is refused: Socket.IO's connection state recovery restores a reconnecting socket's principal and rooms without authenticating it again, so a revoked session or a lowered grant would come back. quickdraw clients resume by revision on every reconnect; remove the option",
+    );
+  }
+}
+
+/** `rateLimit`'s `keyBy` and `exemptKinds`, which a typo would otherwise turn into no limit or the wrong one. */
+function checkRateLimit(rateLimit: unknown): void {
+  if (rateLimit === undefined || rateLimit === false) {
+    return;
+  }
+  if (typeof rateLimit !== "object" || rateLimit === null) {
+    throw new TypeError("createServer: rateLimit must be the rate limiter's options, or false");
+  }
+  const { keyBy, keyGenerator, exemptKinds } = rateLimit as Readonly<Record<string, unknown>>;
+  if (keyBy !== undefined && keyBy !== "socket" && keyBy !== "principal") {
+    throw new TypeError('createServer: rateLimit.keyBy must be "socket" or "principal"');
+  }
+  if (keyBy !== undefined && keyGenerator !== undefined) {
+    throw new TypeError("createServer: rateLimit cannot set both keyBy and keyGenerator");
+  }
+  if (
+    exemptKinds !== undefined &&
+    !(
+      Array.isArray(exemptKinds) &&
+      exemptKinds.every((kind) => typeof kind === "string" && kind.length > 0)
+    )
+  ) {
+    throw new TypeError(
+      "createServer: rateLimit.exemptKinds must be a list of principal kinds (non-empty strings)",
     );
   }
 }
@@ -449,7 +483,8 @@ function serveSockets<P extends Principal>(
     binary: options.binary === true,
     cors: options.cors,
     socket: options.socket,
-    rateLimit: options.rateLimit ?? {},
+    // The sockets' principals are `P`s, which the socket server does not know of.
+    rateLimit: (options.rateLimit ?? {}) as SocketRateLimitOptions | false,
     extensions: peers === undefined ? [] : [peers.extension],
     live,
     loops: loopsOf(created),
@@ -589,14 +624,23 @@ function startServer<const S extends readonly AnyService[]>(
   const resolvePrincipal = createPrincipalResolver(options.auth, logger);
   const router = routerFor(options, { call: dispatcher.call, resolvePrincipal, logger });
   const httpServer = options.httpServer ?? createHttpServer(options.app ?? router ?? notFound);
+  // An upgrade's socket gets an "error" listener before engine.io sees it (GHSA-v775-f652-7rv6).
+  const stopUpgradeGuard = guardUpgradeSockets(httpServer, logger);
   // The last part that can fail: Socket.IO checks its options and makes its adapter before it
-  // attaches to `httpServer`, so a start that fails here leaves the app's HTTP server as it was.
-  const sockets = serveSockets(options, created, httpServer, {
-    dispatcher,
-    logger,
-    resolvePrincipal,
-    legacyWire,
-  });
+  // attaches to `httpServer`, so a start that fails here leaves the app's HTTP server as it was
+  // (the guard comes off again).
+  let sockets: SocketServer;
+  try {
+    sockets = serveSockets(options, created, httpServer, {
+      dispatcher,
+      logger,
+      resolvePrincipal,
+      legacyWire,
+    });
+  } catch (error) {
+    stopUpgradeGuard();
+    throw error;
+  }
   // What cannot be undone waits for the sockets: the router on the app, and the checks in the
   // background (a test app awaits them: `startupChecksOf`).
   if (router !== undefined) {
@@ -621,6 +665,7 @@ function startServer<const S extends readonly AnyService[]>(
   );
   const { onClose } = shutdown;
   onClose(sockets.stop);
+  onClose(stopUpgradeGuard);
   // Once stopped (its sockets leave first, and what their last events started settles while the
   // adapter still reaches the other nodes: `closer`), and once anything started after that has
   // settled too, the tracked client goes back to the dispatcher attached before.

@@ -57,9 +57,13 @@ function requiresText(requires: ChannelDef["requires"]): string | undefined {
   const selector = (value: unknown): string =>
     typeof value === "string" ? code(value) : "a function of the payload";
   if (requires.room !== undefined) {
-    return typeof requires.room === "string"
-      ? `the sending socket in the app room ${code(requires.room)}`
-      : "the sending socket in the app room a function of the payload names";
+    const { room } = requires;
+    if (typeof room === "string") {
+      return `the sending socket in the app room ${code(room)}`;
+    }
+    return typeof room === "function"
+      ? "the sending socket in the app room a function of the payload names"
+      : `the sending socket in an app room starting with ${code(room.prefix)}`;
   }
   return requires.collection === undefined
     ? `a subscription to the row ${selector(requires.entity)} names`

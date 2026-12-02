@@ -7,13 +7,20 @@
 // shared by the four events: `limits.subscriptions.maxInFlight` (8) at once,
 // `maxQueued` (64) waiting in order, then `RATE_LIMITED`. A socket's queued
 // work is dropped when it disconnects; work already running finishes, and
-// frees its slot.
+// frees its slot. `work` is given its slot's wait (`queueMs`), which the
+// collection reads report to `onCollectionRead`.
 
 import { createConcurrencyLimiter } from "../pipeline/concurrency";
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
 
+/** What a lane hands the work it runs. */
+export interface LaneSlot {
+  /** How long the work waited for its slot, in milliseconds. */
+  readonly queueMs: number;
+}
+
 /** Runs one subscription event's work in its socket's lane; rejects `RATE_LIMITED` when the lane is full. */
-export type Lane = <T>(work: () => Promise<T>) => Promise<T>;
+export type Lane = <T>(work: (slot: LaneSlot) => Promise<T>) => Promise<T>;
 
 const LANES = new WeakMap<QuickdrawServerSocket, Lane>();
 
@@ -40,7 +47,7 @@ export function laneOf(
   const lane: Lane = async (work) => {
     const slot = await limiter.acquire(socket.id, closed.signal);
     try {
-      return await work();
+      return await work({ queueMs: slot.queueMs });
     } finally {
       slot.release();
     }

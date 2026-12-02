@@ -9,6 +9,13 @@ export interface OAuthProvider<TUser = unknown> {
   scopes: string[];
 
   /**
+   * Headers the user info request sends besides its bearer token, over the
+   * default `Accept: application/json`: GitHub's API asks for its own media
+   * type and a `User-Agent`.
+   */
+  userInfoHeaders?: Readonly<Record<string, string>>;
+
+  /**
    * Parse user info response into a standardized format.
    */
   parseUserInfo: (data: unknown) => TUser;
@@ -61,7 +68,22 @@ export function createOAuthURL(
 }
 
 /**
- * Exchange an OAuth authorization code for tokens and user info.
+ * What a token response without an access token says went wrong: its
+ * `error`, with its `error_description`, and never its other fields, which
+ * may hold other tokens.
+ */
+function tokenErrorOf(body: unknown): string {
+  const { error, error_description: description } = (body ?? {}) as Record<string, unknown>;
+  if (typeof error !== "string" || error === "") {
+    return "the response has no access_token";
+  }
+  return typeof description === "string" && description !== "" ? `${error}: ${description}` : error;
+}
+
+/**
+ * Exchange an OAuth authorization code for tokens and user info. Throws when
+ * the provider refuses the code, by its HTTP status or by a response without
+ * an `access_token` (GitHub refuses a bad code with HTTP 200 and an `error`).
  *
  * @param provider - The OAuth provider
  * @param config - OAuth configuration
@@ -93,13 +115,18 @@ export async function exchangeOAuthCode<TUser>(
     throw new Error(`Token exchange failed: ${error}`);
   }
 
-  const tokens = (await tokenResponse.json()) as OAuthTokenResponse;
+  const body: unknown = await tokenResponse.json();
+  const tokens = (body ?? {}) as Partial<OAuthTokenResponse>;
+  if (typeof tokens.access_token !== "string" || tokens.access_token === "") {
+    throw new Error(`Token exchange failed: ${tokenErrorOf(body)}`);
+  }
 
   // Fetch user info
   const userResponse = await fetch(provider.userInfoUrl, {
     headers: {
-      Authorization: `Bearer ${tokens.access_token}`,
       Accept: "application/json",
+      ...provider.userInfoHeaders,
+      Authorization: `Bearer ${tokens.access_token}`,
     },
   });
 
@@ -111,5 +138,5 @@ export async function exchangeOAuthCode<TUser>(
   const userData = await userResponse.json();
   const user = provider.parseUserInfo(userData);
 
-  return { tokens, user };
+  return { tokens: tokens as OAuthTokenResponse, user };
 }

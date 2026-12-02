@@ -10,16 +10,19 @@ import { z } from "zod";
 import { defineContract, httpStatus, mutation, query, toWire } from "../../../index";
 import { captureLogger, db, type AppPrincipal } from "../../__tests__/fixtures";
 import { initQuickdraw } from "../../init";
-import { readVerifiedJWT } from "../jwt";
+import { createJWT, readVerifiedJWT } from "../jwt";
 import { APP_ORIGIN, authHarness, get, post, SECRET, signIn, userIdOf } from "./__tests__/harness";
 import {
+  optionalSession,
+  optionalSessionOf,
   requireSession,
   sessionOf,
   type RequestSession,
+  type RequireSessionOptions,
   type SessionMiddleware,
   type SessionRequest,
 } from "./requireSession";
-import { createMemorySessionStore } from "./sessions";
+import { createMemorySessionStore, type MemorySessionStore } from "./sessions";
 import type * as tokens from "./tokens";
 
 // Counts the JWT verifications: requireSession makes one per request.
@@ -508,6 +511,343 @@ describe("a REST route calling a service in process (finding F5.1)", () => {
     } finally {
       await server.close();
     }
+  });
+});
+
+/** A signed-in user: their session cookie, as a `Cookie` header, and the token in it. */
+interface SignedIn {
+  readonly cookie: string;
+  readonly token: string;
+}
+
+/** An error handler that answers `next(error)` as 500 `{ message }`. */
+function answerErrors(app: express.Express): express.Express {
+  app.use(
+    (error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+      res.status(500).json({ message: error instanceof Error ? error.message : String(error) });
+    },
+  );
+  return app;
+}
+
+/**
+ * The routes over a store of the test's own, an app `makeApp` builds with
+ * the keys to it, and Ada and Bob signed in through the mock provider.
+ */
+async function bootSignedIn(makeApp: (keys: tokens.SessionKeys) => express.Express) {
+  const sessions = createMemorySessionStore();
+  const keys = { sessions, jwtSecret: SECRET };
+  const booted = await harness.boot({ sessions }, () => makeApp(keys));
+  const as = async (email: string): Promise<SignedIn> => {
+    const { session } = await signIn(booted.url, email);
+    return { cookie: session, token: session.slice("session=".length) };
+  };
+  return {
+    url: booted.url,
+    sessions,
+    ada: await as("ada@demo.local"),
+    bob: await as("bob@demo.local"),
+  };
+}
+
+/** A token for a session of `userId` that the store holds past its expiry. */
+async function expiredSessionToken(sessions: MemorySessionStore, userId: string): Promise<string> {
+  const session = sessions.create(userId, {
+    provider: "mock",
+    expiresAt: new Date(Date.now() - 1000),
+  });
+  return createJWT({ userId, sid: session.id }, SECRET);
+}
+
+/** Revokes the session `token` names, through `POST /auth/logout` with it as a bearer token. */
+async function revoke(url: string, token: string): Promise<void> {
+  const response = await post(`${url}/auth/logout`, {
+    headers: { authorization: `Bearer ${token}` },
+  });
+  expect(response.status).toBe(204);
+}
+
+describe('tokenPrecedence: "bearer-first"', () => {
+  const bearerFirst = { tokenPrecedence: "bearer-first" } as const;
+
+  /** `GET /api/me` behind `requireSession(keys, options)`, answering the user it let through. */
+  function meApp(options: RequireSessionOptions) {
+    return (keys: tokens.SessionKeys) => {
+      const app = express();
+      app.get("/api/me", requireSession(keys, options), (req, res) => {
+        res.json({ userId: sessionOf(req).userId });
+      });
+      return app;
+    };
+  }
+
+  it("signs a request in as the bearer token's user beside another user's cookie, from any page", async () => {
+    const { url, ada, bob } = await bootSignedIn(meApp(bearerFirst));
+    const both = await get(`${url}/api/me`, ada.cookie, {
+      authorization: `Bearer ${bob.token}`,
+      origin: "http://evil.example",
+      "sec-fetch-site": "cross-site",
+    });
+    expect(both.status).toBe(200);
+    expect(await both.json()).toEqual({ userId: userIdOf("bob@demo.local") });
+    // Without the header the cookie still signs in, under the Origin rule.
+    const cookie = await get(`${url}/api/me`, ada.cookie, { origin: APP_ORIGIN });
+    expect(await cookie.json()).toEqual({ userId: userIdOf("ada@demo.local") });
+    const forged = await get(`${url}/api/me`, ada.cookie, { origin: "http://evil.example" });
+    expect(forged.status).toBe(403);
+    expect(await forged.json()).toMatchObject({ error: "FORBIDDEN" });
+  });
+
+  it("keeps the cookie first by default", async () => {
+    const { url, ada, bob } = await bootSignedIn(meApp({}));
+    const headers = { authorization: `Bearer ${bob.token}` };
+    const fromApp = await get(`${url}/api/me`, ada.cookie, { ...headers, origin: APP_ORIGIN });
+    expect(await fromApp.json()).toEqual({ userId: userIdOf("ada@demo.local") });
+    const fromElsewhere = await get(`${url}/api/me`, ada.cookie, {
+      ...headers,
+      origin: "http://evil.example",
+    });
+    expect(fromElsewhere.status).toBe(403);
+  });
+
+  it("answers 401 for a bad, expired, revoked or empty bearer token, never taking the cookie's user", async () => {
+    const { url, sessions, ada, bob } = await bootSignedIn(meApp(bearerFirst));
+    const bobId = userIdOf("bob@demo.local");
+    await revoke(url, bob.token);
+    const expiredJwt = await createJWT(
+      { userId: bobId, sid: "never-issued" },
+      SECRET,
+      Math.floor(Date.now() / 1000) - 60,
+    );
+    const tokens = [
+      "not-a-jwt",
+      await createJWT({ userId: bobId, sid: "s" }, "another-secret-of-thirty-two-characters!"),
+      expiredJwt,
+      await expiredSessionToken(sessions, bobId),
+      bob.token,
+      // `Bearer ` with no token: fetch, like any HTTP client, sends it trimmed to `Bearer`.
+      "",
+    ];
+    for (const token of tokens) {
+      const response = await get(`${url}/api/me`, ada.cookie, {
+        authorization: `Bearer ${token}`,
+        origin: APP_ORIGIN,
+      });
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: "UNAUTHENTICATED", message: "Not signed in" });
+    }
+    // The cookie alone still signs Ada in.
+    const cookie = await get(`${url}/api/me`, ada.cookie, { origin: APP_ORIGIN });
+    expect(await cookie.json()).toEqual({ userId: userIdOf("ada@demo.local") });
+  });
+
+  it("refuses an unknown tokenPrecedence when it is made", () => {
+    const keys = stubKeys();
+    expect(() => requireSession(keys, { tokenPrecedence: "bearer" as never })).toThrow(
+      'requireSession: tokenPrecedence must be "cookie-first" or "bearer-first"',
+    );
+    expect(() => optionalSession(keys, { tokenPrecedence: "header-first" as never })).toThrow(
+      'optionalSession: tokenPrecedence must be "cookie-first" or "bearer-first"',
+    );
+  });
+});
+
+describe("optionalSession", () => {
+  /** `GET /api/maybe` behind `guard`, answering what it found, and what it set on `req`. */
+  function maybeApp(guard: (keys: tokens.SessionKeys) => SessionMiddleware<AppPrincipal>) {
+    return (keys: tokens.SessionKeys) => {
+      const app = express();
+      app.get("/api/maybe", guard(keys), (req, res) => {
+        const session = optionalSessionOf<AppPrincipal>(req);
+        const { userId, sessionId, principal } = req as SessionRequest<AppPrincipal>;
+        res.json({
+          session,
+          set: { userId, sessionId, principal },
+          sessionOf: session === null ? null : sessionOf(req),
+        });
+      });
+      return answerErrors(app);
+    };
+  }
+
+  const anonymous = { session: null, set: {}, sessionOf: null };
+
+  it("lets a live session through with its user, session and principal", async () => {
+    const { url, ada, bob } = await bootSignedIn(maybeApp((keys) => optionalSession(keys)));
+    const viaCookie = await get(`${url}/api/maybe`, ada.cookie, { origin: APP_ORIGIN });
+    expect(viaCookie.status).toBe(200);
+    const adaSession = {
+      userId: userIdOf("ada@demo.local"),
+      sessionId: expect.any(String),
+      principal: { userId: userIdOf("ada@demo.local"), kind: "user" },
+    };
+    expect(await viaCookie.json()).toEqual({
+      session: adaSession,
+      set: adaSession,
+      sessionOf: adaSession,
+    });
+    const viaBearer = await get(`${url}/api/maybe`, undefined, {
+      authorization: `Bearer ${bob.token}`,
+      origin: "http://evil.example",
+    });
+    expect(await viaBearer.json()).toMatchObject({
+      session: { userId: userIdOf("bob@demo.local") },
+    });
+  });
+
+  it("lets every request without a live session through anonymous, refusing none", async () => {
+    const { url, sessions, ada, bob } = await bootSignedIn(
+      maybeApp((keys) => optionalSession(keys)),
+    );
+    await revoke(url, bob.token);
+    const expired = await expiredSessionToken(sessions, userIdOf("ada@demo.local"));
+    const requests: [string | undefined, Record<string, string>][] = [
+      [undefined, {}],
+      [undefined, { authorization: "Bearer not-a-jwt" }],
+      [undefined, { authorization: `Bearer ${bob.token}` }],
+      [`session=${expired}`, {}],
+      [bob.cookie, { origin: APP_ORIGIN }],
+      // The cookie from a page the routes' list does not name never stands for its user here.
+      [ada.cookie, { origin: "http://evil.example" }],
+      [ada.cookie, { "sec-fetch-site": "cross-site" }],
+    ];
+    for (const [cookie, headers] of requests) {
+      const response = await get(`${url}/api/maybe`, cookie, headers);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(anonymous);
+    }
+  });
+
+  it('takes a bad or empty bearer token for no session under "bearer-first", never the cookie\'s', async () => {
+    const { url, ada, bob } = await bootSignedIn(
+      maybeApp((keys) => optionalSession(keys, { tokenPrecedence: "bearer-first" })),
+    );
+    for (const token of ["not-a-jwt", ""]) {
+      const response = await get(`${url}/api/maybe`, ada.cookie, {
+        authorization: `Bearer ${token}`,
+        origin: APP_ORIGIN,
+      });
+      expect(await response.json()).toEqual(anonymous);
+    }
+    const asBob = await get(`${url}/api/maybe`, ada.cookie, {
+      authorization: `Bearer ${bob.token}`,
+      origin: APP_ORIGIN,
+    });
+    expect(await asBob.json()).toMatchObject({ session: { userId: userIdOf("bob@demo.local") } });
+    const asAda = await get(`${url}/api/maybe`, ada.cookie, { origin: APP_ORIGIN });
+    expect(await asAda.json()).toMatchObject({ session: { userId: userIdOf("ada@demo.local") } });
+  });
+
+  it("builds the principal with loadPrincipal, and lets a user without one through anonymous", async () => {
+    const loadPrincipal = (userId: string): AppPrincipal | null =>
+      userId === userIdOf("bob@demo.local") ? null : { userId, kind: "agent" };
+    const { url, ada, bob } = await bootSignedIn(
+      maybeApp((keys) => optionalSession(keys, { loadPrincipal })),
+    );
+    const asAda = await get(`${url}/api/maybe`, ada.cookie);
+    expect(await asAda.json()).toMatchObject({
+      session: { principal: { userId: userIdOf("ada@demo.local"), kind: "agent" } },
+    });
+    expect(await (await get(`${url}/api/maybe`, bob.cookie)).json()).toEqual(anonymous);
+  });
+
+  it("hands a failing store or loadPrincipal, or another user's principal, to next(error)", async () => {
+    const failures: [string, (keys: tokens.SessionKeys) => SessionMiddleware<AppPrincipal>][] = [
+      [
+        "store down",
+        (keys) =>
+          optionalSession({
+            ...keys,
+            sessions: { ...keys.sessions, get: () => Promise.reject(new Error("store down")) },
+          }),
+      ],
+      [
+        "loader down",
+        (keys) =>
+          optionalSession(keys, {
+            loadPrincipal: (): Promise<AppPrincipal> => Promise.reject(new Error("loader down")),
+          }),
+      ],
+      [
+        "optionalSession: loadPrincipal must return the principal of the session's user",
+        (keys) =>
+          optionalSession(keys, {
+            loadPrincipal: (): AppPrincipal => ({ userId: "someone-else", kind: "user" }),
+          }),
+      ],
+    ];
+    for (const [message, guard] of failures) {
+      const { url, ada } = await bootSignedIn(maybeApp(guard));
+      const response = await get(`${url}/api/maybe`, ada.cookie);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ message });
+      // Without a credential nothing is read, so nothing fails.
+      expect(await (await get(`${url}/api/maybe`)).json()).toEqual(anonymous);
+    }
+  });
+
+  it("logs once, and goes on anonymous, when it has no origin list for the cookie", async () => {
+    // A store no createAuthRoutes writes to: no list to default to.
+    const sessions = createMemorySessionStore();
+    const { issueSession } = await import("./tokens");
+    const issued = await issueSession({ sessions, jwtSecret: SECRET }, "ada", { provider: "mock" });
+    const logger = captureLogger();
+    const guard = optionalSession({ sessions, jwtSecret: SECRET }, { logger });
+    const booted = await harness.boot({}, () =>
+      maybeApp(() => guard)({ sessions, jwtSecret: SECRET }),
+    );
+    const send = (headers: Record<string, string>) =>
+      get(`${booted.url}/api/maybe`, `session=${issued.token}`, headers);
+    expect(await (await send({ origin: APP_ORIGIN })).json()).toEqual(anonymous);
+    expect(await (await send({ origin: APP_ORIGIN })).json()).toEqual(anonymous);
+    expect(logger.at("error")).toEqual([
+      {
+        level: "error",
+        message: expect.stringMatching(
+          /^optionalSession has no origin list, .*the sessions object createAuthRoutes was given .*or pass allowedOrigins$/,
+        ),
+        meta: { category: "quickdraw.auth", origin: APP_ORIGIN },
+      },
+    ]);
+    // A request without Origin (curl, a server forwarding the cookie) still uses it.
+    expect(await (await send({})).json()).toMatchObject({ session: { userId: "ada" } });
+    // Its own list.
+    const own = optionalSession({ sessions, jwtSecret: SECRET }, { allowedOrigins: [APP_ORIGIN] });
+    const ownApp = await harness.boot({}, () =>
+      maybeApp(() => own)({ sessions, jwtSecret: SECRET }),
+    );
+    const fromApp = await get(`${ownApp.url}/api/maybe`, `session=${issued.token}`, {
+      origin: APP_ORIGIN,
+    });
+    expect(await fromApp.json()).toMatchObject({ session: { userId: "ada" } });
+  });
+
+  it("checks its keys and options, and optionalSessionOf refuses a request no optionalSession checked", () => {
+    expect(() =>
+      optionalSession({ sessions: createMemorySessionStore(), jwtSecret: "short" }),
+    ).toThrow("optionalSession: jwtSecret must be a secret of at least 32 characters");
+    expect(() => optionalSession(stubKeys(), { loadPrincipal: "nobody" as never })).toThrow(
+      "optionalSession: loadPrincipal must be a function",
+    );
+    expect(() => optionalSession(stubKeys(), { allowedOrigins: ["*"] })).toThrow(
+      "optionalSession: allowedOrigins entries are origins",
+    );
+    expect(() => optionalSessionOf({})).toThrow(
+      "optionalSessionOf: no optionalSession checked this request; mount optionalSession(keys) before the route",
+    );
+  });
+
+  it("answers the session requireSession let a request through with", async () => {
+    const { url, ada } = await bootSignedIn((keys) => {
+      const app = express();
+      app.get("/api/me", requireSession(keys), (req, res) => {
+        res.json(optionalSessionOf(req));
+      });
+      return app;
+    });
+    expect(await (await get(`${url}/api/me`, ada.cookie)).json()).toMatchObject({
+      userId: userIdOf("ada@demo.local"),
+    });
   });
 });
 

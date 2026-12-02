@@ -2,7 +2,144 @@
 
 All notable changes to this project will be documented in this file.
 
-## [5.1.3] - 2026-10-23
+## [Unreleased]
+
+### Server
+
+- **`initQuickdraw({ defaultKinds })`** is what a service, or an MCP custom
+  tool, declaring no `kinds` admits, within the app's `kinds`. `kinds`
+  stays what a service's or a tool's own `kinds` may name, so an app admits
+  a machine kind (`kinds: ["user", "agent", "runner"]`) while every service
+  that does not name it stays closed to it
+  (`defaultKinds: ["user", "agent"]`), and a runner's own service declares
+  `kinds: ["runner"]`. `initQuickdraw` throws a `TypeError` for an empty
+  `defaultKinds` or one naming a kind outside `kinds`. Without
+  `defaultKinds`, nothing changes.
+- **The socket rate limiter takes `exemptKinds`, `keyBy: "principal"`, and
+  a `skip` that gets the socket.** `createServer({ rateLimit: {
+exemptKinds: ["agent"] } })` never counts a socket whose principal is of
+  one of those kinds (typed by the app's principal), so machine and agent
+  sockets need no Socket.IO limiter of the app's own. `keyBy: "principal"`
+  counts every socket of a signed-in user against one budget
+  (`user:<userId>`; an anonymous socket keeps its own, `socket:<id>`); the
+  default stays `"socket"`. `skip(eventName, args, socket)` gets the typed
+  socket as its third argument (a two-argument `skip` still works).
+  `createServer` throws a `TypeError` for an unknown `keyBy`, an
+  `exemptKinds` that is not a list of non-empty strings, or `keyBy` with
+  `keyGenerator`. A 4.x client's `"error"` notice now reads the bucket the
+  socket was counted in, so its `retryAfter` is right under a custom key too.
+- **`applyRateLimitMiddleware` answers a protocol 5 socket in protocol 5's
+  shape.** Attached on its own, it acknowledged a dropped call with 4.x's
+  `{ success: false, error, code: 429 }` and sent an `"error"` event
+  whatever the socket spoke. A socket whose `socket.data.protocol` is 5 now
+  gets `{ ok: false, e: { code: "RATE_LIMITED", data: { retryAfterMs } } }`
+  and no event; other sockets keep 4.x's reply. It also takes `keyBy`, and
+  `RateLimitKeyBy` is exported from `./server`.
+- **`onCollectionRead` and `onCollectionReadStart` report collection
+  reads.** `createServer` and `createDispatcher` hand each `qd:col:sub` and
+  `qd:col:items` a `CollectionReadRecord` once its reply was sent: its
+  collection and scope, its kind (`sub`, `resume`, `items`), its outcome, its
+  duration, its wait for a slot in the socket's lane, its reply's size, and
+  its item and index counts. `onCollectionReadStart` gets the read, by the
+  same `requestId`, when it arrives. A frame's names come from the client,
+  so `known` says whether the server serves that collection. What a hook
+  throws is logged and ignored; without either hook nothing is measured.
+  `otelOnCollectionRead({ meter, tracer })`, on `./server/otel`, records them
+  as `quickdraw.collection.reads`, `quickdraw.collection.duration` and
+  `quickdraw.collection.response.size`, with an unknown collection as
+  `_unknown` and never the scope as an attribute; its span carries the
+  scope.
+- **`tokenPrecedence: "bearer-first"` lets a bearer token win over the
+  session cookie.** `requireSession`, `optionalSession` and
+  `createRequireAuth` take `tokenPrecedence` (`"cookie-first"`, the default
+  and the old behavior, or `"bearer-first"`), and
+  `extractBearerOrCookieToken` takes it as a third argument. Under
+  `"bearer-first"`, a request whose `Authorization` header names the Bearer
+  scheme is decided by that header alone, so a CLI's or a preview's token
+  signs it in as the token's user even when the browser also sends another
+  user's session cookie, with no Origin check. A token that is bad,
+  expired, revoked or empty answers 401 (`optionalSession`: anonymous) and
+  never falls back to the cookie. A request without the header still uses
+  the cookie under its Origin rule. Any other value is a `TypeError`.
+  `TokenPrecedence` is exported from `./server/auth`.
+- **`optionalSession(keys, options)` and `optionalSessionOf(req)`.** The
+  middleware reads a request's session as `requireSession` does, with the
+  same options, but refuses nothing, for routes anyone may call (a public
+  page's data, a share link whose own token is the permission). A request
+  with a live session goes on with its user, session and principal
+  (`optionalSessionOf(req)`, `sessionOf(req)`, `req.userId`, `req.sessionId`,
+  `req.principal`). Any other request goes on anonymous, with
+  `optionalSessionOf(req)` `null`: no credential; a token that is bad,
+  expired, revoked or empty; a user `loadPrincipal` has no principal for;
+  or the session cookie from a page `allowedOrigins` does not list. A
+  failing store or `loadPrincipal`, or a principal of another user, goes to
+  `next(error)`. `optionalSessionOf` throws a `TypeError` for a request no
+  `optionalSession` (or `requireSession`) checked.
+- **`github()` and `github.optional()` sign in with GitHub.** The profile's
+  `email` and `emailVerified` come from `GET /user/emails` (the default
+  scopes are `read:user user:email`): the primary verified address, else
+  another verified one; with none verified, the primary or the public
+  address, unverified. GitHub's `/user` email alone is never taken as
+  verified. `scopes` without `user:email` or `user` skip that request, and a
+  failed one fails the sign-in. `githubProvider`, `fetchGitHubEmails`,
+  `GitHubUser` and `GitHubEmail` are exported from `./server/auth`, and
+  `OAuthProvider` takes `userInfoHeaders` (GitHub's API asks for its media
+  type and a `User-Agent`).
+- **`exchangeOAuthCode` refuses a token response without an
+  `access_token`.** GitHub answers a bad or used code with HTTP 200 and
+  `{ error, error_description }`; the exchange took that for tokens and
+  asked for the user's profile with `Bearer undefined`. It now throws
+  `Token exchange failed: <error>: <description>`, naming only those two
+  fields, so the routes land on `?error=failed`.
+
+### Security
+
+- **`createServer` gives every HTTP upgrade socket an `"error"` listener**,
+  so an aborted WebSocket upgrade to a path other than Socket.IO's no longer
+  crashes the process with an uncaught `ECONNRESET` on `engine.io` below
+  6.6.12 ([GHSA-v775-f652-7rv6](https://github.com/advisories/GHSA-v775-f652-7rv6),
+  CVE-2026-137200). The listener logs the error at debug and never writes
+  to or destroys the socket. It is attached once per HTTP server, and
+  `close()` (or a start that fails) takes it off an app's own
+  `httpServer`. `socket.io` is a peer dependency, so update `engine.io` to
+  6.6.12 or later in the app's lockfile as well.
+
+### Lint
+
+- **`no-plain-error-refusal` reads `bearerAuth`'s `loadPrincipal`.** A
+  plain `Error` thrown there reaches the hook `bearerAuth` serves (an MCP
+  registry's `principal`, an `authenticate`) as the server's own failure,
+  answered `INTERNAL`, as one thrown in `socketAuth`'s does. The rule now
+  reports it, with a message of its own: return `null`, or throw
+  `QuickdrawError("UNAUTHENTICATED")`, to refuse the session's user.
+- `no-inline-auth-guard`'s message for a kind check names
+  `initQuickdraw`'s `defaultKinds` beside `kinds`.
+
+### Docs and skills
+
+- **`quickdraw-docs` writes a channel's `requires: { room: { prefix } }`**
+  as "the sending socket in an app room starting with `prefix`", where it
+  wrote "the app room a function of the payload names". With `--services`,
+  a method that declares `claims` gets a line saying the caller's verified
+  claims must also pass its check, which no grant passes. Regenerate the
+  pages of an app that uses either: `--check` reports them as stale.
+- **The agent rules, the skills and the guides teach the new options.**
+  `quickdraw-services.md` covers `defaultKinds`, `bearerAuth`'s
+  `loadPrincipal` and `onCollectionRead` / `otelOnCollectionRead`;
+  `quickdraw-new-service` says when a service leaves `kinds` out;
+  `quickdraw-migrate-v5`, `UPGRADE-PROMPT.md` and `MIGRATION.md` cover
+  `defaultKinds`, `claims`, the `github` provider, `optionalSession`,
+  `tokenPrecedence: "bearer-first"` and the socket rate limiter's
+  `exemptKinds` and `keyBy: "principal"`. `docs/deploying.md` adds
+  `otelOnCollectionRead`, `optionalSession`, `tokenPrecedence` and the
+  per-node rate-limit budgets; `docs/clients.md` replaces the claim that
+  `./client/core`'s live data needs a TanStack `QueryClient` with
+  `liveStoreOf` and the `hold*` functions; the README's export table lists
+  what 5.1.3 and this release added.
+- The 5.1.4 section of this file was headed `[5.1.3]`, a second time; it
+  is now `[5.1.4] - 2026-10-25`, the day 5.1.4 was published.
+
+## [5.1.4] - 2026-10-25
 
 ### Upgrading from 5.1.3
 

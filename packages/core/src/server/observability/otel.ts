@@ -24,6 +24,27 @@
 // `quickdraw.transport`. A call to a method that does not exist names it
 // from the client's frame, so it is recorded as service and method
 // `_unknown`: no client can add attribute values.
+//
+// `otelOnCollectionRead` does the same for the dispatcher's
+// `onCollectionRead`: collection reads (`qd:col:sub`, `qd:col:items`) are
+// not calls, and are recorded on their own instruments.
+//
+//   qd.createServer({
+//     ...options,
+//     onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+//   });
+//
+// | Instrument                           | Kind      | Unit     | Recorded                       |
+// |--------------------------------------|-----------|----------|--------------------------------|
+// | `quickdraw.collection.reads`         | counter   | `{read}` | every read                     |
+// | `quickdraw.collection.duration`      | histogram | `s`      | every read                     |
+// | `quickdraw.collection.response.size` | histogram | `By`     | a reply the transport measured |
+//
+// Every point carries `quickdraw.service`, `quickdraw.collection`,
+// `quickdraw.kind` (`sub`, `resume` or `items`), `quickdraw.resumed` and
+// `quickdraw.outcome`. A collection the server does not serve is recorded
+// as `_unknown`, and the scope is never an attribute of a point (it has a
+// value per row): only a span carries it.
 
 import {
   SpanKind,
@@ -32,7 +53,7 @@ import {
   type Meter,
   type Tracer,
 } from "@opentelemetry/api";
-import type { CallRecord } from "../pipeline/metrics";
+import type { CallRecord, CollectionReadRecord } from "../pipeline/metrics";
 
 /** Options of {@link otelOnCall}: a meter, a tracer, or both. */
 export interface OtelOnCallOptions {
@@ -148,6 +169,101 @@ export function otelOnCall(options: OtelOnCallOptions): (record: CallRecord) => 
   const recordSpan = tracer === undefined ? undefined : spansOn(tracer);
   return (record) => {
     const attributes = attributesOf(record);
+    recordMetrics?.(record, attributes);
+    recordSpan?.(record, attributes);
+  };
+}
+
+function collectionAttributesOf(record: CollectionReadRecord): Attributes {
+  return {
+    "quickdraw.service": record.known ? record.service : UNKNOWN_METHOD,
+    "quickdraw.collection": record.known ? record.collection : UNKNOWN_METHOD,
+    "quickdraw.kind": record.kind,
+    "quickdraw.resumed": record.resumed,
+    "quickdraw.outcome": record.outcome,
+  };
+}
+
+function collectionMetricsOn(
+  meter: Meter,
+): (record: CollectionReadRecord, attributes: Attributes) => void {
+  const reads = meter.createCounter("quickdraw.collection.reads", {
+    description: "Collection reads (qd:col:sub, qd:col:items), by collection, kind and outcome",
+    unit: "{read}",
+  });
+  const duration = meter.createHistogram("quickdraw.collection.duration", {
+    description: "From a collection read's arrival until its reply was ready, queue wait included",
+    unit: "s",
+    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  });
+  const size = meter.createHistogram("quickdraw.collection.response.size", {
+    description: "The size of a collection read's reply as the transport sent it",
+    unit: "By",
+    advice: { explicitBucketBoundaries: SIZE_BUCKETS },
+  });
+  return (record, attributes) => {
+    reads.add(1, attributes);
+    duration.record(record.durationMs / 1000, attributes);
+    if (record.bytes > 0) {
+      size.record(record.bytes, attributes);
+    }
+  };
+}
+
+function collectionSpansOn(
+  tracer: Tracer,
+): (record: CollectionReadRecord, attributes: Attributes) => void {
+  return (record, attributes) => {
+    const endTime = Date.now();
+    const name = record.known
+      ? `${record.service}.${record.collection}.${record.kind}`
+      : `${UNKNOWN_METHOD}.${UNKNOWN_METHOD}.${record.kind}`;
+    const span = tracer.startSpan(name, {
+      kind: SpanKind.SERVER,
+      startTime: endTime - record.durationMs,
+      attributes: {
+        ...attributes,
+        "quickdraw.request_id": record.requestId,
+        "quickdraw.cursor": record.cursor,
+        "quickdraw.queue_ms": record.queueMs,
+        "quickdraw.response.size": record.bytes,
+        "quickdraw.item_count": record.itemCount,
+        ...(record.known ? { "quickdraw.scope": record.scope } : {}),
+        ...(record.indexCount === undefined ? {} : { "quickdraw.index_count": record.indexCount }),
+        ...(record.indexTruncated === true ? { "quickdraw.index_truncated": true } : {}),
+      },
+    });
+    if (record.outcome === "INTERNAL" || record.outcome === "TIMEOUT") {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: record.outcome });
+    }
+    span.end(endTime);
+  };
+}
+
+/**
+ * An `onCollectionRead` handler (for `createServer` or `createDispatcher`)
+ * that records each collection read with OpenTelemetry: the
+ * `quickdraw.collection.*` instruments on `meter`, and a span per read,
+ * `{service}.{collection}.{kind}`, on `tracer`. The instruments are created
+ * once, here.
+ *
+ * @example
+ * const server = qd.createServer({
+ *   app, services, db,
+ *   onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+ * });
+ */
+export function otelOnCollectionRead(
+  options: OtelOnCallOptions,
+): (record: CollectionReadRecord) => void {
+  const { meter, tracer } = options;
+  if (meter === undefined && tracer === undefined) {
+    throw new TypeError("otelOnCollectionRead: pass a meter, a tracer, or both");
+  }
+  const recordMetrics = meter === undefined ? undefined : collectionMetricsOn(meter);
+  const recordSpan = tracer === undefined ? undefined : collectionSpansOn(tracer);
+  return (record) => {
+    const attributes = collectionAttributesOf(record);
     recordMetrics?.(record, attributes);
     recordSpan?.(record, attributes);
   };

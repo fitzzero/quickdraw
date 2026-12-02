@@ -323,6 +323,29 @@ describe("the legacy shim", () => {
     expect(runs).toBe(4);
   });
 
+  it("with keyBy principal, counts a user's 4.x sockets together and still answers in the 4.x shape", async () => {
+    const { url } = await serve({
+      rateLimit: { maxRequests: 2, windowMs: 60_000, keyBy: "principal" },
+    });
+    const first = await connectLegacy(url);
+    const second = await connectLegacy(url);
+    const notice = next<{ readonly retryAfter: number }>(second.socket, "error");
+    expect(await rawLegacyCall(first.socket, "probeService:echo", { text: "a" })).toMatchObject({
+      success: true,
+    });
+    expect(await rawLegacyCall(second.socket, "probeService:echo", { text: "b" })).toMatchObject({
+      success: true,
+    });
+    expect(await rawLegacyCall(second.socket, "probeService:echo", { text: "c" })).toEqual({
+      success: false,
+      error: "Rate limit exceeded",
+      code: 429,
+    });
+    // The notice reads the user's bucket, not the socket's, which was never counted.
+    const { retryAfter } = await notice;
+    expect(retryAfter).toBeGreaterThan(0);
+  });
+
   it("cancels a 4.x socket's queries when it disconnects", async () => {
     const { url, probe } = await serve();
     const { socket } = await connectLegacy(url);

@@ -13,7 +13,7 @@ import { claimsOption, type ClaimsCheck } from "./access/claims";
 import { narrowKinds } from "./access/kinds";
 import { isAccessPolicy, type AnyAccessPolicy } from "./access/policy";
 import type { WatchAccess } from "./access/types";
-import type { AffectsLink } from "./service";
+import type { AffectsLink, ServiceRuntime } from "./service";
 import { modelKey } from "./storage";
 
 type Fail = (message: string) => never;
@@ -130,6 +130,26 @@ export function checkAppKinds(value: unknown): readonly string[] | undefined {
 }
 
 /**
+ * `initQuickdraw`'s `defaultKinds`, checked within its `kinds` (`appKinds`):
+ * what a service or a custom tool declaring no `kinds` admits.
+ */
+export function checkDefaultKinds(
+  value: unknown,
+  appKinds: readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  return narrowKinds(
+    value,
+    appKinds === undefined ? undefined : { kinds: appKinds, by: "initQuickdraw" },
+    (message) => {
+      throw new TypeError(`initQuickdraw: defaultKinds: ${message}`);
+    },
+  );
+}
+
+/**
  * A method's own `kinds`, within its service's: the kinds it admits, its
  * service's when it declares none. A `"public"` method declares none, since a
  * caller of a kind it left out would call it signed out; it keeps the
@@ -165,12 +185,13 @@ export function checkMethodClaims(
 
 /**
  * Checks a definition's `model`, `access`, `writes`, `affects`,
- * `versionColumn`, `watchAccess` and `kinds`, the last within `appKinds`, the
- * kinds of principal `initQuickdraw` admits.
+ * `versionColumn`, `watchAccess` and `kinds`, the last within `app.kinds`,
+ * the kinds of principal `initQuickdraw` admits; a definition without
+ * `kinds` takes `app.defaultKinds`, or `app.kinds` without them.
  */
 export function checkServiceData(
   definition: UnknownRecord,
-  appKinds: readonly string[] | undefined,
+  app: Pick<ServiceRuntime, "kinds" | "defaultKinds">,
   fail: Fail,
 ): ServiceData {
   const { model, access, versionColumn } = definition;
@@ -193,7 +214,10 @@ export function checkServiceData(
     affects: Object.freeze(checkAffects(definition.affects, model, fail)),
     versionColumn,
     watchAccess: checkWatchAccess(definition.watchAccess, fail),
-    kinds: narrowKinds(definition.kinds, { kinds: appKinds, by: "initQuickdraw" }, fail),
+    kinds:
+      definition.kinds === undefined
+        ? (app.defaultKinds ?? app.kinds)
+        : narrowKinds(definition.kinds, { kinds: app.kinds, by: "initQuickdraw" }, fail),
   };
 }
 
