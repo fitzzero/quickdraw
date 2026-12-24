@@ -28,6 +28,11 @@
 // it entered each: one reading of the clock per stage, taken before the
 // stage's work starts, since part of that work is synchronous. The durations
 // are worked out once, when the call is answered (`stagesOf`).
+//
+// With the app's `tracing` (`../observability/tracing.ts`), all nine steps
+// run inside the call's span, so the queries of any of them, the flush's
+// included, are inside it, and the log entry names the span. Without it
+// nothing is added.
 
 import { checkKindAndClaims } from "../access/claims";
 import { createConcurrencyLimiter, type ConcurrencyLimiter, type QuerySlot } from "./concurrency";
@@ -337,7 +342,11 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     shares: createShareTable<Run>(),
     dispatch: () => Promise.reject(new Error("the pipeline is being created")),
   };
-  pipeline.dispatch = async (request) => {
+  const answer = async (
+    request: DispatchRequest,
+    requestId = request.requestId,
+    done?: (record: CallRecord) => void,
+  ): Promise<DispatchResult> => {
     const call: CallState = {
       request,
       startedAt: performance.now(),
@@ -345,7 +354,7 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
       versionAt: 0,
       handlerAt: 0,
       outputAt: 0,
-      requestId: request.requestId ?? crypto.randomUUID(),
+      requestId: requestId ?? crypto.randomUUID(),
       transport: request.transport,
       principal: request.principal,
       signal: undefined,
@@ -369,6 +378,7 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     const bytes = respond(settings, call, result);
     await flushRun(settings, call);
     const record = recordOf(call, result, { durationMs, stages, bytes });
+    done?.(record);
     settings.record(record, {
       error: result.ok ? undefined : result.error,
       userId: request.principal?.userId,
@@ -376,5 +386,17 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     settings.loops.call(request, record.outcome);
     return result;
   };
+  pipeline.dispatch = (request) => answer(request);
+  const { tracing, registry } = settings;
+  if (tracing !== undefined) {
+    pipeline.dispatch = (request) => {
+      const { service, method, transport, requestId = crypto.randomUUID() } = request;
+      return tracing.run(
+        { kind: "call", service, name: method, requestId, transport },
+        registry.find(service, method) !== undefined,
+        (done) => answer(request, requestId, done),
+      );
+    };
+  }
   return pipeline.dispatch;
 }

@@ -1,8 +1,10 @@
 // Collection reads handed to the dispatcher's `onCollectionReadStart` and
 // `onCollectionRead` (`reads.ts`) through a real server against PGlite: each
 // kind of `qd:col:sub` and `qd:col:items`, their queue wait in a full lane,
-// their failures, and hooks that throw.
+// their failures, and hooks that throw. And the same reads inside the app's
+// `tracing`.
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { inCluster } from "../../../test/cluster/mode";
 import type { PrismaClient } from "../../../test/prisma/setup";
@@ -11,7 +13,12 @@ import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { as, seedBoard, type Board } from "../access/__tests__/board";
 import { projectService } from "../emit/__tests__/live";
-import type { CollectionReadRecord, CollectionReadStart } from "../index";
+import type {
+  CollectionReadRecord,
+  CollectionReadStart,
+  ServerTracing,
+  TraceStart,
+} from "../index";
 import type { StorageAdapter } from "../storage";
 import {
   addTasks,
@@ -308,5 +315,73 @@ describe("onCollectionRead", () => {
         onCollectionRead: "yes" as never,
       }),
     ).rejects.toThrow("createDispatcher: onCollectionRead must be a function");
+  });
+});
+
+describe("tracing of collection reads", () => {
+  interface Span {
+    readonly told: TraceStart;
+    readonly queries: string[];
+    record: unknown;
+  }
+
+  it("runs each read inside its span, its wait in the lane too, with no hook set", async () => {
+    const active = new AsyncLocalStorage<Span>();
+    const spans: Span[] = [];
+    const tracing: ServerTracing = {
+      run: (told, work) => {
+        const span: Span = { told, queries: [], record: undefined };
+        spans.push(span);
+        return active.run(span, () =>
+          work((record) => {
+            span.record = record;
+          }),
+        );
+      },
+      ids: () => undefined,
+    };
+    const storage: StorageAdapter = Object.freeze({
+      ...h.storage,
+      findMany: async (model: string, args?: Readonly<Record<string, unknown>>) => {
+        active.getStore()?.queries.push(model);
+        return await h.storage.findMany(model, args);
+      },
+    });
+    const app = await createTestApp({
+      services: [projectService, labelService, defineTaskService()],
+      db: h.db,
+      storage,
+      limits: { subscriptions: { maxInFlight: 1, maxQueued: 4 } },
+      tracing,
+    });
+    apps.push(app as unknown as TestApp);
+    const connection = await app.connect(as(board.ada));
+    const [page] = await Promise.all([
+      colSub(connection, "byProject", board.p1),
+      colSub(connection, "board", board.p1),
+      colSub(connection, "nope", board.p1),
+    ]);
+    expect(page).toMatchObject({ ok: true });
+    await colItems(connection, "byProject", board.p1, [board.t1]);
+    await expect.poll(() => spans.at(-1)?.record).toBeDefined();
+    const requestId = expect.any(String);
+    const told0 = { kind: "collection", service: "taskService", requestId, transport: "socket" };
+    expect(spans.map(({ told }) => told)).toEqual([
+      { ...told0, name: "byProject.sub" },
+      { ...told0, name: "board.sub" },
+      // The client named it: a tracer gets a name of the server's own.
+      { ...told0, service: "_unknown", name: "_unknown" },
+      { ...told0, name: "byProject.items" },
+    ]);
+    expect(spans.map(({ queries }) => queries.includes("task"))).toEqual([true, true, false, true]);
+    expect(spans.map(({ record }) => record)).toMatchObject([
+      { collection: "byProject", kind: "sub", outcome: "ok", queueMs: 0, itemCount: 1 },
+      { collection: "board", kind: "sub", outcome: "ok", itemCount: 1 },
+      { collection: "nope", known: false, outcome: "NOT_FOUND" },
+      { collection: "byProject", kind: "items", outcome: "ok", itemCount: 1 },
+    ]);
+    for (const { told, record } of spans) {
+      expect((record as CollectionReadRecord).requestId).toBe(told.requestId);
+    }
   });
 });

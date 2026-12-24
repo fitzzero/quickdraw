@@ -16,6 +16,7 @@ import { isPrismaError, prismaSummary, type Logger } from "../../contract/logger
 import type { MethodKind } from "../../contract/methods";
 import { QuickdrawError, type ErrorCode } from "../../protocol/errors";
 import type { DevWarnings } from "../devWarnings";
+import type { Tracing } from "../observability/tracing";
 import type { Transport } from "../types";
 
 /** How a call ended: `"ok"`, `"not-modified"`, or the error code it failed with. */
@@ -78,6 +79,8 @@ export interface RecorderOptions {
   readonly maxResponseBytes: number;
   /** Raises `oversized-response` for a reply over `maxResponseBytes`. */
   readonly warnings?: DevWarnings;
+  /** Names the span a call ran in, for its log entry. */
+  readonly tracing?: Pick<Tracing, "ids">;
 }
 
 /** What a record is logged with besides the record itself. */
@@ -192,6 +195,11 @@ export function createRecorder(
   );
   return (record, details) => {
     const meta: Record<string, unknown> = { category: "quickdraw.call", ...record };
+    const span = options.tracing?.ids();
+    if (span !== undefined) {
+      meta.trace_id = span.trace_id;
+      meta.span_id = span.span_id;
+    }
     if (details.userId !== undefined) {
       meta.userId = details.userId;
     }
@@ -339,6 +347,8 @@ export interface CollectionReadRecord extends CollectionReadStart {
 export interface CollectionReadRecorder {
   start(info: CollectionReadStart): void;
   end(record: CollectionReadRecord): void;
+  /** What each read runs inside, when the app traces. */
+  readonly tracing: Tracing | undefined;
 }
 
 /** Options of {@link createCollectionReadRecorder}. */
@@ -346,13 +356,14 @@ export interface CollectionReadRecorderOptions {
   readonly logger: Logger;
   readonly onCollectionReadStart: ((info: CollectionReadStart) => void) | undefined;
   readonly onCollectionRead: ((record: CollectionReadRecord) => void) | undefined;
+  readonly tracing?: Tracing;
 }
 
-/** The recorder of collection reads, or `undefined` when the dispatcher has neither hook (nothing is measured). */
+/** The recorder of collection reads, or `undefined` when neither a hook nor a tracer would hear of them (nothing is measured). */
 export function createCollectionReadRecorder(
   options: CollectionReadRecorderOptions,
 ): CollectionReadRecorder | undefined {
-  const { logger, onCollectionReadStart, onCollectionRead } = options;
+  const { logger, onCollectionReadStart, onCollectionRead, tracing } = options;
   for (const [name, hook] of [
     ["onCollectionReadStart", onCollectionReadStart],
     ["onCollectionRead", onCollectionRead],
@@ -361,12 +372,17 @@ export function createCollectionReadRecorder(
       throw new TypeError(`createDispatcher: ${name} must be a function`);
     }
   }
-  if (onCollectionReadStart === undefined && onCollectionRead === undefined) {
+  if (
+    onCollectionReadStart === undefined &&
+    onCollectionRead === undefined &&
+    tracing === undefined
+  ) {
     return undefined;
   }
   const read = { spared: "the read was", category: "quickdraw.collection" };
   return Object.freeze({
     start: safely(logger, { name: "onCollectionReadStart", ...read }, onCollectionReadStart),
     end: safely(logger, { name: "onCollectionRead", ...read }, onCollectionRead),
+    tracing,
   });
 }

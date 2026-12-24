@@ -414,8 +414,9 @@ users on those nodes are missing from presence until they are replaced.
   on a single-shard instance (or `cluster.client`, above).
 - **Observability.** Turn on `callStats: true`, which logs each method's p50
   and p95 once a minute (`quickdraw-stats` adds up a day of every instance),
-  `stallWatchdog: true`, `onCall: otelOnCall(...)`,
-  `onCollectionRead: otelOnCollectionRead({ meter, tracer })` and
+  `stallWatchdog: true`, `tracing: otelTracing({ tracer })`, which shows a
+  call together with its queries, `onCall: otelOnCall({ meter })`,
+  `onCollectionRead: otelOnCollectionRead({ meter })` and
   `onFlush: otelOnFlush({ meter })` (README, "Observability"; collection
   reads and live updates never reach `onCall`): a node whose event loop
   stalls delays every node's access changes.

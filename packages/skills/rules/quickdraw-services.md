@@ -561,5 +561,8 @@ collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).
 Live updates leave after the reply, one batch at a time for the whole
 server: `onFlush` reports each batch's wait (`waitMs`) and its own time
 (`runMs`). `otelOnCall`, `otelOnCollectionRead` and `otelOnFlush` from
-`@fitzzero/quickdraw-core/server/otel` record them with OpenTelemetry. In the
-logs, a call slower than `slowMs` names the stage it was in longest.
+`@fitzzero/quickdraw-core/server/otel` record them with OpenTelemetry, and
+`createServer({ tracing: otelTracing({ tracer }) })` runs each call inside a
+span, with its queries in it (never give `otelOnCall` a `tracer` beside it:
+every call would be drawn twice). In the logs, a call slower than `slowMs`
+names the stage it was in longest.

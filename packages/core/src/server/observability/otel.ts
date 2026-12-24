@@ -58,15 +58,35 @@
 //
 // Their points carry no attribute: batches leave one at a time for the whole
 // server, so a wait says nothing about the method whose batch waited.
+//
+// `otelTracing` is the server's `tracing` (`tracing.ts`): each call, and each
+// read of a live list, runs inside its own span, so whatever spans start
+// meanwhile (the database's, an outgoing request's, the app's own) are its
+// children.
+//
+//   qd.createServer({ ...options, tracing: otelTracing({ tracer }) });
+//
+// A tracer given to `otelOnCall` or `otelOnCollectionRead` draws the same
+// spans once the work is over, with nothing inside them. An app takes one or
+// the other: both would draw every call twice.
 
 import {
+  INVALID_TRACEID,
   SpanKind,
   SpanStatusCode,
+  trace,
   type Attributes,
   type Meter,
+  type Span,
   type Tracer,
 } from "@opentelemetry/api";
-import type { CallRecord, CollectionReadRecord, FlushRecord } from "../pipeline/metrics";
+import type {
+  CallOutcome,
+  CallRecord,
+  CollectionReadRecord,
+  FlushRecord,
+} from "../pipeline/metrics";
+import { UNKNOWN_NAME, type ServerTracing, type TracedWork, type TraceStart } from "./tracing";
 
 /** Options of {@link otelOnCall}: a meter, a tracer, or both. */
 export interface OtelOnCallOptions {
@@ -75,13 +95,16 @@ export interface OtelOnCallOptions {
   /**
    * Records one server span per call, `{service}.{method}`, ending as its
    * record is emitted and lasting the call's `durationMs`; `INTERNAL` and
-   * `TIMEOUT` outcomes set an error status.
+   * `TIMEOUT` outcomes set an error status. It is drawn once the call is
+   * over, so nothing is inside it: prefer `createServer({ tracing:
+   * otelTracing({ tracer }) })`, and never use both, which would draw every
+   * call twice.
    */
   readonly tracer?: Tracer;
 }
 
 /** The service and method a point is recorded under for a method that does not exist. */
-export const UNKNOWN_METHOD = "_unknown";
+export const UNKNOWN_METHOD = UNKNOWN_NAME;
 
 /** Duration buckets, in seconds: OpenTelemetry's advice for request durations. */
 const DURATION_BUCKETS = [
@@ -136,6 +159,28 @@ function metricsOn(meter: Meter): (record: CallRecord, attributes: Attributes) =
   };
 }
 
+/** What a call's span says of its record, besides its name. */
+function callSpanAttributes(record: CallRecord, attributes = attributesOf(record)): Attributes {
+  return {
+    ...attributes,
+    "quickdraw.request_id": record.requestId,
+    "quickdraw.shared": record.shared,
+    "quickdraw.queue_ms": record.queueMs,
+    "quickdraw.response.size": record.bytes,
+    ...(record.kind === undefined ? {} : { "quickdraw.kind": record.kind }),
+    ...(record.sqlStatements === undefined
+      ? {}
+      : { "quickdraw.sql_statements": record.sqlStatements }),
+  };
+}
+
+/** An error status for the failures that are the server's fault; every other code the client caused. */
+function setFaultStatus(span: Span, outcome: CallOutcome): void {
+  if (outcome === "INTERNAL" || outcome === "TIMEOUT") {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: outcome });
+  }
+}
+
 function spansOn(tracer: Tracer): (record: CallRecord, attributes: Attributes) => void {
   return (record, attributes) => {
     const endTime = Date.now();
@@ -145,22 +190,10 @@ function spansOn(tracer: Tracer): (record: CallRecord, attributes: Attributes) =
       {
         kind: SpanKind.SERVER,
         startTime: endTime - record.durationMs,
-        attributes: {
-          ...attributes,
-          "quickdraw.request_id": record.requestId,
-          "quickdraw.shared": record.shared,
-          "quickdraw.queue_ms": record.queueMs,
-          "quickdraw.response.size": record.bytes,
-          ...(record.kind === undefined ? {} : { "quickdraw.kind": record.kind }),
-          ...(record.sqlStatements === undefined
-            ? {}
-            : { "quickdraw.sql_statements": record.sqlStatements }),
-        },
+        attributes: callSpanAttributes(record, attributes),
       },
     );
-    if (record.outcome === "INTERNAL" || record.outcome === "TIMEOUT") {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: record.outcome });
-    }
+    setFaultStatus(span, record.outcome);
     span.end(endTime);
   };
 }
@@ -223,6 +256,24 @@ function collectionMetricsOn(
   };
 }
 
+/** What a read's span says of its record, besides its name. */
+function collectionSpanAttributes(
+  record: CollectionReadRecord,
+  attributes = collectionAttributesOf(record),
+): Attributes {
+  return {
+    ...attributes,
+    "quickdraw.request_id": record.requestId,
+    "quickdraw.cursor": record.cursor,
+    "quickdraw.queue_ms": record.queueMs,
+    "quickdraw.response.size": record.bytes,
+    "quickdraw.item_count": record.itemCount,
+    ...(record.known ? { "quickdraw.scope": record.scope } : {}),
+    ...(record.indexCount === undefined ? {} : { "quickdraw.index_count": record.indexCount }),
+    ...(record.indexTruncated === true ? { "quickdraw.index_truncated": true } : {}),
+  };
+}
+
 function collectionSpansOn(
   tracer: Tracer,
 ): (record: CollectionReadRecord, attributes: Attributes) => void {
@@ -234,21 +285,9 @@ function collectionSpansOn(
     const span = tracer.startSpan(name, {
       kind: SpanKind.SERVER,
       startTime: endTime - record.durationMs,
-      attributes: {
-        ...attributes,
-        "quickdraw.request_id": record.requestId,
-        "quickdraw.cursor": record.cursor,
-        "quickdraw.queue_ms": record.queueMs,
-        "quickdraw.response.size": record.bytes,
-        "quickdraw.item_count": record.itemCount,
-        ...(record.known ? { "quickdraw.scope": record.scope } : {}),
-        ...(record.indexCount === undefined ? {} : { "quickdraw.index_count": record.indexCount }),
-        ...(record.indexTruncated === true ? { "quickdraw.index_truncated": true } : {}),
-      },
+      attributes: collectionSpanAttributes(record, attributes),
     });
-    if (record.outcome === "INTERNAL" || record.outcome === "TIMEOUT") {
-      span.setStatus({ code: SpanStatusCode.ERROR, message: record.outcome });
-    }
+    setFaultStatus(span, record.outcome);
     span.end(endTime);
   };
 }
@@ -316,4 +355,103 @@ export function otelOnFlush(options: OtelOnFlushOptions): (record: FlushRecord) 
     wait.record(record.waitMs / 1000);
     run.record(record.runMs / 1000);
   };
+}
+
+/** Options of {@link otelTracing}. */
+export interface OtelTracingOptions {
+  /**
+   * Starts a span per call and per read of a live list. Which of them are
+   * recorded is up to its sampler, and where they go to its exporter: both
+   * belong to the app's OpenTelemetry SDK, which quickdraw never starts.
+   */
+  readonly tracer: Tracer;
+}
+
+/**
+ * One event per stage the call reached, at the moment it entered it, with
+ * how long it was in it. `startedAt` is when the call arrived, on
+ * `performance.now()`'s clock.
+ */
+function addStages(span: Span, { queueMs, stages }: CallRecord, startedAt: number): void {
+  let at = startedAt + queueMs;
+  for (const [stage, ms] of Object.entries<number>({ ...stages })) {
+    if (ms > 0) {
+      span.addEvent(`quickdraw.${stage}`, { "quickdraw.duration_ms": ms }, at);
+    }
+    at += ms;
+  }
+}
+
+const ignored = (): void => undefined;
+
+/** Writes a finished call or read onto its span. */
+function describeWork(
+  span: Span,
+  record: CallRecord | CollectionReadRecord,
+  startedAt: number,
+): void {
+  if ("collection" in record) {
+    span.setAttributes(collectionSpanAttributes(record));
+  } else {
+    span.setAttributes(callSpanAttributes(record));
+    addStages(span, record, startedAt);
+  }
+  span.setAttribute("quickdraw.duration_ms", record.durationMs);
+  setFaultStatus(span, record.outcome);
+}
+
+/**
+ * The server's `tracing` (for `createServer` or `createDispatcher`) on
+ * OpenTelemetry: runs each call, and each read of a live list, inside its
+ * own span, `{service}.{method}` or `{service}.{collection}.{kind}`, so every
+ * span started meanwhile is its child: the queries of
+ * `@prisma/instrumentation`, an instrumented `fetch`, the app's own. That
+ * takes the context manager an OpenTelemetry SDK for Node registers; without
+ * one the spans exist and nothing nests.
+ *
+ * A span lasts until the live updates its call's writes sent are out;
+ * `quickdraw.duration_ms` is the time to the reply, as in the log. A call no
+ * sampler picks sets its context all the same, so that its queries follow
+ * its decision and start no traces of their own.
+ *
+ * @example
+ * const server = qd.createServer({ app, services, db, tracing: otelTracing({ tracer }) });
+ */
+export function otelTracing(options: OtelTracingOptions): ServerTracing {
+  const { tracer } = options;
+  if (typeof tracer?.startActiveSpan !== "function") {
+    throw new TypeError("otelTracing: pass a tracer");
+  }
+  return Object.freeze({
+    run<T>({ kind, service, name, transport }: TraceStart, work: TracedWork<T>): Promise<T> {
+      return tracer.startActiveSpan(
+        `${service}.${name}`,
+        {
+          // A call a handler makes, or a job, is work inside the server.
+          kind: transport === "internal" ? SpanKind.INTERNAL : SpanKind.SERVER,
+          // All a sampler can decide by, besides the name.
+          attributes: {
+            "quickdraw.service": service,
+            ...(kind === "call" ? { "quickdraw.method": name } : {}),
+            "quickdraw.transport": transport,
+          },
+        },
+        (span) => {
+          if (!span.isRecording()) {
+            // Not sampled: its context is all there is to it.
+            return work(ignored);
+          }
+          const startedAt = performance.now();
+          return work((record) => describeWork(span, record, startedAt)).finally(() => span.end());
+        },
+      );
+    },
+    ids() {
+      const active = trace.getActiveSpan()?.spanContext();
+      // A tracer without an SDK behind it makes spans whose ids are all zeros.
+      return active === undefined || active.traceId === INVALID_TRACEID
+        ? undefined
+        : { trace_id: active.traceId, span_id: active.spanId };
+    },
+  });
 }

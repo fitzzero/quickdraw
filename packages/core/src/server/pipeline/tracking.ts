@@ -24,6 +24,9 @@ import type { FlushSink } from "../uow/flushSink";
 import type { UnitOfWorkFactory } from "../uow/types";
 import { untrackedUnitOfWork } from "../uow/untracked";
 
+// The settings name it through this module, within their import budget.
+export type { FlushSink };
+
 /** The dispatcher's tracked-writes options. */
 export interface TrackingOptions {
   /**

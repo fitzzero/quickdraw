@@ -4879,9 +4879,10 @@ and how many methods it names. A percentile needs repeated stalls: one
 it, while a single block over `maxMs` warns on its own. On an idle process
 the watchdog costs about 0.05% of one CPU.
 
-`otelOnCall({ meter, tracer })` on `./server/otel` is an `onCall` handler
-that records every call with OpenTelemetry (`@opentelemetry/api` is an
+`./server/otel` does the rest with OpenTelemetry (`@opentelemetry/api` is an
 optional peer dependency, and only this entry imports it):
+`otelOnCall({ meter })` is an `onCall` handler that records every call, and
+`otelTracing({ tracer })` draws each one as a span.
 
 <!-- example: apps/api/src/observability.ts#otel -->
 
@@ -4891,6 +4892,7 @@ import {
   otelOnCall,
   otelOnCollectionRead,
   otelOnFlush,
+  otelTracing,
 } from "@fitzzero/quickdraw-core/server/otel";
 
 const meter = metrics.getMeter("api");
@@ -4904,9 +4906,11 @@ export const server = qd.createServer({
   callStats: true,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
-  onCall: otelOnCall({ meter, tracer }),
+  // runs each call inside a span, with its queries in it
+  tracing: otelTracing({ tracer }),
+  onCall: otelOnCall({ meter }),
   // qd:col:sub and qd:col:items are not calls: they have their own hook
-  onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+  onCollectionRead: otelOnCollectionRead({ meter }),
   // the live updates a call's writes send leave after its reply
   onFlush: otelOnFlush({ meter }),
 });
@@ -4922,11 +4926,44 @@ export const server = qd.createServer({
 Every point carries `quickdraw.service`, `quickdraw.method`,
 `quickdraw.outcome` (`ok`, `not-modified` or the error code) and
 `quickdraw.transport`; a call to a method that does not exist is recorded as
-`_unknown`, so no client can add attribute values. With a tracer, each call
-is also a server span named `service.method`, with an error status for
-`INTERNAL` and `TIMEOUT`. With or without either, calls slower than `slowMs`
-(default 1 s) or larger than `maxResponseBytes` (default 1 MiB) log at
-`warn`.
+`_unknown`, so no client can add attribute values. With or without them,
+calls slower than `slowMs` (default 1 s) or larger than `maxResponseBytes`
+(default 1 MiB) log at `warn`.
+
+`tracing` runs each call inside its span, so whatever the call does lands
+inside it by itself: the queries `@prisma/instrumentation` draws, the
+requests of an instrumented `fetch`, the spans the handler starts, the calls
+it makes through `ctx.services`, and the live updates its writes send. One
+trace then shows a call, its stages and every query it made. A read of a live
+list gets a span too, `service.collection.sub` (`.resume`, `.items`).
+
+- A call's span is named `service.method`. It has the attributes above, and
+  `quickdraw.request_id`, `quickdraw.queue_ms`, `quickdraw.duration_ms`,
+  `quickdraw.response.size`, `quickdraw.sql_statements` and
+  `quickdraw.shared`: true for a call that joined another's identical run,
+  whose span then holds the queries.
+- It has an event for each stage the call reached (`quickdraw.access`,
+  `quickdraw.handler`: the table below), when it entered it, with
+  `quickdraw.duration_ms`.
+- It ends once the call's live updates were sent. `quickdraw.duration_ms` is
+  the time to the reply, as in the log. `INTERNAL` and `TIMEOUT` set an error
+  status.
+- The call's log entry has `trace_id` and `span_id`, so a slow call in the
+  log leads to its trace.
+
+quickdraw starts no OpenTelemetry SDK and picks no sampler: the app does. Its
+context manager, which the SDKs for Node register, is what puts one span
+inside another. A call the sampler leaves out sets its context all the same,
+so its queries follow it and start no traces of their own; that costs a few
+microseconds a call, sampled or not. Streams and channels get no span: 20 or
+40 a second for every viewer would cost more than they tell. Nor does a
+subscription to single rows (`qd:sub`).
+
+`otelOnCall` and `otelOnCollectionRead` also take a `tracer`, and draw their
+spans once the work is over, with nothing inside them. Use that or `tracing`:
+both together draw every call twice. A tracer that is not OpenTelemetry's
+plugs into `tracing` too: `ServerTracing`, from `./server`, is two functions,
+`run` and `ids`.
 
 A slow call's message names what took longest,
 `cardService.list ok in 1240 ms (handler 1190 ms)`, and every call's record
@@ -4985,9 +5022,8 @@ client's frame. What either hook throws is logged and ignored.
 
 Every point carries `quickdraw.service`, `quickdraw.collection` (`_unknown`
 when `known` is false), `quickdraw.kind`, `quickdraw.resumed` and
-`quickdraw.outcome`, never the scope, which has a value per row. A span,
-`service.collection.kind`, carries the scope, the queue wait, the size and
-the item count.
+`quickdraw.outcome`, never the scope, which has a value per row. A read's
+span carries the scope, the queue wait, the size and the item count.
 
 ## API docs from contracts
 
@@ -5111,7 +5147,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./server/auth`    | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
 | `./server/express` | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
 | `./server/mcp`     | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
-| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`                                                                                                                                                                                                                          |
+| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
 | `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`                      |

@@ -17,11 +17,16 @@ import { ask, connect, count, listen, print, quietLogger } from "./tools";
  * - `--base <commit>`: base runs core as it was at that commit, head today's.
  * - `--call-stats`: both run today's core, and head has
  *   `createServer({ callStats: true })` on.
- * - neither: both are the same, which shows how far the same code differs
- *   from itself.
+ * - `--tracing`: both run today's core, and head has
+ *   `createServer({ tracing: otelTracing({ tracer }) })` on, with a tracer
+ *   that samples one call in ten.
+ * - none of them: both are the same, which shows how far the same code
+ *   differs from itself.
  *
  * `medianDelta` is head minus base, the median of the runs. Compare only the
  * two sides of one run: separate runs differ by more than a change does.
+ * With `--tracing`, `headP99ToBaseP95` says how many times base's p95 head's
+ * p99 is: the slowest hundredth of its calls are all sampled ones.
  */
 
 process.env.NODE_ENV = "production";
@@ -30,11 +35,13 @@ const WARMUP_CALLS = 2_000;
 const BLOCKS = 50;
 const BLOCK_CALLS = 200;
 const INPUT = { chatId: "chat_abc123", content: "Hello quickdraw 2027 benchmark!" };
+const SAMPLED_SHARE = 0.1;
 
 const { values: options } = parseArgs({
   options: {
     base: { type: "string" },
     "call-stats": { type: "boolean", default: false },
+    tracing: { type: "boolean", default: false },
     runs: { type: "string", default: "3" },
   },
 });
@@ -48,9 +55,7 @@ interface Side {
 }
 
 /** What a side turns on that is off by default. */
-interface Features {
-  readonly callStats?: boolean;
-}
+type Features = Pick<Parameters<Core["server"]["createServer"]>[0], "callStats" | "tracing">;
 
 function serve({ contract, server }: Core, features: Features) {
   const ping = contract.defineContract("pingService", {
@@ -139,9 +144,19 @@ function delta(done: readonly Run[], figure: (typeof FIGURES)[number]) {
   };
 }
 
+/** How many times base's p95 head's p99 is: the median over the runs. */
+function tail(done: readonly Run[]): number {
+  return round(median(done.map(({ base, head }) => (head.p99 ?? 0) / (base.p95 ?? 1))) ?? 0, 2);
+}
+
 const today = await todaysCore();
 const base = await start(options.base === undefined ? today : await coreAt(options.base));
-const features: Features = options["call-stats"] ? { callStats: true } : {};
+const features: Features = {
+  ...(options["call-stats"] ? { callStats: true } : {}),
+  ...(options.tracing
+    ? { tracing: (await import("./tracing")).sampledTracing(SAMPLED_SHARE) }
+    : {}),
+};
 const head = await start(today, features);
 const ignored: number[] = [];
 for (let call = 0; call < WARMUP_CALLS; call += 1) {
@@ -159,6 +174,7 @@ print({
   head: ["today", ...Object.keys(features)].join(" with "),
   callsPerSidePerRun: BLOCKS * BLOCK_CALLS,
   medianDelta: Object.fromEntries(FIGURES.map((figure) => [figure, delta(done, figure)])),
+  ...(options.tracing ? { headP99ToBaseP95: tail(done) } : {}),
   runsUs: done.map((each) => ({ base: figures(each.base), head: figures(each.head) })),
 });
 process.exit(0);

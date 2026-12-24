@@ -25,6 +25,9 @@
     "zod": "^4.2.0"
   },
   "devDependencies": {
+    "@opentelemetry/api": "^1.9.0",
+    "@opentelemetry/context-async-hooks": "^2.0.0",
+    "@opentelemetry/sdk-trace-base": "^2.0.0",
     "@types/node": "^24.0.0",
     "ajv": "^8.17.1",
     "tsx": "^4.20.0",

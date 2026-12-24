@@ -61,7 +61,10 @@ function unpack(commit: string): string {
       renameSync(partial, unpacked);
     } catch (error) {
       rmSync(partial, { recursive: true, force: true });
-      throw error;
+      // Another script may have unpacked the same commit meanwhile: its copy is as good.
+      if (!existsSync(unpacked)) {
+        throw error;
+      }
     }
   }
   return join(unpacked, "src");

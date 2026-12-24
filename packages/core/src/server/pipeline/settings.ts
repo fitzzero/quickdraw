@@ -10,8 +10,8 @@ import {
   type LoopWatch,
 } from "../devWarnings";
 import { createLive, type ChangeLogOptions, type Live } from "../emit/live";
+import { guardTracing, type ServerTracing, type Tracing } from "../observability/tracing";
 import type { Registry } from "../registry";
-import type { FlushSink } from "../uow/flushSink";
 import {
   resolveAccess,
   type AccessEngine,
@@ -23,6 +23,7 @@ import {
   createCollectionReadRecorder,
   createFlushRecorder,
   createRecorder,
+  describeError,
   type CallRecord,
   type CollectionReadRecord,
   type CollectionReadStart,
@@ -30,7 +31,13 @@ import {
   type RecordDetails,
 } from "./metrics";
 import type { VersionSource } from "./notModified";
-import { resolveTracking, storageFor, type Tracking, type TrackingOptions } from "./tracking";
+import {
+  resolveTracking,
+  storageFor,
+  type FlushSink,
+  type Tracking,
+  type TrackingOptions,
+} from "./tracking";
 
 // The dispatcher's logs write errors with it, through this module, within its import budget.
 export { errorText } from "../../contract/logger";
@@ -163,6 +170,16 @@ export interface PipelineOptions extends TrackingOptions {
    * logged and ignored.
    */
   readonly onCollectionRead?: (record: CollectionReadRecord) => void;
+  /**
+   * Runs each call, and each read of a live list, inside a span of the app's
+   * tracer, so that its queries, requests, log lines and live updates land
+   * inside it: `otelTracing({ tracer })` from
+   * `@fitzzero/quickdraw-core/server/otel`, or a tracer of the app's own.
+   * A call's log entry then carries `trace_id` and `span_id`. Streams and
+   * channels get no span. What it throws is logged, and never reaches the
+   * call. Default: none, which costs nothing.
+   */
+  readonly tracing?: ServerTracing;
 }
 
 /** Everything the pipeline stages read, resolved from the dispatcher's options. */
@@ -184,6 +201,8 @@ export interface PipelineSettings extends Tracking {
   /** Counts each connection's calls and refusals, and warns when they look like a client loop (`../devWarnings.ts`). */
   readonly loops: LoopWatch;
   readonly record: (record: CallRecord, details: RecordDetails) => void;
+  /** What each call runs inside, when the app traces. */
+  readonly tracing: Tracing | undefined;
   /** The dispatcher's `serviceAccessSource`: the admin kit's grants column on its model. */
   readonly grantsSource: { readonly model: string; readonly column: string } | undefined;
 }
@@ -254,6 +273,12 @@ export function resolveSettings(
   });
   const outputValidation = options.outputValidation ?? development;
   const slowMs = options.slowMs ?? 1_000;
+  const tracing = guardTracing(options.tracing, (error) => {
+    logger.error("tracing threw; what it traced was not affected", {
+      category: "quickdraw.tracing",
+      error: describeError(error),
+    });
+  });
   const live = createLive({
     registry,
     storage,
@@ -266,6 +291,7 @@ export function resolveSettings(
       logger,
       onCollectionReadStart: options.onCollectionReadStart,
       onCollectionRead: options.onCollectionRead,
+      tracing,
     }),
   });
   return Object.freeze({
@@ -298,7 +324,9 @@ export function resolveSettings(
       slowMs,
       maxResponseBytes: options.maxResponseBytes ?? 1_048_576,
       warnings,
+      tracing,
     }),
+    tracing,
     grantsSource: parts.grantsSource,
   });
 }

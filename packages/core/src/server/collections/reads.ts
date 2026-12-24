@@ -8,6 +8,9 @@
 // failure is recorded too, with its code as the outcome: a malformed frame,
 // an unknown collection (`known: false`), a refused scope, a full lane.
 //
+// With the app's `tracing` (`observability/tracing.ts`), all of that runs
+// inside the read's own span.
+//
 // The frame's names come from the client. `known` says whether the server
 // serves that collection, so a metric can record every unknown name under one
 // value; a name or scope that is not a string is recorded as `""`, and one
@@ -118,22 +121,34 @@ export function answerCollectionRead(
     }
     const startedAt = performance.now();
     const start = startOf(hub, read, frame, crypto.randomUUID());
-    recorder.start(start);
-    let queueMs = 0;
-    const settled = (async () => {
+    const answerRead = async (done?: (record: CollectionReadRecord) => void): Promise<void> => {
+      recorder.start(start);
+      let queueMs = 0;
+      let answer: unknown;
       try {
-        return await lane(async (slot) => {
+        answer = await lane(async (slot) => {
           queueMs = slot.queueMs;
           return await work(frame);
         });
       } catch (error) {
-        return failureOf(context, socket, event, error);
+        answer = failureOf(context, socket, event, error);
       }
-    })();
-    void settled.then((answer) => {
       const durationMs = performance.now() - startedAt;
       const bytes = reply(socket, context, ack, answer);
-      recorder.end({ ...start, ...answeredOf(answer), durationMs, queueMs, bytes });
-    });
+      const record = { ...start, ...answeredOf(answer), durationMs, queueMs, bytes };
+      done?.(record);
+      recorder.end(record);
+    };
+    if (recorder.tracing === undefined) {
+      void answerRead();
+      return;
+    }
+    const { service, collection, kind, requestId, known } = start;
+    const name = `${collection}.${kind}`;
+    void recorder.tracing.run(
+      { kind: "collection", service, name, requestId, transport: "socket" },
+      known,
+      answerRead,
+    );
   });
 }

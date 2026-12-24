@@ -54,8 +54,9 @@
 //   tool and serves a call through its stdio server, and `./server` carries
 //   none of the bridge's code;
 // - the built OpenTelemetry bridge (`./server/otel`) records a completion
-//   record's metrics and span, ships in that entry only, and no other entry
-//   imports `@opentelemetry/api`;
+//   record's metrics and span, runs a built dispatcher's call inside its span
+//   (`tracing`), ships in that entry only, and no other entry imports
+//   `@opentelemetry/api`;
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
@@ -242,7 +243,7 @@ const expectations = {
     client: false,
   },
   "./server/otel": {
-    symbols: ["otelOnCall", "otelOnCollectionRead", "otelOnFlush", "UNKNOWN_METHOD"],
+    symbols: ["otelOnCall", "otelOnCollectionRead", "otelOnFlush", "otelTracing", "UNKNOWN_METHOD"],
     client: false,
   },
   "./client": {
@@ -1336,8 +1337,29 @@ assert.deepEqual(points, [
   ["quickdraw.call.sql_statements", 2, echoAttributes],
 ]);
 assert.deepEqual(spans, [["echoService.echo", 250, 1]]);
+const drawn = [];
+const tracedDispatcher = server.createDispatcher({
+  services: [echoService],
+  logger: quiet,
+  tracing: otel.otelTracing({
+    tracer: {
+      startActiveSpan: (name, _options, work) =>
+        work({
+          isRecording: () => true,
+          setAttributes: () => undefined,
+          setAttribute: () => undefined,
+          setStatus: () => undefined,
+          addEvent: (event) => drawn.push(event),
+          end: () => drawn.push(name),
+        }),
+    },
+  }),
+});
+assert.equal(await tracedDispatcher.caller(null).echoService.say("hi"), "HI");
+assert.equal(drawn.at(-1), "echoService.say");
+assert.ok(drawn.includes("quickdraw.handler"));
 console.log(
-  `ok ${pkg.name}/server/otel records a call's metrics and span, and no other entry imports @opentelemetry/api`,
+  `ok ${pkg.name}/server/otel records a call's metrics and span, runs one inside its span, and no other entry imports @opentelemetry/api`,
 );
 
 // The built tracked-writes adapter: its own entry, with no import of Prisma

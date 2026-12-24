@@ -14,6 +14,7 @@ import {
   otelOnCall,
   otelOnCollectionRead,
   otelOnFlush,
+  otelTracing,
 } from "@fitzzero/quickdraw-core/server/otel";
 
 const meter = metrics.getMeter("api");
@@ -27,9 +28,11 @@ export const server = qd.createServer({
   callStats: true,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
-  onCall: otelOnCall({ meter, tracer }),
+  // runs each call inside a span, with its queries in it
+  tracing: otelTracing({ tracer }),
+  onCall: otelOnCall({ meter }),
   // qd:col:sub and qd:col:items are not calls: they have their own hook
-  onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+  onCollectionRead: otelOnCollectionRead({ meter }),
   // the live updates a call's writes send leave after its reply
   onFlush: otelOnFlush({ meter }),
 });

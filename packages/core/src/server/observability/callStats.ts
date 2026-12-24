@@ -35,6 +35,7 @@ import {
   type Histogram,
 } from "./histogram";
 import { rounded, STATS_CATEGORY, STATS_KINDS, type StatsKind, type StatsLine } from "./statsLine";
+import { UNKNOWN_NAME } from "./tracing";
 
 /** Options of `createServer({ callStats })`. */
 export interface CallStatsOptions {
@@ -50,8 +51,6 @@ const MIN_EVERY_MS = 1_000;
 const MAX_EVERY_MS = 2_147_483_647;
 const DEFAULT_TOP = 40;
 
-/** A method or collection the client named that does not exist, as `otel.ts` names it: no client adds names. */
-const UNKNOWN = "_unknown";
 /** The names past the busiest, together. */
 const OTHERS = "_others";
 /** The live updates of writes made outside any call. */
@@ -228,7 +227,7 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
   return Object.freeze({
     call(record: CallRecord) {
       const known = record.kind !== undefined;
-      const series = seriesOf("call", known ? `${record.service}.${record.method}` : UNKNOWN);
+      const series = seriesOf("call", known ? `${record.service}.${record.method}` : UNKNOWN_NAME);
       countOne(series, record.durationMs, record.queueMs);
       if (isFault(record.outcome)) {
         series.errors += 1;
@@ -240,7 +239,8 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
     },
     collectionRead(record: CollectionReadRecord) {
       const { service, collection, kind, known } = record;
-      const series = seriesOf("collection", known ? `${service}.${collection}.${kind}` : UNKNOWN);
+      const name = known ? `${service}.${collection}.${kind}` : UNKNOWN_NAME;
+      const series = seriesOf("collection", name);
       countOne(series, record.durationMs, record.queueMs);
       if (isFault(record.outcome)) {
         series.errors += 1;

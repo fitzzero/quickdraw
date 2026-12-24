@@ -40,6 +40,19 @@ All notable changes to this project will be documented in this file.
   and total time over every minute and server in it, within 5%. It reads
   Cloud Logging's JSON, pm2's and Docker's files and plain JSON lines, so the
   server's logger has to write its fields as JSON.
+- **`createServer({ tracing: otelTracing({ tracer }) })` shows a call together
+  with its queries.** `otelOnCall({ tracer })` draws a call's span once the
+  call is over, so nothing can be inside it. With `tracing`, each call and
+  each read of a live list runs inside its span, and whatever happens
+  meanwhile lands there by itself: Prisma's queries, outgoing requests, the
+  app's own spans, calls through `ctx.services` and the live updates of its
+  writes. The span has the call's record as attributes and an event for each
+  stage, and the call's log entry names it (`trace_id`, `span_id`).
+  quickdraw starts no SDK and picks no sampler, and draws no span for streams
+  and channels. Without the option nothing changes. An app that gave
+  `otelOnCall` a tracer moves it here, since both draw every call twice.
+  `ServerTracing`, from `./server`, takes a tracer that is not
+  OpenTelemetry's.
 
 ### Docs and skills
 
