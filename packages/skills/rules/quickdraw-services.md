@@ -551,7 +551,10 @@ set `createServer({ rateLimit: { exemptKinds: ["agent", "runner"] } })`
 with the principal's `kind`s, rather than wrapping Socket.IO with a limiter
 of your own; `keyBy: "principal"` makes a user's tabs share one budget,
 and `skip(eventName, args, socket)` passes anything else uncounted.
-Measure before tuning: `createServer({ onCall })` reports every method call
+Measure before tuning: `createServer({ callStats: true })` logs each
+method's, live list's and flush's p50, p95 and total time once a minute
+(`category: "quickdraw.stats"`), and the `quickdraw-stats` command adds a
+log's lines up. `createServer({ onCall })` reports every method call
 (its duration, size and SQL, and in `stages` where the time went: `input`,
 `access`, `version`, `handler`, `output`), and `onCollectionRead` every
 collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).

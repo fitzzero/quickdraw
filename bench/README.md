@@ -62,6 +62,7 @@ cpus, on macOS too. A card that changes a hot path names one as its gate:
 
 ```bash
 bun run --cwd bench micro micro/dispatch.mts --base <commit> --runs 3    # one call, end to end
+bun run --cwd bench micro micro/dispatch.mts --call-stats --runs 3       # what callStats adds to it
 bun run --cwd bench micro micro/transport.mts --base <commit> --runs 3   # a game's stream to 50 viewers
 bun run --cwd bench micro micro/compression-200.mts --runs 3             # one large board to 200 sockets
 ```

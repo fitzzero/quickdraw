@@ -12,9 +12,14 @@ import { ask, connect, count, listen, print, quietLogger } from "./tools";
  *
  *   bun run --cwd bench micro micro/dispatch.mts --base <commit> --runs 3
  *
- * Two servers answer blocks of 200 calls by turns, "base" and "head". With
- * `--base`, base runs core as it was at that commit and head today's.
- * Without it both run today's: how far the same code differs from itself.
+ * Two servers answer blocks of 200 calls by turns, "base" and "head":
+ *
+ * - `--base <commit>`: base runs core as it was at that commit, head today's.
+ * - `--call-stats`: both run today's core, and head has
+ *   `createServer({ callStats: true })` on.
+ * - neither: both are the same, which shows how far the same code differs
+ *   from itself.
+ *
  * `medianDelta` is head minus base, the median of the runs. Compare only the
  * two sides of one run: separate runs differ by more than a change does.
  */
@@ -29,6 +34,7 @@ const INPUT = { chatId: "chat_abc123", content: "Hello quickdraw 2027 benchmark!
 const { values: options } = parseArgs({
   options: {
     base: { type: "string" },
+    "call-stats": { type: "boolean", default: false },
     runs: { type: "string", default: "3" },
   },
 });
@@ -41,7 +47,12 @@ interface Side {
   readonly close: () => Promise<void>;
 }
 
-function serve({ contract, server }: Core) {
+/** What a side turns on that is off by default. */
+interface Features {
+  readonly callStats?: boolean;
+}
+
+function serve({ contract, server }: Core, features: Features) {
   const ping = contract.defineContract("pingService", {
     methods: {
       ping: contract.query({
@@ -60,11 +71,16 @@ function serve({ contract, server }: Core) {
     },
   });
   // The default limit, 600 events a minute per socket, would refuse the calls after the first 600.
-  return qd.createServer({ services: [pingService], logger: quietLogger, rateLimit: false });
+  return qd.createServer({
+    services: [pingService],
+    logger: quietLogger,
+    rateLimit: false,
+    ...features,
+  });
 }
 
-async function start(core: Core): Promise<Side> {
-  const server = serve(core);
+async function start(core: Core, features: Features = {}): Promise<Side> {
+  const server = serve(core, features);
   const client = await connect(await listen(server.httpServer), core);
   let id = 0;
   return {
@@ -125,7 +141,8 @@ function delta(done: readonly Run[], figure: (typeof FIGURES)[number]) {
 
 const today = await todaysCore();
 const base = await start(options.base === undefined ? today : await coreAt(options.base));
-const head = await start(today);
+const features: Features = options["call-stats"] ? { callStats: true } : {};
+const head = await start(today, features);
 const ignored: number[] = [];
 for (let call = 0; call < WARMUP_CALLS; call += 1) {
   await calls(base, 1, ignored);
@@ -139,7 +156,7 @@ await base.close();
 await head.close();
 print({
   base: options.base ?? "today",
-  head: "today",
+  head: ["today", ...Object.keys(features)].join(" with "),
   callsPerSidePerRun: BLOCKS * BLOCK_CALLS,
   medianDelta: Object.fromEntries(FIGURES.map((figure) => [figure, delta(done, figure)])),
   runsUs: done.map((each) => ({ base: figures(each.base), head: figures(each.head) })),

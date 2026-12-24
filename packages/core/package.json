@@ -17,7 +17,8 @@
     "directory": "packages/core"
   },
   "bin": {
-    "quickdraw-docs": "dist/cli/quickdraw-docs.js"
+    "quickdraw-docs": "dist/cli/quickdraw-docs.js",
+    "quickdraw-stats": "dist/cli/quickdraw-stats.js"
   },
   "files": [
     "dist"

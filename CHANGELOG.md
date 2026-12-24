@@ -24,6 +24,22 @@ All notable changes to this project will be documented in this file.
   without the hook too. What the hook throws is logged and ignored.
   `otelOnFlush({ meter })`, on `./server/otel`, records them as
   `quickdraw.flush.wait` and `quickdraw.flush.run`.
+- **`createServer({ callStats: true })` logs each method's p50 and p95 once a
+  minute.** Slow calls were logged and fast ones were not, so no app knew the
+  p95 of any of its methods. The server now counts every call, every read of
+  a live list and every batch of live updates in memory, and each minute it
+  logs one line per name at `info` (`category: "quickdraw.stats"`): how many,
+  how many failed, `p50`, `p95`, the slowest, the p95 of the wait, of the
+  access check and of the reply's size, and the total time. The 40 busiest of
+  each kind get a line and the rest share `_others`; `{ everyMs, top }`
+  change both. It is off by default, leaves the app's own `onCall`,
+  `onCollectionRead` and `onFlush` in place, and logs no user id, no input
+  and no scope.
+- **`quickdraw-stats`, a new command, adds those lines up.** It reads a log
+  on stdin and prints each method's calls, p50, p95, p99, slowest call, size
+  and total time over every minute and server in it, within 5%. It reads
+  Cloud Logging's JSON, pm2's and Docker's files and plain JSON lines, so the
+  server's logger has to write its fields as JSON.
 
 ### Docs and skills
 

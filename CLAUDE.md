@@ -28,7 +28,7 @@ A bun workspace monorepo driven by turbo (`turbo.json`). Packages per
 packages/
 ├── core/        # @fitzzero/quickdraw-core — the framework (5.0)
 │   ├── src/         # 5.0 sources; built by tsup → dist/ (one entry per export,
-│   │                #   plus src/cli/quickdraw-docs.ts, the `quickdraw-docs` bin;
+│   │                #   plus src/cli/quickdraw-docs.ts and quickdraw-stats.ts, the two bins;
 │   │                #   src/cli/quickdraw-protocol.ts writes docs/protocol-v5.md, not built)
 │   └── test/        # e2e suite (test/e2e, fixture app test/fixtures/app.ts),
 │                    #   PGlite test schema (test/prisma), README examples (test/readme)
@@ -74,7 +74,8 @@ store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `createServerCaller`, cache keys, formatting), `./parser` (the JSON-only
 Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
-shared chunks (`splitting`), plus the `quickdraw-docs` bin (`src/cli/`).
+shared chunks (`splitting`), plus the `quickdraw-docs` and `quickdraw-stats`
+bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
 `./client/core` reaches no React or TanStack Query in its code or its

@@ -1,7 +1,8 @@
 // The parts of `createServer` that outlive one call (RFC 0003 section 3): the
 // calls in flight `close()` waits for, the one shutdown however often
 // `close()` is called, the opt-in signal handlers, and the opt-in event-loop
-// stall watchdog (`observability/stallWatchdog.ts`).
+// stall watchdog (`observability/stallWatchdog.ts`) and statistics
+// (`observability/callStats.ts`).
 
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Logger } from "../contract/logger";
@@ -26,6 +27,12 @@ import type { AnyService } from "./service";
 import type { SocketServer } from "./transports/socketServer";
 
 export type { StallWatchdogOptions };
+// `createServer` takes them from here, within its import budget.
+export {
+  prepareCallStats,
+  type CallStatsOptions,
+  type ServerCallStats,
+} from "./observability/callStats";
 
 /** Watches `SIGTERM` and `SIGINT` until the server closes; returns the function that stops watching. */
 export function watchSignals(close: () => Promise<void>, logger: Logger): () => void {

@@ -124,7 +124,7 @@ export function describeError(error: unknown, depth = 0): Record<string, unknown
 type Level = "debug" | "warn" | "error";
 
 /** True for the codes of server faults, which log at error; every other code the client caused. */
-function isFault(code: unknown): boolean {
+export function isFault(code: unknown): boolean {
   return code === "INTERNAL" || code === "TIMEOUT";
 }
 

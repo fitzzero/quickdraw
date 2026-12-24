@@ -33,10 +33,13 @@ import {
 import {
   closer,
   guardUpgradeSockets,
+  prepareCallStats,
   prepareWatchdog,
   startStartupChecks,
   trackCalls,
   watchSignals,
+  type CallStatsOptions,
+  type ServerCallStats,
   type ServerWatchdog,
   type StallWatchdogOptions,
 } from "./lifecycle";
@@ -155,6 +158,17 @@ export interface ServerOnlyOptions<P extends Principal = Principal> {
    * `false`. Stops on `close()`.
    */
   readonly stallWatchdog?: boolean | StallWatchdogOptions;
+  /**
+   * Log every method's numbers: count each call, each read of a live list
+   * and each batch of live updates in memory, and every `everyMs` (60 s) log
+   * one line per method, list and writer (`category: "quickdraw.stats"`, at
+   * `info`) with its count, p50, p95 and size, for the `top` (40) busiest of
+   * each kind and the rest together. The `quickdraw-stats` command adds such
+   * lines up into a day's percentiles. The app's own `onCall`,
+   * `onCollectionRead` and `onFlush` run as before. `true` for the defaults.
+   * Default `false`. `close()` logs what was counted since the last lines.
+   */
+  readonly callStats?: boolean | CallStatsOptions;
   /**
    * How long `close()` waits for calls and HTTP requests in flight before it
    * stops waiting and closes their connections, in milliseconds. Default
@@ -571,10 +585,11 @@ export function createServer<const S extends readonly AnyService[]>(
   const logger = options.logger ?? consoleLogger;
   warnOnAuth(options.services, options.auth, logger);
   const watchdog = prepareWatchdog(options, options.stallWatchdog);
+  const stats = prepareCallStats(watchdog.options, options.callStats);
   let refresh: ((userId: string) => Promise<ServiceGrants>) | undefined;
   const grants = createGrantsSink(options.auth, () => refresh, logger);
   const created = createDispatcher(
-    withGrants(watchdog.options, grants, options.auth?.serviceAccessSource),
+    withGrants(stats.options, grants, options.auth?.serviceAccessSource),
   );
   // The dispatcher is attached to the tracked client now (and its access cache, with `cacheMs`,
   // hears the client's writes): a start that throws from here detaches it before the error goes on.
@@ -583,6 +598,7 @@ export function createServer<const S extends readonly AnyService[]>(
       logger,
       legacyWire,
       startWatchdog: watchdog.start,
+      startStats: stats.start,
     });
     refresh = server.access.refresh;
     return server;
@@ -607,12 +623,39 @@ function detachFailedStart(created: object): void {
   }
 }
 
+/**
+ * The server's `close`, once however often it is called. Once `stop` is done
+ * (the sockets leave first, and what their last events started settles while
+ * the adapter still reaches the other nodes: `closer`), and once anything
+ * started after that has settled too, the tracked client goes back to the
+ * dispatcher attached before. The statistics stop last, so their last lines
+ * count the calls that ended meanwhile.
+ */
+function closeOf(
+  created: object,
+  stop: () => Promise<void>,
+  stopStats: (() => void) | undefined,
+): () => Promise<void> {
+  let closing: Promise<void> | undefined;
+  const close = async (): Promise<void> => {
+    try {
+      await stop();
+      await liveOf(created)?.drain();
+      detachDispatcher(created);
+    } finally {
+      stopStats?.();
+    }
+  };
+  return () => (closing ??= close());
+}
+
 /** Serves `created`: the rest of `createServer`, which detaches it again when this throws. */
 function startServer<const S extends readonly AnyService[]>(
   options: ServerOptions<S>,
   created: Dispatcher<S>,
   parts: Pick<SocketServerSettings, "logger" | "legacyWire"> & {
     readonly startWatchdog: ServerWatchdog<unknown>["start"];
+    readonly startStats: ServerCallStats<unknown>["start"];
   },
 ): QuickdrawServer<S> {
   const { logger, legacyWire } = parts;
@@ -666,15 +709,7 @@ function startServer<const S extends readonly AnyService[]>(
   const { onClose } = shutdown;
   onClose(sockets.stop);
   onClose(stopUpgradeGuard);
-  // Once stopped (its sockets leave first, and what their last events started settles while the
-  // adapter still reaches the other nodes: `closer`), and once anything started after that has
-  // settled too, the tracked client goes back to the dispatcher attached before.
-  let closing: Promise<void> | undefined;
-  const close = (): Promise<void> =>
-    (closing ??= shutdown.close().then(async () => {
-      await liveOf(created)?.drain();
-      detachDispatcher(created);
-    }));
+  const close = closeOf(created, shutdown.close, parts.startStats?.(logger).stop);
   if (options.handleSignals === true) {
     onClose(watchSignals(close, logger));
   }

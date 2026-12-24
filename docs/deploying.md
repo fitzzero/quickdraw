@@ -412,8 +412,9 @@ users on those nodes are missing from presence until they are replaced.
   instance-based billing (CPU always allocated) and keep a minimum instance.
 - **Memorystore for Valkey.** Reach it over Direct VPC egress or a connector,
   on a single-shard instance (or `cluster.client`, above).
-- **Observability.** Turn on `stallWatchdog: true`,
-  `onCall: otelOnCall(...)`,
+- **Observability.** Turn on `callStats: true`, which logs each method's p50
+  and p95 once a minute (`quickdraw-stats` adds up a day of every instance),
+  `stallWatchdog: true`, `onCall: otelOnCall(...)`,
   `onCollectionRead: otelOnCollectionRead({ meter, tracer })` and
   `onFlush: otelOnFlush({ meter })` (README, "Observability"; collection
   reads and live updates never reach `onCall`): a node whose event loop

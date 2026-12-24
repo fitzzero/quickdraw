@@ -331,6 +331,7 @@ export {
   type StallReport,
   type StallWatchdogOptions,
 } from "./observability/stallWatchdog";
+export type { CallStatsOptions } from "./observability/callStats";
 
 // The server factory and its transports (RFC 0003 sections 3, 8 and 10):
 // Socket.IO, HTTP and the 4.x legacy shim. The in-process transport is the

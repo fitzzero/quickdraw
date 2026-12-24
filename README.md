@@ -4797,6 +4797,77 @@ names and codes of its `meta` (never a value, nor the database's own text,
 which quotes the row), the reason a validation error gives, and its stack
 frames: its message renders the call, values included.
 
+`createServer({ callStats: true })` says what is slow from the log alone.
+Slow calls are logged one by one and fast ones are not, so a log holds no
+method's p50 or p95. With the option on, the server counts every call in
+memory, in a small histogram per method, and each minute it logs one line per
+method and starts again:
+
+```json
+{
+  "message": "messageService.postMessage: 412 calls in 60 s, p50 3.98 ms, p95 19 ms, slowest 120 ms",
+  "category": "quickdraw.stats",
+  "kind": "call",
+  "name": "messageService.postMessage",
+  "seconds": 60,
+  "count": 412,
+  "errors": 3,
+  "p50": 3.98,
+  "p95": 19,
+  "max": 120,
+  "queueP95": 0,
+  "accessP95": 1.17,
+  "bytesP95": 871,
+  "totalMs": 2198,
+  "h": "77:210,78:175,109:26,147:1",
+  "hBytes": "13:3,25:175,26:234"
+}
+```
+
+| Field                          | Holds                                                                                                                                                                      |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `kind`                         | `call`; `collection`, a read of a live list, named `service.collection.sub`, `.resume` or `.items`; or `flush`, a batch of live updates, named after the method that wrote |
+| `count`, `errors`              | how many there were, and how many failed with `INTERNAL` or `TIMEOUT`                                                                                                      |
+| `p50`, `p95`, `max`, `totalMs` | how long they took, in milliseconds, with the wait before they ran                                                                                                         |
+| `queueP95`, `accessP95`        | the p95 of that wait (for a slot, or behind the batches before it), and of a call's access check                                                                           |
+| `bytesP95`                     | the p95 of the replies' sizes                                                                                                                                              |
+| `h`, `hBytes`                  | the histograms of the times and of the sizes, as `bucket:count`                                                                                                            |
+
+The lines are logged at `info`, for the 40 names of each kind with the most
+total time. The rest share one line, `_others`. `callStats: { everyMs, top }`
+changes the minute (at least 1 s) and the 40. A line carries no user id, no
+input and no scope. A call to a method that does not exist counts as
+`_unknown`, so no client can add a name, and the live updates of a write
+outside any call as `_outside`. `server.close()` logs what was counted since
+the last lines. A line is 0.5 to 1 KB and a process logs at most 123 a
+minute, so one with every line in use writes about 130 MB a day.
+
+Percentiles of two minutes, or of two servers, cannot be averaged, but
+histograms can be added. The `quickdraw-stats` command does that: it reads a
+log on stdin and prints each name's percentiles over all of it, within 5%:
+
+```bash
+# Cloud Logging: the last day of every instance
+gcloud logging read 'jsonPayload.category="quickdraw.stats"' --freshness=1d --format=json |
+  npx -p @fitzzero/quickdraw-core quickdraw-stats
+
+# pm2: everything its log files still hold
+cat ~/.pm2/logs/api-out*.log | npx -p @fitzzero/quickdraw-core quickdraw-stats
+```
+
+```
+Calls                        count  p50 ms  p95 ms  p99 ms  slowest ms  size p95  total s
+chatService.listMine        51,204    11.1    67.4     147       1,224   40.1 KB    1,054
+messageService.postMessage  38,410    4.18    11.6    17.2        54.9   1.05 KB      195
+searchService.search         1,096    94.9     354     549         843   19.3 KB      139
+```
+
+It finds the entries in whatever a log system wraps around them
+(`jsonPayload`, JSON written as a string in `message`, a timestamp before the
+line) and ignores every other line. The logger has to write its fields as
+JSON, as Winston's `format.json()` does: the default `consoleLogger` prints
+them for people.
+
 `createServer({ stallWatchdog: true })` watches the event loop. It samples
 the loop's delay every 20 ms (`perf_hooks.monitorEventLoopDelay`), reads it
 every 10 s, and logs a warning (`category: "quickdraw.stall"`) when the 99th
@@ -4829,6 +4900,8 @@ export const server = qd.createServer({
   app,
   services,
   db,
+  // logs each method's p50 and p95 once a minute
+  callStats: true,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
   onCall: otelOnCall({ meter, tracer }),
@@ -5038,7 +5111,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./server/auth`    | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
 | `./server/express` | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
 | `./server/mcp`     | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
-| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`                                                                                                                                                                                                                                         |
+| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`                                                                                                                                                                                                                          |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
 | `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`                      |
@@ -5049,7 +5122,9 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./testing/mock`   | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                     |
 | `./testing/prisma` | test databases on PostgreSQL or PGlite                                                                                                                                                                                                                                       |
 
-The package also ships the `quickdraw-docs` command.
+The package also ships two commands, `quickdraw-docs`
+([API docs from contracts](#api-docs-from-contracts)) and `quickdraw-stats`
+([Observability](#observability)).
 
 ## Developing this repository
 

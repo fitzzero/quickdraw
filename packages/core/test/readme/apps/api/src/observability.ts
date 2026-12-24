@@ -23,6 +23,8 @@ export const server = qd.createServer({
   app,
   services,
   db,
+  // logs each method's p50 and p95 once a minute
+  callStats: true,
   // warns when the event loop's p99 delay passes 200 ms
   stallWatchdog: true,
   onCall: otelOnCall({ meter, tracer }),

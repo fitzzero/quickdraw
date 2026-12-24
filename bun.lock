@@ -119,6 +119,7 @@
       "version": "5.1.5",
       "bin": {
         "quickdraw-docs": "dist/cli/quickdraw-docs.js",
+        "quickdraw-stats": "dist/cli/quickdraw-stats.js",
       },
       "dependencies": {
         "jose": "^6.0.0",
