@@ -65,6 +65,7 @@ SHIPPED_PATHS=(
   packages/lint/package.json
   packages/skills/rules
   packages/skills/skills
+  packages/skills/hooks
   packages/skills/bin
   packages/skills/package.json
   packages/codemod/src

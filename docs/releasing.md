@@ -36,7 +36,7 @@ whose publish half failed is finished by the next push to `main`.
 
 **Shipped source** is what npm hands a consumer, by each package's `files`
 list: `packages/core/src`, `packages/lint/plugin`, `bin` and the two
-`oxlint.*.jsonc`, `packages/skills/rules`, `skills` and `bin`,
+`oxlint.*.jsonc`, `packages/skills/rules`, `skills`, `hooks` and `bin`,
 `packages/codemod/src` and `bin`, and the four manifests. Tests, `dist`, and
 Markdown are not — except under `packages/skills`, whose rules and skills
 _are_ Markdown. So a docs change, a test, a benchmark, the Godot example or a
