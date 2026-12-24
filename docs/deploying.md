@@ -413,10 +413,11 @@ users on those nodes are missing from presence until they are replaced.
 - **Memorystore for Valkey.** Reach it over Direct VPC egress or a connector,
   on a single-shard instance (or `cluster.client`, above).
 - **Observability.** Turn on `stallWatchdog: true`,
-  `onCall: otelOnCall(...)` and
-  `onCollectionRead: otelOnCollectionRead({ meter, tracer })` (README,
-  "Observability"; collection reads never reach `onCall`): a node whose
-  event loop stalls delays every node's access changes.
+  `onCall: otelOnCall(...)`,
+  `onCollectionRead: otelOnCollectionRead({ meter, tracer })` and
+  `onFlush: otelOnFlush({ meter })` (README, "Observability"; collection
+  reads and live updates never reach `onCall`): a node whose event loop
+  stalls delays every node's access changes.
 - **Shutdown.** On `SIGTERM`, `await server.close()`, then close the Valkey
   clients (`redis.cleanup()`). `close()` disconnects the node's own sockets
   first, while its adapter still reaches the other nodes, so their rooms

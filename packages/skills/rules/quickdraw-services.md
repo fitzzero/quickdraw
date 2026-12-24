@@ -552,7 +552,11 @@ with the principal's `kind`s, rather than wrapping Socket.IO with a limiter
 of your own; `keyBy: "principal"` makes a user's tabs share one budget,
 and `skip(eventName, args, socket)` passes anything else uncounted.
 Measure before tuning: `createServer({ onCall })` reports every method call
-(its duration, size and SQL), and `onCollectionRead` every collection read
-(a `qd:col:sub` snapshot, a resume, a `qd:col:items` page); `otelOnCall`
-and `otelOnCollectionRead` from `@fitzzero/quickdraw-core/server/otel`
-record them as OpenTelemetry metrics and spans.
+(its duration, size and SQL, and in `stages` where the time went: `input`,
+`access`, `version`, `handler`, `output`), and `onCollectionRead` every
+collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).
+Live updates leave after the reply, one batch at a time for the whole
+server: `onFlush` reports each batch's wait (`waitMs`) and its own time
+(`runMs`). `otelOnCall`, `otelOnCollectionRead` and `otelOnFlush` from
+`@fitzzero/quickdraw-core/server/otel` record them with OpenTelemetry. In the
+logs, a call slower than `slowMs` names the stage it was in longest.

@@ -10,7 +10,11 @@ const services = [projectService, taskService];
 
 // #region otel
 import { metrics, trace } from "@opentelemetry/api";
-import { otelOnCall, otelOnCollectionRead } from "@fitzzero/quickdraw-core/server/otel";
+import {
+  otelOnCall,
+  otelOnCollectionRead,
+  otelOnFlush,
+} from "@fitzzero/quickdraw-core/server/otel";
 
 const meter = metrics.getMeter("api");
 const tracer = trace.getTracer("api");
@@ -24,5 +28,7 @@ export const server = qd.createServer({
   onCall: otelOnCall({ meter, tracer }),
   // qd:col:sub and qd:col:items are not calls: they have their own hook
   onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+  // the live updates a call's writes send leave after its reply
+  onFlush: otelOnFlush({ meter }),
 });
 // #endregion

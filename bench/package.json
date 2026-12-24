@@ -7,11 +7,12 @@
   "type": "module",
   "scripts": {
     "bench": "turbo run build --filter=bench^... --output-logs=errors-only && node --import tsx src/runner.ts",
+    "micro": "turbo run build --filter=bench^... --output-logs=errors-only && node --import tsx",
     "compare": "node --import tsx src/compare-cli.ts",
     "report": "node --import tsx src/render.ts",
     "schema": "node --import tsx src/write-schema.ts && oxfmt result.schema.json",
     "typecheck": "tsgo --noEmit",
-    "lint": "oxlint -c ../.oxlintrc.json src",
+    "lint": "oxlint -c ../.oxlintrc.json src micro",
     "test": "vitest run"
   },
   "dependencies": {
@@ -19,6 +20,7 @@
     "@tanstack/react-query": "^5.20.0",
     "bench-app-v5": "workspace:*",
     "react": "^19.0.0",
+    "socket.io": "^4.8.0",
     "socket.io-client": "^4.8.0",
     "zod": "^4.2.0"
   },

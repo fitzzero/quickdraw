@@ -3,8 +3,14 @@
 // `debug` normally, `warn` when slower than `slowMs` or larger than
 // `maxResponseBytes`, `error` when the call failed with `INTERNAL` or
 // `TIMEOUT` (the failures that are the server's fault). An `INTERNAL`
-// entry carries the original error with its stack. This replaces 4.1's two
-// `info` entries per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
+// entry carries the original error with its stack, and a slow call's names
+// the part of it that took longest. This replaces 4.1's two `info` entries
+// per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
+//
+// The live updates a call's writes send leave after its reply, one batch at
+// a time for the whole server (`../uow/flush.ts`), so no call's record holds
+// their time. Each batch has a record of its own, handed to `onFlush`, and a
+// slow one is logged at `warn`.
 
 import { isPrismaError, prismaSummary, type Logger } from "../../contract/logger";
 import type { MethodKind } from "../../contract/methods";
@@ -14,6 +20,25 @@ import type { Transport } from "../types";
 
 /** How a call ended: `"ok"`, `"not-modified"`, or the error code it failed with. */
 export type CallOutcome = "ok" | "not-modified" | ErrorCode;
+
+/**
+ * Where a call's `durationMs` went, in milliseconds. A stage the call did
+ * not reach is 0, and one it was stopped in lasted until its answer. With
+ * `queueMs` they add up to `durationMs`, except for a call that never began:
+ * its method does not exist, or it got no query slot.
+ */
+export interface CallStages {
+  /** Checking the input, then the principal's kind and claims, and building the call's `ctx`. */
+  readonly input: number;
+  /** The access check, its own reads included. */
+  readonly access: number;
+  /** The version check, for a query that has one. */
+  readonly version: number;
+  /** The handler, or the wait for the identical run the call joined. */
+  readonly handler: number;
+  /** Checking the handler's result, then leaving out the fields this caller may not see. */
+  readonly output: number;
+}
 
 /** One call's completion record, handed to the dispatcher's `onCall`. */
 export interface CallRecord {
@@ -28,6 +53,8 @@ export interface CallRecord {
   readonly durationMs: number;
   /** Time spent waiting for a query slot, in milliseconds. */
   readonly queueMs: number;
+  /** Where `durationMs` went: the time the call was in each stage. */
+  readonly stages: CallStages;
   /** The reply's size as the transport measured it; 0 when it measured nothing. */
   readonly bytes: number;
   /** True when the result came from another call's run of the same query, or its `ttlMs` cache. */
@@ -119,21 +146,6 @@ function levelOf(record: CallRecord, options: RecorderOptions): Level {
   return slow || record.bytes > options.maxResponseBytes ? "warn" : "debug";
 }
 
-/** Hands `record` to `onCall`; what it throws is logged, never thrown. */
-function emit(options: RecorderOptions, record: CallRecord): void {
-  if (options.onCall === undefined) {
-    return;
-  }
-  try {
-    options.onCall(record);
-  } catch (error) {
-    options.logger.error("onCall threw; the call was not affected", {
-      category: "quickdraw.call",
-      error: describeError(error),
-    });
-  }
-}
-
 /**
  * The `oversized-response` development warning, for a method whose reply
  * was larger than `maxResponseBytes`. It is raised after the record went to
@@ -155,6 +167,17 @@ function warnOversized(options: RecorderOptions, record: CallRecord): void {
 }
 
 /**
+ * What a slow call's message ends with: the longest of its stages and its
+ * wait for a query slot, as ` (handler 1190 ms)`. Empty for a call that
+ * reached none.
+ */
+function longestPart({ queueMs, stages }: CallRecord): string {
+  const parts = Object.entries<number>({ queue: queueMs, ...stages });
+  const [name, ms] = parts.reduce((longest, part) => (part[1] > longest[1] ? part : longest));
+  return ms > 0 ? ` (${name} ${Math.round(ms)} ms)` : "";
+}
+
+/**
  * Returns the function that logs a call's record and hands it to `onCall`.
  * In a strict test app it throws an oversized reply's `DevWarningError`
  * once it has done both.
@@ -162,6 +185,11 @@ function warnOversized(options: RecorderOptions, record: CallRecord): void {
 export function createRecorder(
   options: RecorderOptions,
 ): (record: CallRecord, details: RecordDetails) => void {
+  const hand = safely(
+    options.logger,
+    { name: "onCall", spared: "the call was", category: "quickdraw.call" },
+    options.onCall,
+  );
   return (record, details) => {
     const meta: Record<string, unknown> = { category: "quickdraw.call", ...record };
     if (details.userId !== undefined) {
@@ -171,10 +199,86 @@ export function createRecorder(
       meta.error = describeError(details.error);
     }
     const duration = Math.round(record.durationMs);
-    const message = `${record.service}.${record.method} ${record.outcome} in ${duration} ms`;
+    const longest = record.durationMs > options.slowMs ? longestPart(record) : "";
+    const message = `${record.service}.${record.method} ${record.outcome} in ${duration} ms${longest}`;
     options.logger[levelOf(record, options)](message, meta);
-    emit(options, record);
+    hand(record);
     warnOversized(options, record);
+  };
+}
+
+/** Runs an app's hook with `value`; what it throws is logged, never thrown. */
+function safely<T>(
+  logger: Logger,
+  { name, spared, category }: { name: string; spared: string; category: string },
+  hook: ((value: T) => void) | undefined,
+): (value: T) => void {
+  return (value) => {
+    if (hook === undefined) {
+      return;
+    }
+    try {
+      hook(value);
+    } catch (error) {
+      logger.error(`${name} threw; ${spared} not affected`, {
+        category,
+        error: describeError(error),
+      });
+    }
+  };
+}
+
+/**
+ * One batch of live updates, handed to the dispatcher's `onFlush` once its
+ * frames were sent: the rows one call, `qd.run` or job wrote, sent to their
+ * subscribers after the reply. Batches leave one at a time for the whole
+ * server, so a slow one holds up everybody's behind it.
+ */
+export interface FlushRecord {
+  /** The id of the call that wrote, or of the run. */
+  readonly requestId: string;
+  /** The service of the call that wrote; `undefined` for a write outside any call. */
+  readonly service: string | undefined;
+  /** The method of the call that wrote; `undefined` for a write outside any call. */
+  readonly method: string | undefined;
+  /** Rows written, once merged. */
+  readonly rows: number;
+  /** Waiting for the batches before it, in milliseconds. */
+  readonly waitMs: number;
+  /** Reading what changed and sending every frame, in milliseconds. */
+  readonly runMs: number;
+}
+
+/** Options of {@link createFlushRecorder}. */
+export interface FlushRecorderOptions {
+  readonly logger: Logger;
+  readonly onFlush: ((record: FlushRecord) => void) | undefined;
+  readonly slowMs: number;
+}
+
+/**
+ * Returns the function that hands a batch's record to `onFlush`, and warns
+ * about a batch that took longer than `slowMs`, its wait included.
+ */
+export function createFlushRecorder(options: FlushRecorderOptions): (record: FlushRecord) => void {
+  const { logger, onFlush, slowMs } = options;
+  const hand = safely(
+    logger,
+    { name: "onFlush", spared: "the live updates were", category: "quickdraw.flush" },
+    onFlush,
+  );
+  return (record) => {
+    const { service, method, rows, waitMs, runMs } = record;
+    if (waitMs + runMs > slowMs) {
+      const writer = service === undefined ? "a write outside any call" : `${service}.${method}`;
+      logger.warn(
+        `The live updates of ${writer} took ${Math.round(waitMs + runMs)} ms: ` +
+          `${Math.round(waitMs)} ms behind other batches, ` +
+          `then ${Math.round(runMs)} ms for ${rows} ${rows === 1 ? "row" : "rows"}`,
+        { category: "quickdraw.flush", ...record },
+      );
+    }
+    hand(record);
   };
 }
 
@@ -244,22 +348,6 @@ export interface CollectionReadRecorderOptions {
   readonly onCollectionRead: ((record: CollectionReadRecord) => void) | undefined;
 }
 
-function safely<T>(logger: Logger, name: string, hook: ((value: T) => void) | undefined) {
-  return (value: T): void => {
-    if (hook === undefined) {
-      return;
-    }
-    try {
-      hook(value);
-    } catch (error) {
-      logger.error(`${name} threw; the read was not affected`, {
-        category: "quickdraw.collection",
-        error: describeError(error),
-      });
-    }
-  };
-}
-
 /** The recorder of collection reads, or `undefined` when the dispatcher has neither hook (nothing is measured). */
 export function createCollectionReadRecorder(
   options: CollectionReadRecorderOptions,
@@ -276,8 +364,9 @@ export function createCollectionReadRecorder(
   if (onCollectionReadStart === undefined && onCollectionRead === undefined) {
     return undefined;
   }
+  const read = { spared: "the read was", category: "quickdraw.collection" };
   return Object.freeze({
-    start: safely(logger, "onCollectionReadStart", onCollectionReadStart),
-    end: safely(logger, "onCollectionRead", onCollectionRead),
+    start: safely(logger, { name: "onCollectionReadStart", ...read }, onCollectionReadStart),
+    end: safely(logger, { name: "onCollectionRead", ...read }, onCollectionRead),
   });
 }

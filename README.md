@@ -4816,7 +4816,11 @@ optional peer dependency, and only this entry imports it):
 
 ```ts
 import { metrics, trace } from "@opentelemetry/api";
-import { otelOnCall, otelOnCollectionRead } from "@fitzzero/quickdraw-core/server/otel";
+import {
+  otelOnCall,
+  otelOnCollectionRead,
+  otelOnFlush,
+} from "@fitzzero/quickdraw-core/server/otel";
 
 const meter = metrics.getMeter("api");
 const tracer = trace.getTracer("api");
@@ -4830,6 +4834,8 @@ export const server = qd.createServer({
   onCall: otelOnCall({ meter, tracer }),
   // qd:col:sub and qd:col:items are not calls: they have their own hook
   onCollectionRead: otelOnCollectionRead({ meter, tracer }),
+  // the live updates a call's writes send leave after its reply
+  onFlush: otelOnFlush({ meter }),
 });
 ```
 
@@ -4848,6 +4854,41 @@ is also a server span named `service.method`, with an error status for
 `INTERNAL` and `TIMEOUT`. With or without either, calls slower than `slowMs`
 (default 1 s) or larger than `maxResponseBytes` (default 1 MiB) log at
 `warn`.
+
+A slow call's message names what took longest,
+`cardService.list ok in 1240 ms (handler 1190 ms)`, and every call's record
+(`onCall`, and the log entry's fields) has all of it in `stages`, in
+milliseconds:
+
+| Stage     | What the call was doing                                                        |
+| --------- | ------------------------------------------------------------------------------ |
+| `input`   | checking the input, then the caller's kind and claims, and building `ctx`      |
+| `access`  | the access check, its own reads included                                       |
+| `version` | the version check, for a query that has one                                    |
+| `handler` | the handler, or the wait for the identical run it joined (`shared` is true)    |
+| `output`  | checking the handler's result, then leaving out fields this caller may not see |
+
+With `queueMs`, the wait for a query slot (`queue` in the message), they add
+up to `durationMs`. A stage the call did not reach is 0, and one the time
+limit stopped it in lasted until its answer.
+
+The live updates a call's writes send leave after its reply, one batch at a
+time for the whole server, so a slow batch holds up everybody's.
+`createServer({ onFlush })` (and `createDispatcher`) receives a `FlushRecord`
+for each batch once its frames were sent: `requestId`, the `service` and
+`method` that wrote (`undefined` for a write outside any call), `rows`,
+`waitMs` (behind the batches before it) and `runMs` (reading what changed and
+sending every frame). A batch whose two times together pass `slowMs` logs a
+warning (`category: "quickdraw.flush"`), with or without the hook. A long
+`waitMs` points at another batch: the one with the long `runMs` before it.
+`otelOnFlush({ meter })` records both:
+
+| Instrument             | Kind      | Unit |
+| ---------------------- | --------- | ---- |
+| `quickdraw.flush.wait` | histogram | `s`  |
+| `quickdraw.flush.run`  | histogram | `s`  |
+
+Their points carry no attribute.
 
 Collection reads (`qd:col:sub` and `qd:col:items`) are not calls, so they
 never reach `onCall`. `createServer({ onCollectionRead })` (and

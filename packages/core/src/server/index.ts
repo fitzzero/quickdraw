@@ -304,9 +304,11 @@ export type { VersionRequest, VersionSource } from "./pipeline/notModified";
 export type {
   CallOutcome,
   CallRecord,
+  CallStages,
   CollectionReadKind,
   CollectionReadRecord,
   CollectionReadStart,
+  FlushRecord,
 } from "./pipeline/metrics";
 
 // Development warnings (N+1 statements, unbounded reads, oversized replies,

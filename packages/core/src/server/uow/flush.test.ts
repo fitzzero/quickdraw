@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Logger } from "../../contract/logger";
+import type { FlushRecord } from "../pipeline/metrics";
 import { nextRev } from "../rev";
 import { combineSinks, flushWrites, inRevisionOrder } from "./flush";
 import { noFlushSink, type FlushInfo, type FlushSink } from "./flushSink";
@@ -206,6 +207,35 @@ describe("inRevisionOrder", () => {
     });
     await ordered.flush([update("t1", "title")], info(1));
     expect(events).toEqual(["start 1", "start 2", "end 2", "end 1"]);
+  });
+
+  it("tells its observer of the wait for a shared revision as the flush's own time", async () => {
+    const records: FlushRecord[] = [];
+    const revs: number[] = [];
+    const later = async (): Promise<number> => {
+      const until = performance.now() + 30;
+      while (performance.now() < until) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      }
+      return 90;
+    };
+    const ordered = inRevisionOrder(
+      {
+        flush: (_writes, { rev }) => {
+          revs.push(rev);
+          return Promise.resolve();
+        },
+      },
+      { forFlush: () => later },
+      (record) => records.push(record),
+    );
+    await ordered.flush([update("t1", "title"), update("t2", "title")], info(1));
+    expect(revs).toEqual([90]);
+    expect(records).toMatchObject([{ requestId: "r1", service: undefined, rows: 2 }]);
+    expect(records[0]?.runMs).toBeGreaterThanOrEqual(30);
+    expect(records[0]?.waitMs).toBeLessThan(30);
   });
 });
 

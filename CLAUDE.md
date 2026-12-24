@@ -45,7 +45,9 @@ examples/godot/  # the GDScript reference client for protocol v5 (private worksp
                  #   published): addons/quickdraw/quickdraw_client.gd, its Node wire test
                  #   (`test`) and its Godot check (`check:godot`, CI's godot job)
 bench/           # load harness (private workspace) + bench/apps/* + committed baselines;
-                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md)
+                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md);
+                 #   bench/micro/ has the small scripts a card's performance gate names,
+                 #   which run core from another commit beside today's (`--base`)
 docs/rfcs/       # design records; 0003-v5.md is the 5.0 design
 docs/protocol-v5.md  # the wire specification for non-JS clients, generated from
                  #   packages/core/src/protocol/envelope.ts (`bun run protocol:sync` in
@@ -156,8 +158,8 @@ time, then re-tighten), exempts `**/src/client/**` from the client rules
 `no-await-void-mutate`: the framework's client is the sanctioned home of raw
 sockets and TanStack calls; these rules find client code by its imports as
 well as by path), exempts `**/src/testing/**` and bench's `**/src/drivers/**`
-from `no-raw-socket` (the test helpers and the load harness drive sockets by
-hand), exempts the framework's own `*.test.ts(x)` from
+and `**/micro/**` from `no-raw-socket` (the test helpers and the load harness
+drive sockets by hand), exempts the framework's own `*.test.ts(x)` from
 `no-nested-write` and `no-foreign-write` (they make those writes on purpose),
 and lets the README examples (`**/test/readme/**`) keep inline comments.
 oxlint matches `overrides` and `ignorePatterns` globs against paths as seen

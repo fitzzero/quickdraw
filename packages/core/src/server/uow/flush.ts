@@ -8,11 +8,13 @@
 // A dispatcher runs its flushes one after another, in revision order
 // (`inRevisionOrder`): a flush's sinks run once every flush with a lower
 // revision has finished its own, so frames leave in revision order and a
-// client that merges a patch only "when rev is newer" never drops one.
+// client that merges a patch only "when rev is newer" never drops one. A
+// slow flush therefore holds up every flush behind it: each one's record
+// (`FlushRecord`) tells that wait from the flush's own time.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "../../contract/logger";
-import { describeError } from "../pipeline/metrics";
+import { describeError, type FlushRecord } from "../pipeline/metrics";
 import { nextRev } from "../rev";
 import { noFlushSink, type FlushInfo, type FlushSink } from "./flushSink";
 import { mergeRecords } from "./records";
@@ -116,6 +118,9 @@ export interface FlushRevisions {
   forFlush(): (() => Promise<number>) | undefined;
 }
 
+/** Told of each flush once it ended, whether it failed or not. */
+export type FlushObserver = (record: FlushRecord) => void;
+
 /**
  * A sink that runs the flushes it receives one at a time, in the order they
  * arrive, which is revision order: `flushWrites` takes a flush's revision
@@ -129,21 +134,40 @@ export interface FlushRevisions {
  * flush asks for its revision when it arrives, and its sinks run with it
  * once its turn comes and the answer is in: still in arrival order, which
  * the revisions keep increasing.
+ *
+ * `observe` is told how long each flush waited for its turn and how long it
+ * then took, the wait for a shared revision included: the flushes behind it
+ * wait for that too. One started inside another waited for nothing.
  */
-export function inRevisionOrder(sink: FlushSink, revisions?: FlushRevisions): FlushSink {
+export function inRevisionOrder(
+  sink: FlushSink,
+  revisions?: FlushRevisions,
+  observe?: FlushObserver,
+): FlushSink {
   const running = new AsyncLocalStorage<true>();
   let last: Promise<void> = Promise.resolve();
   return Object.freeze({
     flush(writes: readonly WriteRecord[], info: FlushInfo): Promise<void> {
+      const arrivedAt = performance.now();
       const shared = revisions?.forFlush();
-      const flushOne =
-        shared === undefined
-          ? () => sink.flush(writes, info)
-          : async () => await sink.flush(writes, { ...info, rev: await shared() });
+      const flushFrom = async (startedAt: number): Promise<void> => {
+        try {
+          await sink.flush(writes, shared === undefined ? info : { ...info, rev: await shared() });
+        } finally {
+          observe?.({
+            requestId: info.requestId,
+            service: info.service,
+            method: info.method,
+            rows: writes.length,
+            waitMs: startedAt - arrivedAt,
+            runMs: performance.now() - startedAt,
+          });
+        }
+      };
       if (running.getStore() === true) {
-        return flushOne();
+        return flushFrom(arrivedAt);
       }
-      const run = last.then(() => running.run(true, flushOne));
+      const run = last.then(() => running.run(true, () => flushFrom(performance.now())));
       last = run.catch(() => undefined);
       return run;
     },

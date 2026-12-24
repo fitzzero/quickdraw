@@ -4,6 +4,27 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Server
+
+- **A call's record says where its time went.** `CallRecord.stages` holds the
+  milliseconds a call was in each stage: `input`, `access`, `version`,
+  `handler` and `output`. With `queueMs` they add up to `durationMs`. A call
+  slower than `slowMs` names the longest in its log message:
+  `cardService.list ok in 1240 ms (handler 1190 ms)`. A call that joined an
+  identical run shows its wait under `handler`, and one the time limit
+  stopped shows the stage it was in until its answer. `CallStages` is
+  exported from `./server`. An app's test that builds a `CallRecord` by hand
+  adds the field.
+- **`onFlush` reports each batch of live updates.** They leave after the
+  reply, one batch at a time for the whole server, and nothing measured them.
+  `createServer` and `createDispatcher` now hand each batch's `FlushRecord` to
+  `onFlush`: the call that wrote, its rows, how long the batch waited for the
+  ones before it (`waitMs`) and how long it took (`runMs`). A batch whose two
+  times pass `slowMs` logs one warning (`category: "quickdraw.flush"`),
+  without the hook too. What the hook throws is logged and ignored.
+  `otelOnFlush({ meter })`, on `./server/otel`, records them as
+  `quickdraw.flush.wait` and `quickdraw.flush.run`.
+
 ### Docs and skills
 
 - **`@fitzzero/quickdraw-skills` ships a hook, `no-bare-bun.mjs`,** which

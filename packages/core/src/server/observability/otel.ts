@@ -45,6 +45,19 @@
 // `quickdraw.outcome`. A collection the server does not serve is recorded
 // as `_unknown`, and the scope is never an attribute of a point (it has a
 // value per row): only a span carries it.
+//
+// `otelOnFlush` records the dispatcher's `onFlush`: how long each batch of
+// live updates waited for the batches before it, and how long it then took.
+//
+//   qd.createServer({ ...options, onFlush: otelOnFlush({ meter }) });
+//
+// | Instrument             | Kind      | Unit | Recorded    |
+// |------------------------|-----------|------|-------------|
+// | `quickdraw.flush.wait` | histogram | `s`  | every batch |
+// | `quickdraw.flush.run`  | histogram | `s`  | every batch |
+//
+// Their points carry no attribute: batches leave one at a time for the whole
+// server, so a wait says nothing about the method whose batch waited.
 
 import {
   SpanKind,
@@ -53,7 +66,7 @@ import {
   type Meter,
   type Tracer,
 } from "@opentelemetry/api";
-import type { CallRecord, CollectionReadRecord } from "../pipeline/metrics";
+import type { CallRecord, CollectionReadRecord, FlushRecord } from "../pipeline/metrics";
 
 /** Options of {@link otelOnCall}: a meter, a tracer, or both. */
 export interface OtelOnCallOptions {
@@ -266,5 +279,41 @@ export function otelOnCollectionRead(
     const attributes = collectionAttributesOf(record);
     recordMetrics?.(record, attributes);
     recordSpan?.(record, attributes);
+  };
+}
+
+/** Options of {@link otelOnFlush}. */
+export interface OtelOnFlushOptions {
+  /** Records `quickdraw.flush.wait` and `quickdraw.flush.run`. */
+  readonly meter: Meter;
+}
+
+/**
+ * An `onFlush` handler (for `createServer` or `createDispatcher`) that
+ * records each batch of live updates with OpenTelemetry: its wait for the
+ * batches before it, and its own time. The instruments are created once,
+ * here.
+ *
+ * @example
+ * const server = qd.createServer({ app, services, db, onFlush: otelOnFlush({ meter }) });
+ */
+export function otelOnFlush(options: OtelOnFlushOptions): (record: FlushRecord) => void {
+  const { meter } = options;
+  if (meter === undefined) {
+    throw new TypeError("otelOnFlush: pass a meter");
+  }
+  const wait = meter.createHistogram("quickdraw.flush.wait", {
+    description: "How long a batch of live updates waited for the batches before it",
+    unit: "s",
+    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  });
+  const run = meter.createHistogram("quickdraw.flush.run", {
+    description: "Reading what a batch of live updates changed and sending its frames",
+    unit: "s",
+    advice: { explicitBucketBoundaries: DURATION_BUCKETS },
+  });
+  return (record) => {
+    wait.record(record.waitMs / 1000);
+    run.record(record.runMs / 1000);
   };
 }

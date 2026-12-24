@@ -21,10 +21,12 @@ import {
 import { warnDefinitions } from "./definitionWarnings";
 import {
   createCollectionReadRecorder,
+  createFlushRecorder,
   createRecorder,
   type CallRecord,
   type CollectionReadRecord,
   type CollectionReadStart,
+  type FlushRecord,
   type RecordDetails,
 } from "./metrics";
 import type { VersionSource } from "./notModified";
@@ -117,7 +119,11 @@ export interface PipelineOptions extends TrackingOptions {
    */
   readonly changeLog?: ChangeLogOptions | false;
   readonly limits?: LimitsOptions;
-  /** Calls slower than this are logged at `warn`, in milliseconds. Default 1,000. */
+  /**
+   * Calls slower than this are logged at `warn`, naming the stage they were
+   * in longest, in milliseconds. So is a batch of live updates that took
+   * longer, its wait for the batches before it included. Default 1,000.
+   */
   readonly slowMs?: number;
   /**
    * Replies larger than this are logged at `warn`, in bytes, and raise the
@@ -135,6 +141,14 @@ export interface PipelineOptions extends TrackingOptions {
   readonly freezeSharedResults?: boolean;
   /** Receives every call's completion record. An error it throws is logged and ignored. */
   readonly onCall?: (record: CallRecord) => void;
+  /**
+   * Receives a record of each batch of live updates once its frames were
+   * sent: how many rows it was about, how long it waited for the batches
+   * before it, and how long it took. Live updates leave after the reply, one
+   * batch at a time for the whole server, so no call's record holds their
+   * time. An error it throws is logged and ignored.
+   */
+  readonly onFlush?: (record: FlushRecord) => void;
   /**
    * Receives each collection read (`qd:col:sub` and `qd:col:items`) as it
    * arrives, before it waits for a slot in its socket's lane: pair it with
@@ -239,6 +253,7 @@ export function resolveSettings(
     warnings,
   });
   const outputValidation = options.outputValidation ?? development;
+  const slowMs = options.slowMs ?? 1_000;
   const live = createLive({
     registry,
     storage,
@@ -265,7 +280,10 @@ export function resolveSettings(
       db,
       logger,
       [live.intake, policies.sink, ...accessSinks, live.emit, live.collections, live.topics],
-      live.revisions,
+      {
+        revisions: live.revisions,
+        observe: createFlushRecorder({ logger, onFlush: options.onFlush, slowMs }),
+      },
     ),
     versions: options.versions ?? live.versions,
     live,
@@ -277,7 +295,7 @@ export function resolveSettings(
     record: createRecorder({
       logger,
       onCall: options.onCall,
-      slowMs: options.slowMs ?? 1_000,
+      slowMs,
       maxResponseBytes: options.maxResponseBytes ?? 1_048_576,
       warnings,
     }),
