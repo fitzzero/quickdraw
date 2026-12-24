@@ -72,12 +72,41 @@ takes the patch:
 A prerelease (`5.1.0-rc.1`) is never bumped by machine: publish it, and the one
 after it, by bumping on `dev` as above. It goes out under `next` (below).
 
-The bump the workflow commits is pushed to `main`, and to `dev` as well when
-that is a fast-forward — right after a release merge it usually is, which saves
-the sync; when `dev` has moved on, merge `main` into `dev` as usual. A commit
-pushed with `GITHUB_TOKEN` starts no workflow run, so that commit gets no CI of
-its own (and cannot start a second release); it only moves version strings, and
-the publish job's install and build are the only check it gets before npm.
+The bump the workflow commits is pushed to `main`, and starts no workflow run,
+because `GITHUB_TOKEN` pushed it. So that commit gets no CI of its own (and
+cannot start a second release); it only moves version strings and a changelog
+heading, and the publish job's install and build are the only check it gets
+before npm.
+
+## Bringing the release back to `dev`
+
+The workflow's `carry` job then merges that commit into `dev`, with
+[`scripts/carry-release.sh`](../scripts/carry-release.sh), so `dev` is at the
+released version and the next changelog entry can't land under it. It is a
+merge commit, `chore(release): bring <version> back to dev`: Conveyor merges
+`main` into `dev` seconds after a release merge, before the bump exists, so
+`dev` never fast-forwards to it. A release bumped by hand, or a run by hand,
+commits nothing and skips the job.
+
+Nothing waits for `carry`. When it fails, the release is published and tagged
+all the same, and the run is red because one of these needs a person:
+
+- **The merge conflicts**, for example because `dev` was bumped by hand in the
+  meantime, or a card changed a line beside a version. The job pushes
+  `carry/<version>` at the release commit. Resolve the conflict there.
+- **`dev`'s changelog section for the release has lines the release doesn't.**
+  A card reached `dev` after the release was cut, with its entry under the
+  `## [Unreleased]` heading that the release dated. The job pushes the merge as
+  `carry/<version>`. Move those entries under a new `## [Unreleased]` there.
+- **`dev` refused the push three times**, for example because of a new branch
+  rule. The job pushes `carry/<version>` at the release commit.
+
+The job's error links to the form that opens the pull request into `dev`
+(this repository doesn't let workflows create pull requests). **Merge that pull
+request with a merge commit, not a squash.** After a squash `dev` has the
+release's content without its commit, so git applies the release's new heading
+once more at the next release: it dates `dev`'s next `## [Unreleased]` with the
+old version, without a conflict.
 
 ## Packages and tags
 
