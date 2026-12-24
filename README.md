@@ -4959,8 +4959,8 @@ row a method's `id` names, unless it says `rowless: true`); then lint; then a
 development warning as it happens (`repeated-call`, `repeated-mutation` and
 `repeated-invalidation` name a client loop before the rate limit does).
 
-[`@fitzzero/quickdraw-skills`](packages/skills) ships agent rules and skills
-for quickdraw apps and links them into `.claude/` with
+[`@fitzzero/quickdraw-skills`](packages/skills) ships agent rules, skills
+and a hook for quickdraw apps and links them into `.claude/` with
 `quickdraw-skills link`, so every app's agents read the same, current
 guidance:
 

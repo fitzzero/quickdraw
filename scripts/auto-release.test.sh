@@ -151,6 +151,12 @@ commit packages/skills/rules/quickdraw-access.md "# a rule"
 run --published
 expect_plan "the skills package's Markdown is shipped source" action=bump version=5.0.2 changed=1
 
+seed hooks 5.0.1
+git -C "$repo" tag core-v5.0.1
+commit packages/skills/hooks/no-bare-bun.mjs "export {};"
+run --published
+expect_plan "the skills package's hooks are shipped source" action=bump version=5.0.2 changed=1
+
 # --- what it refuses -------------------------------------------------------
 
 seed split 5.0.1

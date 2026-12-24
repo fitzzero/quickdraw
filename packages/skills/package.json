@@ -1,7 +1,7 @@
 {
   "name": "@fitzzero/quickdraw-skills",
   "version": "5.1.5",
-  "description": "Agent rules and skills for quickdraw 5.0 apps, linked into .claude/ by the quickdraw-skills command",
+  "description": "Agent rules, skills and hooks for quickdraw 5.0 apps, linked into .claude/ by the quickdraw-skills command",
   "keywords": [
     "agents",
     "claude-code",
@@ -21,6 +21,7 @@
     "bin",
     "skills",
     "rules",
+    "hooks",
     "README.md"
   ],
   "type": "module",
@@ -28,7 +29,7 @@
     "access": "public"
   },
   "scripts": {
-    "lint": "oxlint -c ../../.oxlintrc.json bin test",
+    "lint": "oxlint -c ../../.oxlintrc.json bin hooks test",
     "test": "node --test 'test/*.test.mjs'"
   },
   "engines": {

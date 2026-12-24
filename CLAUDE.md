@@ -35,7 +35,8 @@ packages/
 ├── lint/        # @fitzzero/quickdraw-lint — oxlint plugin (plugin/, .mjs shipped
 │                #   verbatim), oxlint.base.jsonc + oxlint.template.jsonc, `quickdraw-lint`
 ├── skills/      # @fitzzero/quickdraw-skills — agent rules (rules/*.md), skills
-│                #   (skills/*/SKILL.md) and the `quickdraw-skills link` bin (bin/cli.mjs)
+│                #   (skills/*/SKILL.md), hooks (hooks/*.mjs) and the
+│                #   `quickdraw-skills link` bin (bin/cli.mjs)
 └── codemod/     # @fitzzero/quickdraw-codemod — the 4.x→5.0 codemod (ts-morph, src/ built by
                  #   tsup → dist/, the `quickdraw-codemod` bin); its tests run it on a 4.1
                  #   fixture app (test/fixtures/v4-app, snapshot in v4-app.expected) and
@@ -208,11 +209,12 @@ in `docs/releasing.md`.
 ## Domain-Specific Context
 
 The 5.0 usage guidance ships in `@fitzzero/quickdraw-skills` (`packages/skills`)
-and is linked into this repo the way consumers get it: `.claude/rules/quickdraw-*.md`
-and `.claude/skills/quickdraw-*` are committed symlinks into
+and is linked into this repo the way consumers get it: `.claude/rules/quickdraw-*.md`,
+`.claude/skills/quickdraw-*` and `.claude/hooks/no-bare-bun.mjs` (named in
+`.claude/settings.json`) are committed symlinks into
 `node_modules/@fitzzero/quickdraw-skills` (which here is `packages/skills`), made
 by `quickdraw-skills link` in `prepare`. Edit the files in `packages/skills`,
-never the links; a new rule or skill needs `quickdraw-skills link` and its new
+never the links; a new rule, skill or hook needs `quickdraw-skills link` and its new
 link committed. The rules' `paths` follow an app's layout (`apps/api/**`,
 `apps/web/**`, `packages/shared/src/contracts/**` from the repo root), which
 no file of this repo matches, so they never load here on their own (except

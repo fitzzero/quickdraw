@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Docs and skills
+
+- **`@fitzzero/quickdraw-skills` ships a hook, `no-bare-bun.mjs`,** which
+  refuses an agent's `bun <script>` (`bun test`, `bun build`) and tells it to
+  use `bun run <script>`. It reads the script names from the project's
+  `package.json` on every call, and it is plain Node: the shell copies it
+  replaces used `grep -P`, which macOS does not have, so they blocked nothing
+  there, and they printed the reason to stdout, which Claude Code does not
+  pass to the agent. `quickdraw-skills link` links it to
+  `.claude/hooks/no-bare-bun.mjs` and never edits settings, so nothing runs
+  until `.claude/settings.json` names it. An app with its own copy deletes
+  `.claude/hooks/disallow-bare-bun.sh` and changes one line in its settings,
+  the hook's `command`, to
+  `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`. Commit the
+  new link: `quickdraw-skills link --check` reports it as missing until then.
+
 ## [5.1.5] - 2026-12-02
 
 ### Server
