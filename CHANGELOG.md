@@ -53,6 +53,14 @@ All notable changes to this project will be documented in this file.
   `otelOnCall` a tracer moves it here, since both draw every call twice.
   `ServerTracing`, from `./server`, takes a tracer that is not
   OpenTelemetry's.
+- **A reply that many callers share is measured once, not once per caller.**
+  When many people ask for the same list at once, its text was written once
+  but its bytes were counted for each of them, for the size in the call's
+  record. The text's size is now kept beside it, and only the small envelope
+  is counted per caller. `CallRecord.bytes` is the same number as before.
+  Counting took 2.8 of the server's 18.9 busy seconds in the release
+  benchmark of 5.0.0. `SharedData`, which a transport's `respond` receives,
+  gets `bytes()`.
 
 ### Docs and skills
 

@@ -1,7 +1,7 @@
 /**
- * The index of a large board as Conveyor's clients load it: one positional
- * row of 14 values per card, with ids as random as real ones, since how well
- * a reply compresses depends on that. The same rows every time.
+ * The index of a large board as a client loads it: one positional row of 14
+ * values per card, with ids as random as real ones, since how well a reply
+ * compresses depends on that. The same rows every time.
  */
 
 const STATUSES = [

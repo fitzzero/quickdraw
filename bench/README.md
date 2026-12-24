@@ -61,11 +61,12 @@ for a comparison the `compare` command below.
 cpus, on macOS too. A card that changes a hot path names one as its gate:
 
 ```bash
-bun run --cwd bench micro micro/dispatch.mts --base <commit> --runs 3    # one call, end to end
-bun run --cwd bench micro micro/dispatch.mts --call-stats --runs 3       # what callStats adds to it
-bun run --cwd bench micro micro/dispatch.mts --tracing --runs 3          # what tracing adds, one call in ten sampled
-bun run --cwd bench micro micro/transport.mts --base <commit> --runs 3   # a game's stream to 50 viewers
-bun run --cwd bench micro micro/compression-200.mts --runs 3             # one large board to 200 sockets
+bun run --cwd bench micro micro/dispatch.mts --base <commit> --runs 3      # one call, end to end
+bun run --cwd bench micro micro/dispatch.mts --call-stats --runs 3         # what callStats adds to it
+bun run --cwd bench micro micro/dispatch.mts --tracing --runs 3            # what tracing adds, one call in ten sampled
+bun run --cwd bench micro micro/transport.mts --base <commit> --runs 3     # a game's stream to 50 viewers
+bun run --cwd bench micro micro/shared-reply.mts --base <commit> --runs 3  # a 516 KB reply that 50 callers share
+bun run --cwd bench micro micro/compression-200.mts --runs 3               # one large board to 200 sockets
 ```
 
 `--base` runs core as it was at that commit beside the checkout's, by turns
