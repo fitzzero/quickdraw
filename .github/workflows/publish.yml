@@ -156,7 +156,9 @@ jobs:
   # release still publishes and tags; the run is red until somebody has
   # brought the release back. It can't open that pull request itself (this
   # repository does not let workflows create them), so it pushes the branch and
-  # links to the form. scripts/carry-release.sh decides, and says why.
+  # links to the form, in the log and in an issue: a bot starts this run, so
+  # GitHub's mail about a failed one reaches nobody. scripts/carry-release.sh
+  # decides, and says why.
   carry:
     needs: prepare
     if: needs.prepare.outputs.action == 'bump'
@@ -164,6 +166,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      issues: write # the issue that asks for a person
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,6 +178,7 @@ jobs:
         env:
           SHA: ${{ needs.prepare.outputs.sha }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -182,15 +186,55 @@ jobs:
           script="$RUNNER_TEMP/carry-release.sh"
           cp scripts/carry-release.sh "$script"
 
-          # hand_over <commit> <why>: leaves the rest to a person.
+          log="$RUNNER_TEMP/carry-release.log"
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          branch="carry/$VERSION"
+          form="$repository/compare/dev...$branch?expand=1"
+
+          # tell <why> <what to do>: one issue per version. A later run for the
+          # same version comments on it, and opens it again if it was closed.
+          tell() {
+            title="Release $VERSION needs a person to bring it back to dev"
+            body="$RUNNER_TEMP/issue.md"
+            {
+              echo "@$GITHUB_REPOSITORY_OWNER $VERSION is released, but it is not right on \`dev\` yet: $1."
+              echo
+              echo "1. $2"
+              echo "2. [Open the pull request]($form) from \`$branch\` into \`dev\`. The form is empty while the branch has nothing that \`dev\` does not."
+              echo "3. Merge it **with a merge commit, not a squash**, before the next release."
+              echo "4. Close this issue."
+              echo
+              echo "What the job found:"
+              echo
+              grep '^carry-release:' "$log" | sed 's/^/    /' || true
+              echo
+              echo "[The run]($repository/actions/runs/$GITHUB_RUN_ID) · [docs/releasing.md]($repository/blob/dev/docs/releasing.md#bringing-the-release-back-to-dev)"
+            } > "$body"
+            # The list, not the search: the search index lags behind.
+            found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
+              --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]") | [.number, .state, .title] | @tsv')" || return 1
+            found="$(awk -F '\t' -v title="$title" '$3 == title && !n { n = 1; print $1, $2 }' <<< "$found")"
+            if [ -z "$found" ]; then
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
+              return
+            fi
+            number="${found% *}"
+            if [ "${found#* }" = closed ]; then
+              gh issue reopen "$number" --repo "$GITHUB_REPOSITORY" || return 1
+            fi
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          }
+
+          # hand_over <commit> <why> <what to do>: leaves the rest to a person.
           hand_over() {
-            branch="carry/$VERSION"
             # Never forced: on a re-run somebody may have worked on it already.
             if ! git push origin "$1:refs/heads/$branch"; then
               echo "::warning::$branch was not pushed. If it exists already, it is as somebody left it."
             fi
-            url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/dev...$branch?expand=1"
-            echo "::error::$VERSION is not on dev: $2. Open the pull request, and merge it with a merge commit, not a squash: $url"
+            if ! tell "$2" "$3"; then
+              echo "::warning::The issue about this could not be written."
+            fi
+            echo "::error::$VERSION is not right on dev: $2. $3 Then open the pull request, and merge it with a merge commit, not a squash: $form"
             exit 1
           }
 
@@ -198,12 +242,12 @@ jobs:
             git fetch --quiet origin +refs/heads/dev:refs/remotes/origin/dev
             git checkout --quiet --force -B dev origin/dev
             status=0
-            bash "$script" "$SHA" "$VERSION" || status=$?
+            bash "$script" "$SHA" "$VERSION" 2>&1 | tee "$log" || status=$?
             case "$status" in
               0) ;;
-              3) hand_over "$SHA" "it conflicts with dev (the files are in the log above)" ;;
-              4) hand_over HEAD "dev has changelog entries under $VERSION that it did not ship; move them under Unreleased on that branch" ;;
-              *) exit "$status" ;;
+              3) hand_over "$SHA" "it conflicts with dev" "Merge dev into $branch and solve the conflict there. Entries that $VERSION did not ship with go under Unreleased." ;;
+              4) hand_over HEAD "its changelog section is not the one that shipped" "On $branch, move the extra lines under Unreleased, and put the missing ones back." ;;
+              *) hand_over "$SHA" "scripts/carry-release.sh could not run" "Read the log of the run, then merge dev into $branch." ;;
             esac
             if git push origin HEAD:refs/heads/dev; then
               echo "dev has $VERSION."
@@ -211,7 +255,7 @@ jobs:
             fi
             echo "dev did not take the push (attempt $attempt of 3)."
           done
-          hand_over "$SHA" "dev refused the push three times (the reason is in the log above)"
+          hand_over "$SHA" "dev refused the push three times" "Read the reason in the log of the run, then merge dev into $branch."
 
   # Publishes every chosen package npm does not have at that version, so a
   # re-run, or a release whose publish half failed, picks up what is missing

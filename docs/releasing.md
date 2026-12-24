@@ -32,7 +32,10 @@ against; nothing is triggered by them.
 
 Every step asks the registry, so the whole thing is idempotent: re-running a
 run, or pushing to `main` again, publishes only what is missing. A release
-whose publish half failed is finished by the next push to `main`.
+whose publish half failed is finished by the next push to `main`. While a
+version is committed but not on npm yet, the entry of the fix goes under that
+version and not under `## [Unreleased]`, because the next push publishes that
+version as it is.
 
 **Shipped source** is what npm hands a consumer, by each package's `files`
 list: `packages/core/src`, `packages/lint/plugin`, `bin` and the two
@@ -82,11 +85,18 @@ before npm.
 
 The workflow's `carry` job then merges that commit into `dev`, with
 [`scripts/carry-release.sh`](../scripts/carry-release.sh), so `dev` is at the
-released version and the next changelog entry can't land under it. It is a
-merge commit, `chore(release): bring <version> back to dev`: Conveyor merges
-`main` into `dev` seconds after a release merge, before the bump exists, so
-`dev` never fast-forwards to it. A release bumped by hand, or a run by hand,
-commits nothing and skips the job.
+released version and has the release's changelog heading. It is a merge commit,
+`chore(release): bring <version> back to dev`: Conveyor merges `main` into
+`dev` seconds after a release merge, before the bump exists, so `dev` never
+fast-forwards to it. A release bumped by hand, or a run by hand, commits
+nothing and skips the job.
+
+**A card that was in progress during the release needs a look at its changelog
+entry.** Its branch still has the entry under `## [Unreleased]`, or under what
+was the newest version, and when it merges into `dev` after `carry` ran, the
+entry can land under the released version, without a conflict. #135 did, minutes
+after 5.1.3. Move such an entry under a new `## [Unreleased]`. Nothing checks
+this yet.
 
 Nothing waits for `carry`. When it fails, the release is published and tagged
 all the same, and the run is red because one of these needs a person:
@@ -94,19 +104,27 @@ all the same, and the run is red because one of these needs a person:
 - **The merge conflicts**, for example because `dev` was bumped by hand in the
   meantime, or a card changed a line beside a version. The job pushes
   `carry/<version>` at the release commit. Resolve the conflict there.
-- **`dev`'s changelog section for the release has lines the release doesn't.**
-  A card reached `dev` after the release was cut, with its entry under the
-  `## [Unreleased]` heading that the release dated. The job pushes the merge as
-  `carry/<version>`. Move those entries under a new `## [Unreleased]` there.
+- **`dev`'s changelog section for the release isn't the one that shipped.** The
+  log lists the lines. The job pushes the merge as `carry/<version>`; correct
+  the section there. It also compares when `dev` has the release commit already.
+  - Extra lines: a card reached `dev` after the release was cut, with its entry
+    under the `## [Unreleased]` heading that the release dated. Move the entry
+    under a new `## [Unreleased]`.
+  - Missing lines: a card that shipped was taken back on `dev` in between, and
+    its entry with it. Put the entry back, and write one about taking the change
+    back under `## [Unreleased]`.
 - **`dev` refused the push three times**, for example because of a new branch
   rule. The job pushes `carry/<version>` at the release commit.
 
-The job's error links to the form that opens the pull request into `dev`
-(this repository doesn't let workflows create pull requests). **Merge that pull
-request with a merge commit, not a squash.** After a squash `dev` has the
-release's content without its commit, so git applies the release's new heading
-once more at the next release: it dates `dev`'s next `## [Unreleased]` with the
-old version, without a conflict.
+The job then opens an issue that says what to do and mentions the repository's
+owner, because a bot starts the run and GitHub's mail about a failed one goes
+to the bot. There is one issue per version: a second run comments on it, and
+opens it again if it was closed. The issue and the job's error link to the form
+that opens the pull request into `dev` (this repository doesn't let workflows
+create pull requests). **Merge that pull request with a merge commit, not a
+squash.** After a squash `dev` has the release's content without its commit, so
+git applies the release's new heading once more at the next release: it dates
+`dev`'s next `## [Unreleased]` with the old version, without a conflict.
 
 ## Packages and tags
 

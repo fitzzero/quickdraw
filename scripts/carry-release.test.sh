@@ -215,14 +215,71 @@ carry 5.0.2
 expect_exit 4 "an entry added to the section the release shipped"
 check "it prints the entry" says '- the third change'
 check "and not the ones the release has" eval '! says "- the second change"'
+check "and calls it extra" says 'Extra, though 5.0.2 did not'
+check "and nothing missing" eval '! says Missing'
 check "the merge is made, for a person to finish" version_is 5.0.2
+
+merged="$(g rev-parse dev)"
+carry 5.0.2
+expect_exit 4 "the same section on a second run, with nothing to merge"
+check "and commits nothing more" test "$(g rev-parse HEAD)" = "$merged"
+
+# A card taken back on dev in between takes its entry along.
+seed taken-back
+changelog '## [Unreleased]' '' '### Server' '' '- the second change' '- the third change' ''
+save "the third change"
+merge_release
+sync
+changelog '## [Unreleased]' '' '### Server' '' '- the second change' ''
+save "take the third change back"
+bump 5.0.2
+carry 5.0.2
+expect_exit 4 "an entry that shipped and is missing on dev"
+check "it prints the missing entry" says '- the third change'
+check "and calls it missing" says 'Missing, though 5.0.2 shipped'
+check "and nothing extra" eval '! says Extra'
+
+# --- dev has the release commit before the job looks --------------------------
+
+# Somebody solved the conflict and overlooked the entry; then the job runs again.
+seed half-solved
+merge_release
+sync
+set_version 5.1.0
+changelog '## [Unreleased]' '' '### Server' '' '- the second change' '- the third change' ''
+save "take 5.1.0, and the third change"
+bump 5.0.2
+carry 5.0.2
+expect_exit 3 "a conflict and a late entry are a conflict first"
+g merge -q main > /dev/null 2>&1 || true
+set_version 5.1.0
+save "solve the conflict only"
+carry 5.0.2
+expect_exit 4 "a run after somebody solved only the conflict"
+check "it prints the late entry" says '- the third change'
+
+# Conveyor's sync ran late, or again, and took the version commit with it.
+seed synced-first
+merge_release
+changelog '## [Unreleased]' '' '### Server' '' '- the second change' '- the third change' ''
+g stash -q
+g checkout -q dev
+g stash pop -q
+save "the third change"
+bump 5.0.2
+sync
+check "dev has the release commit already" g merge-base --is-ancestor main dev
+carry 5.0.2
+expect_exit 4 "a sync that brought the version commit first"
+check "it prints the entry the sync misfiled" says '- the third change'
+check "and commits nothing" test "$(g rev-parse HEAD)" = "$before"
 
 # --- an earlier release that dev got as one squashed commit -------------------
 
-# How dev got 5.1.6: a release that dated no heading, brought back in a pull
-# request that landed as one commit. dev has its content and not its history,
-# so the next merges start from before it. (A release that did date
-# `## [Unreleased]` must not come back this way: docs/releasing.md.)
+# A release that dated no heading, brought back in a pull request that was
+# squashed: dev has its content and not its history, so the next merges start
+# from before it. (A release that did date `## [Unreleased]` must not come back
+# this way: docs/releasing.md.)
 seed squashed
 changelog
 echo '- the second change' >> "$repo/CHANGELOG.md"

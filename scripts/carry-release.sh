@@ -16,18 +16,23 @@
 # A merge without a conflict can still be wrong. When a card reached `dev`
 # after the release was cut and wrote its entry under `## [Unreleased]`, the
 # merge renames that heading and the entry lands in a release that does not
-# have the change. So the release's changelog section is compared afterwards.
+# have the change. An entry can also go missing: a card taken back on `dev` in
+# between takes its entry out of a release that did ship it. So the release's
+# changelog section is compared afterwards, also when HEAD had the commit
+# already: Conveyor's sync may have brought it, or a person who solved the
+# conflict and overlooked the section.
 #
 # Usage, on a clean checkout of origin/dev:
 #   bash scripts/carry-release.sh <sha> <version>
 #
 # It commits the merge on HEAD and pushes nothing. Exit codes:
 #
-#   0  HEAD has the release: merged, or it was there already
+#   0  HEAD has the release, merged now or before, and its changelog section
 #   1  it could not run (bad arguments, a dirty tree, no such commit)
 #   3  the merge conflicts; HEAD and the tree are as they were
-#   4  merged, but the release's changelog section has lines on HEAD that the
-#      release does not have; they are printed, and HEAD is the merge
+#   4  HEAD has the release, merged now or before, but its changelog section
+#      is not the one that shipped; the lines missing and the extra ones are
+#      printed
 set -euo pipefail
 export LC_ALL=C
 
@@ -51,12 +56,9 @@ sha="$(git rev-parse --verify --quiet "$1^{commit}")" || fail "there is no commi
 
 if git merge-base --is-ancestor "$sha" HEAD; then
   note "HEAD already has $version ($sha): nothing to merge."
-  exit 0
-fi
-
 # --no-verify: a merge that only moves version strings and a heading, made
 # where husky's hooks may not be installed.
-if ! git merge --no-ff --no-edit --no-verify \
+elif ! git merge --no-ff --no-edit --no-verify \
   -m "chore(release): bring $version back to dev" "$sha" >&2; then
   conflicts="$(git diff --name-only --diff-filter=U)"
   [ -n "$conflicts" ] || fail "git could not merge $sha"
@@ -64,6 +66,8 @@ if ! git merge --no-ff --no-edit --no-verify \
   note "$version does not merge cleanly. In conflict:"
   printf '%s\n' "$conflicts" | sed 's/^/carry-release:   /' >&2
   exit 3
+else
+  note "merged $version ($sha)."
 fi
 
 # section <commit>: the lines of its CHANGELOG under `## [<version>]`, the
@@ -78,11 +82,20 @@ section() {
 
 released="$(section "$sha")" || fail "could not read the CHANGELOG of $sha"
 carried="$(section HEAD)" || fail "could not read the merged CHANGELOG"
-extra="$(diff <(printf '%s\n' "$released") <(printf '%s\n' "$carried") | sed -n 's/^> //p' || true)"
-if [ -n "$extra" ]; then
-  note "merged, but '## [$version]' now has lines that $version did not ship with:"
-  printf '%s\n' "$extra" | sed 's/^/carry-release:   /' >&2
-  exit 4
+difference="$(diff <(printf '%s\n' "$released") <(printf '%s\n' "$carried") || true)"
+if [ -z "$difference" ]; then
+  exit 0
 fi
 
-note "merged $version ($sha)."
+# list <diff marker> <what they are>: the lines on that side, if any.
+list() {
+  local lines
+  lines="$(printf '%s\n' "$difference" | sed -n "s/^$1 //p")"
+  [ -n "$lines" ] || return 0
+  note "$2"
+  printf '%s\n' "$lines" | sed 's/^/carry-release:   /' >&2
+}
+note "the changelog section '## [$version]' is not the one that shipped."
+list '<' "Missing, though $version shipped with them:"
+list '>' "Extra, though $version did not ship with them:"
+exit 4
