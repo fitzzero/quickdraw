@@ -182,8 +182,8 @@ CI tries every change to shipped source on an app before it merges. The
 `template` job of `.github/workflows/ci.yml` packs the four packages as npm
 would, installs them in a clone of the template (the public
 `fitzzero/quickdraw-chat`, its `dev`) and runs the template's own `check`,
-`knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`, and
-a change that ships nothing skips it.
+`knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
+change that reaches no package, to documents or tests for example, skips it.
 
 A step is red when it fails twice in a row, so a test that fails by chance does
 not count. A red step then runs in a second clone, with the packages of the

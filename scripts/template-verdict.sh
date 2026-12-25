@@ -34,6 +34,7 @@ fail() {
 for file in "$@"; do
   [ -f "$file" ] || fail "there is no file '$file'"
 done
+[ -s "$1" ] || fail "the run with the change has no line"
 change="$1"
 base="$2"
 entries="$(cat "$3")"
@@ -79,7 +80,7 @@ say() {
 status=0
 if [ -n "$before" ]; then
   say warning "The template was red before this change" \
-    "Red with the base commit too: $before. So this change did not do it."
+    "Red with the base commit too: $before. If this change adds something to that, only the log shows it."
 fi
 if [ -n "$broken" ] && [ -n "$entries" ]; then
   say warning "The template needs work for this change" \

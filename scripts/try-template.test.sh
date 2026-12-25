@@ -255,8 +255,10 @@ verdict "install failed 3\n" "${setup}" ""
 check "an install that this change breaks fails" exits 1
 verdict "${setup}check failed 60\n" "install failed 3\n" ""
 check "an app that could not be installed with the base was red before" exits 0
+verdict "" "" ""
+check "a run with the change that has no line is no answer" exits 2
 verdict "${setup}check failed 60\n" "$setup" ""
-check "a run with the base that broke off is no answer" exits 2
+check "nor is one with the base that broke off" exits 2
 check "and names the step" says "has no line for 'check'"
 export GITHUB_STEP_SUMMARY="$tmp/summary"
 verdict "${setup}check failed 60\nknip ok 5\n" "${setup}check ok 50\n" "$entry"
