@@ -5217,6 +5217,11 @@ nothing for an app. What a minor changes stands under "Behavior changes" in the
 [changelog](https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md). The command's options and exit codes are in
 [its README](https://github.com/fitzzero/quickdraw/blob/main/packages/codemod/README.md).
 
+An app can also get every release as a pull request, with the upgrade already done,
+from a workflow that runs once a day. The `quickdraw-upgrade` skill of
+[`@fitzzero/quickdraw-skills`](https://github.com/fitzzero/quickdraw/tree/main/packages/skills) says how to install it, and what to do
+when such a pull request leaves something by hand.
+
 ## Migrating from 4.x
 
 [`@fitzzero/quickdraw-codemod`](https://github.com/fitzzero/quickdraw/tree/main/packages/codemod) moves a 4.x app to 5.0:

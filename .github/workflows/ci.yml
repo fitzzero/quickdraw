@@ -209,6 +209,9 @@ jobs:
       - name: Test the scripts of the template job
         run: bash scripts/try-template.test.sh
 
+      - name: Test the scripts of upgrade-app.yml
+        run: bash scripts/upgrade-app.test.sh
+
       # What a merge to main would release now, with the bump it would write
       # (last, because it changes this checkout). It fails on a changelog the
       # release would refuse, while the card that wrote it is still open.

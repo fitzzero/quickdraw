@@ -161,6 +161,13 @@ unless the change adds an entry under `### Behavior changes` or
 `### Breaking changes`, and `upgrade` lists a place in the template that it doesn't
 list with the base (`docs/releasing.md`, "Trying a change on the template").
 
+`.github/workflows/upgrade-app.yml` is no part of this CI: apps call it once a day at
+`@main` to get a release as a pull request. Its jobs are `scripts/upgrade-app*.sh`
+(tested by `scripts/upgrade-app.test.sh`, in the `test` job), and
+`packages/skills/test/upgrade-app.test.mjs` holds the file to its rule: a job that runs
+code of packages can't write, and one that writes runs none
+(`docs/releasing.md`, "From a release to the apps").
+
 ## Linting
 
 `packages/lint/oxlint.base.jsonc` is the framework's shipped lint baseline —
