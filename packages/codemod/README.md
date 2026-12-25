@@ -279,12 +279,18 @@ run (SIGKILL), the machine most likely ran out of memory: pass a smaller
 ## Development
 
 `src/upgrade/` is `upgrade`, and `src/upgrade/notes.ts` says what an upgrade note
-is. A note doesn't name its version. Its entry in the repository's `CHANGELOG.md`
-ends with `(note: <id>)`, the heading above that entry is the version, and the build
-writes both into `dist/note-versions.json`. The tests run the command on a 5.x app
-(`test/fixtures/v5-app`) with a small `npm` and `bun` of their own (`test/fakes`),
-so they never reach the network. CI's `template` job runs the packed command on
-the real template.
+is and lists them all, each with a file in `src/upgrade/notes`. A note doesn't name
+its version. Its entry in the repository's `CHANGELOG.md` ends with `(note: <id>)`,
+the heading above that entry is the version, and the build writes both into
+`dist/note-versions.json`. The repository's `docs/releasing.md` says how to write one.
+
+The tests run the command on a 5.x app that has a place of each note
+(`test/fixtures/v5-app`), and on the same app with the work done
+(`test/fixtures/v5-app.done`, the files that changed). They bring a small `npm` and
+`bun` of their own (`test/fakes`), so they never reach the network.
+`node scripts/try-history.mjs` does: it runs the notes on the template as it was at
+5.0.0, and compares what they find with what that upgrade took. CI's `template` job
+runs the packed command on today's template.
 
 The tests of `v5` run the codemod on a 4.1 app laid out like the template
 (`test/fixtures/v4-app`, modeled on quickdraw-chat; it typechecks against
