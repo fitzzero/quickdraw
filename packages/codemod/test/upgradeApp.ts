@@ -37,6 +37,9 @@ export function commit(root: string): void {
 export function upgradeApp(label: string, change?: (root: string) => void): string {
   const root = copyFixture(label, FIXTURE_V5);
   git(root, "init", "--quiet");
+  // A commit can start git's maintenance in the background, whose files come and go
+  // while `appTree` reads the folder.
+  git(root, "config", "maintenance.auto", "false");
   change?.(root);
   commit(root);
   return root;
@@ -75,13 +78,14 @@ export function runUpgrade(
   if (existsSync(join(root, ".git"))) {
     writeFileSync(log, "");
   }
-  const before = { ...process.env };
-  Object.assign(process.env, {
+  const own: Readonly<Record<string, string>> = {
     PATH: `${FAKES}${delimiter}${process.env.PATH ?? ""}`,
     FAKE_LOG: log,
     FAKE_VERSIONS: VERSIONS,
     ...env,
-  });
+  };
+  const before = Object.keys(own).map((name) => [name, process.env[name]] as const);
+  Object.assign(process.env, own);
   let out = "";
   let err = "";
   try {
@@ -100,6 +104,14 @@ export function runUpgrade(
     const calls = existsSync(log) ? readFileSync(log, "utf8").split("\n").slice(0, -1) : [];
     return { code, out, err, calls };
   } finally {
-    process.env = before;
+    // One by one: in Node 24 a program that is started gets nothing of an object that
+    // took the place of `process.env`.
+    for (const [name, value] of before) {
+      if (value === undefined) {
+        Reflect.deleteProperty(process.env, name);
+      } else {
+        process.env[name] = value;
+      }
+    }
   }
 }
