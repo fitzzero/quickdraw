@@ -20,9 +20,10 @@ says what version the app has. In this order it:
    is.
 2. **Installs it** with `bun install --ignore-scripts`, so no script of a package
    runs, and links the skills (`quickdraw-skills link`). When the install fails,
-   the manifests and `bun.lock` are put back as they were. npm names a new version
-   some minutes before it has all of its files. The command says so when that is
-   why, and a later run works.
+   the manifests and `bun.lock` are put back as they were. `node_modules` can hold
+   the new version until the next `bun install`. npm names a new version some
+   minutes before it has all of its files. The command says so when that is why,
+   and a later run works.
 3. **Makes the edits that an upgrade note can make safely**, and formats them with
    the app's formatter.
 4. **Runs the app's `docs:generate`**, when the root `package.json` has that
@@ -50,7 +51,7 @@ code can show is only in the
 | --------- | ----------------------------------------------------------------------------------------------- |
 | 0         | Nothing is left to do                                                                           |
 | 3         | Something is left by hand: a note, or a command after the install that failed (`docs:generate`) |
-| 1         | It refused, or the install failed: the app has the version it had                               |
+| 1         | It refused, or the install failed: the manifests and `bun.lock` are as they were                |
 | 2         | Wrong usage                                                                                     |
 
 It refuses a working tree with changes, an app below 5.0.0 (run `v5` first) and a

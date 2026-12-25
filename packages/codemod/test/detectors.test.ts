@@ -1,0 +1,986 @@
+// What each upgrade note that ships finds, and what it leaves alone: the edges that
+// the fixture app (test/notes.test.ts) doesn't have. The code marks the places with
+// `// here` (noteApp.ts).
+
+import { describe, expect, it } from "vitest";
+import { adminEditable } from "../src/upgrade/notes/admin-editable";
+import { callRecordStages } from "../src/upgrade/notes/call-record-stages";
+import { channelRequires } from "../src/upgrade/notes/channel-requires";
+import { codespacesOrigin } from "../src/upgrade/notes/codespaces-origin";
+import { connectionRecovery } from "../src/upgrade/notes/connection-recovery";
+import { devSignInEnv } from "../src/upgrade/notes/dev-sign-in-env";
+import { hookReturnsQuery } from "../src/upgrade/notes/hook-returns-query";
+import { kitShareAll } from "../src/upgrade/notes/kit-share-all";
+import { mcpOrigins } from "../src/upgrade/notes/mcp-origins";
+import { mockSession } from "../src/upgrade/notes/mock-session";
+import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
+import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
+import { resolverReads } from "../src/upgrade/notes/resolver-reads";
+import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
+import { sessionEndedScreen } from "../src/upgrade/notes/session-ended-screen";
+import { socketRetries } from "../src/upgrade/notes/socket-retries";
+import { trackedType } from "../src/upgrade/notes/tracked-type";
+import { webSizeBudgets } from "../src/upgrade/notes/web-size-budgets";
+import { edited, expectPlaces, type Files, noteApp } from "./noteApp";
+
+const API = "apps/api/src/app.ts";
+const SHARED = "packages/shared/src/index.ts";
+const WEB = "apps/web/src/page.tsx";
+
+/** What a call without one of its options is found by, whatever note asks. */
+describe("an option that a call doesn't have", () => {
+  it("is found under every name that the function can have", () => {
+    expectPlaces(
+      resolverReads,
+      `import { resolver, resolver as byTeam, anyOf, owner } from "@fitzzero/quickdraw-core/server";
+import * as core from "@fitzzero/quickdraw-core/server";
+export const a = resolver({ levelsFor }); // here: \`resolver\` without \`reads\`
+export const b = byTeam({ levelsFor }); // here
+export const c = core.resolver({ levelsFor }); // here
+export const d = anyOf(owner("userId"), resolver({ levelsFor })); // here
+export const e = resolver({ levelsFor, reads: "none" });
+export const f = core.resolver({ levelsFor, reads: { columns: ["teamId"] } });
+`,
+    );
+  });
+
+  it("is looked for through the app's own files, and not in another package's function", () => {
+    expectPlaces(resolverReads, {
+      "apps/api/src/access.ts": `export { resolver as custom } from "@fitzzero/quickdraw-core/server";
+export const reads = { reads: "none" };
+export default { levelsFor: () => [] };
+`,
+      "apps/api/src/graphql.ts": `import { resolver } from "graphql-helpers";
+import { resolver as own } from "./own";
+resolver({ levelsFor });
+own({ levelsFor });
+`,
+      "apps/api/src/own.ts": "export function resolver(options: object) { return options; }\n",
+      [API]: `import { custom, reads } from "./access";
+import base from "./access.js";
+const known = { levelsFor, ...reads } as const;
+custom(known);
+custom({ ...base, ...reads });
+custom(base); // here
+custom({ ...base, levelsFor }); // here
+`,
+    });
+  });
+
+  it("is asked for, with a word of doubt, when the code doesn't show the options", () => {
+    expectPlaces(
+      resolverReads,
+      `import { resolver } from "@fitzzero/quickdraw-core/server";
+import { shared } from "@acme/access";
+export const policy = (options: Options) => resolver(options); // here: look inside
+export const spread = resolver({ levelsFor, ...shared }); // here: built outside of the call
+export const either = resolver(isStrict ? { levelsFor } : { levelsFor, reads: "none" });
+let later = { levelsFor };
+export const changing = resolver(later); // here: look inside
+// Written out beside the spread, so it's there whatever that holds
+export const sure = resolver({ ...shared, reads: "none" });
+`,
+    );
+  });
+
+  it("is no finding in a comment, a type or a text", () => {
+    expectPlaces(
+      codespacesOrigin,
+      `import { validateRedirectOrigin } from "@fitzzero/quickdraw-core/server/auth";
+// validateRedirectOrigin(origin, { allowCodespaces: true })
+/* allowCodespaces: true */
+interface Options { allowCodespaces: boolean }
+const text = "allowCodespaces: true";
+validateRedirectOrigin(origin, { allowedPatterns: [/^https:/u] });
+`,
+    );
+  });
+});
+
+describe("codespaces-origin", () => {
+  it("finds the option in the call, and says so when it can't see where it goes", () => {
+    expectPlaces(codespacesOrigin, {
+      [API]: `import { validateRedirectOrigin } from "@fitzzero/quickdraw-core/server/auth";
+import { options } from "./options";
+validateRedirectOrigin(origin, { allowCodespaces: isDev }); // here: has no effect any more
+validateRedirectOrigin(origin, options);
+validateRedirectOrigin(origin, { allowCodespaces: false });
+`,
+      "apps/api/src/options.ts": `export const options = { allowCodespaces: true }; // here: has no effect any more
+export const others = { allowCodespaces: true }; // here: doesn't show
+`,
+    });
+  });
+
+  it("leaves an app alone that never asks quickdraw about an origin", () => {
+    expectPlaces(codespacesOrigin, "export const cors = { allowCodespaces: true };\n");
+  });
+});
+
+describe("redis-key-prefix", () => {
+  it("finds the call also when the module is imported where it's used", () => {
+    expectPlaces(
+      redisKeyPrefix,
+      `export async function start(io: Server) {
+  const { setupRedisAdapter } = await import("@fitzzero/quickdraw-core/server");
+  await setupRedisAdapter(io); // here
+  await setupRedisAdapter(io, { host }); // here
+  await setupRedisAdapter(io, { host, keyPrefix: "app" });
+}
+`,
+    );
+  });
+});
+
+describe("mcp-origins and admin-editable", () => {
+  it("find the calls that leave the option out", () => {
+    expectPlaces(
+      mcpOrigins,
+      `import { createMcpHttpRouter } from "@fitzzero/quickdraw-core/server/mcp";
+app.use(createMcpHttpRouter({ registry })); // here: can't show whether a web page calls it
+app.use(createMcpHttpRouter({ registry, allowedOrigins }));
+`,
+    );
+    expectPlaces(adminEditable, {
+      [SHARED]: `import { admin } from "@fitzzero/quickdraw-core";
+admin.contract({ entity }); // here
+admin.contract({ entity, editable: [] });
+admin.handlers(task, {});
+`,
+      // Lint leaves these out too
+      "packages/shared/src/index.test.ts": `import { admin } from "@fitzzero/quickdraw-core";
+admin.contract({ entity });
+`,
+    });
+  });
+});
+
+/** A service over `messageContract`, whose access and methods the case writes. */
+function service(
+  methods: string,
+  more: Partial<Record<"access" | "contract", string>> = {},
+): Files {
+  return {
+    [SHARED]: `import { crud, defineContract, mutation, query, todoSchema } from "@fitzzero/quickdraw-core";
+import * as v from "valibot";
+import { z } from "zod";
+export const chatContract = defineContract("chatService", { methods: {} });
+const base = z.object({ id: z.string(), chatId: z.string() });
+${
+  more.contract ??
+  `export const messageContract = defineContract("messageService", {
+  methods: {
+    ...crud.contract({ entity: base, get: true }),
+    post: mutation({ input: base, output: "entity" }),
+    list: query({ input: base.omit({ id: true }), output: "entity" }),
+  },
+});`
+}
+`,
+    [API]: `import { admin, crud, custom, inherit, sharing } from "@fitzzero/quickdraw-core/server";
+import { chatContract, messageContract } from "@project/shared";
+export const messageService = qd.defineService(messageContract, {
+  model: "message",
+  access: ${more.access ?? 'inherit({ from: chatContract, via: "chatId" })'},
+  methods: {
+    ${methods}
+  },
+});
+`,
+  };
+}
+
+describe("rowless-methods", () => {
+  it("finds the forms that check another row than the one `id` names", () => {
+    expectPlaces(
+      rowlessMethods,
+      service(`post: {
+      access: { scope: "Read", of: chatContract, id: "chatId" }, // here: \`post\` of \`messageService\` takes an \`id\`, and its access checks a row of \`chatContract\`
+      handler,
+    },`),
+    );
+    // The other contract's row, although it's the same key
+    expectPlaces(
+      rowlessMethods,
+      service(`post: {
+      access: { scope: "Read", of: chatContract, id: "id" }, // here
+      handler,
+    },`),
+    );
+    expectPlaces(
+      rowlessMethods,
+      service(`post: {
+      access: custom(({ principal }) => principal.kind === "user"), // here: \`custom(...)\`, which checks no row
+      handler,
+    },`),
+    );
+    expectPlaces(
+      rowlessMethods,
+      service(`post: {
+      access: { entry: "Read", id: "replyTo" }, // here: checks the row that \`replyTo\` names
+      handler,
+    },`),
+    );
+  });
+
+  it("leaves a method alone that checks its row, says that it doesn't, or takes no `id`", () => {
+    for (const access of [
+      '{ entry: "Read" }',
+      '{ entry: "Read", id: "id" }',
+      '{ entry: "Read", id: (input) => input.chatId }',
+      '{ scope: "Read", of: messageContract, id: "id" }',
+      '{ service: "Admin", entry: "Admin" }',
+      '{ service: "Admin" }',
+      '"authenticated"',
+    ]) {
+      expectPlaces(rowlessMethods, service(`post: { access: ${access}, handler },`));
+    }
+    const other = '{ scope: "Read", of: chatContract, id: "chatId" }';
+    expectPlaces(rowlessMethods, service(`post: { access: ${other}, rowless: true, handler },`));
+    expectPlaces(rowlessMethods, service(`list: { access: ${other}, handler },`));
+    // Without a policy there are no rows
+    expectPlaces(rowlessMethods, {
+      ...(service(`post: { access: ${other}, handler },`) as Record<string, string>),
+      [API]: `import { chatContract, messageContract } from "@project/shared";
+qd.defineService(messageContract, { methods: { post: { access: ${other}, handler } } });
+`,
+    });
+  });
+
+  it("finds a kit's methods by the forms in its `access`", () => {
+    const kit = (more: string): string => `...crud.handlers(messageContract, {
+      access: {
+        get: custom(isMember),${more === "" ? " // here: `get` of `messageService` takes an `id`" : ""}
+        // Its \`id\` is the new row's own, and the other three check the row themselves
+        create: { scope: "Read", of: chatContract, id: "chatId" },
+      },
+      ${more}
+    }),`;
+    expectPlaces(rowlessMethods, service(kit("")));
+    expectPlaces(rowlessMethods, service(kit('rowless: ["get"],')));
+    expectPlaces(
+      rowlessMethods,
+      service(`...sharing.handlers(messageContract, {
+      access: {
+        share: { scope: "Admin", of: chatContract, id: "chatId" }, // here
+        listShares: { entry: "Read" },
+      },
+    }),`),
+    );
+  });
+
+  it("reads the input's keys as the schema is written", () => {
+    const form = '{ scope: "Read", of: chatContract, id: "chatId" }';
+    const contract = (input: string): string =>
+      `const id = { id: z.string() };
+const fields = () => z.object(id);
+export const messageContract = defineContract("messageService", {
+  methods: { post: mutation({ input: ${input}, output: "entity" }) },
+});`;
+    const takes = [
+      "base",
+      "base.partial().strict()",
+      "z.object({ ...id, text: z.string() })",
+      "z.object({ ...base.shape })",
+      "base.pick({ id: true })",
+      "base.omit({ chatId: true })",
+      "z.object({}).extend(id)",
+      "z.object({}).and(base)",
+      "z.union([z.object({}), base])",
+      'z.discriminatedUnion("kind", [base, z.object({})])',
+      "fields()",
+      "z.preprocess((value) => value, base)",
+      "v.object({ id: v.string() })",
+      "v.pipe(v.object({ id: v.string() }), v.check(isOwn))",
+      'todoSchema<Payload>({ keys: ["id"] })',
+    ];
+    for (const input of takes) {
+      expectPlaces(
+        rowlessMethods,
+        service(`post: { access: ${form}, handler }, // here: takes an \`id\``, {
+          contract: contract(input),
+        }),
+      );
+    }
+    const takesNone = [
+      "base.omit({ id: true })",
+      "base.pick({ chatId: true })",
+      'z.object({ chatId: z.string(), "messageId": z.string() })',
+      "z.object({ message: base })",
+      "z.array(base)",
+      "base.array()",
+      "z.string()",
+      "todoSchema<Payload>()",
+    ];
+    for (const input of takesNone) {
+      expectPlaces(
+        rowlessMethods,
+        service(`post: { access: ${form}, handler },`, { contract: contract(input) }),
+      );
+    }
+    const unclear = ["inputOf(base)", "z.object({ ...rest })", "base.omit(keys)"];
+    for (const input of unclear) {
+      expectPlaces(
+        rowlessMethods,
+        service(`post: { access: ${form}, handler }, // here: may take an \`id\``, {
+          contract: contract(input),
+        }),
+      );
+    }
+  });
+
+  it("finds a method in a file of its own, once, whatever services take it", () => {
+    expectPlaces(rowlessMethods, {
+      ...(service("...posting,") as Record<string, string>),
+      "apps/api/src/posting.ts": `import { chatContract } from "@project/shared";
+const form = { scope: "Read", of: chatContract, id: "chatId" } as const;
+export const posting = {
+  post: {
+    access: form, // here
+    handler,
+  },
+};
+`,
+      [API]: `import { messageContract } from "@project/shared";
+import { access } from "./access";
+import { posting } from "./posting";
+export const messageService = defineService(messageContract, { access, methods: { ...posting } });
+`,
+    });
+  });
+});
+
+describe("dev-sign-in-env", () => {
+  const signIn = `import { socketAuth } from "@fitzzero/quickdraw-core/server/auth";
+export const authenticate = socketAuth({
+  sessions,
+  devCredentials: loadUser,MARK
+});
+`;
+  const code = signIn.replace("MARK", "");
+  const found = signIn.replace("MARK", " // here: no env file sets `NODE_ENV=development`");
+
+  it("finds the sign-in when nothing sets `NODE_ENV` for development", () => {
+    expectPlaces(devSignInEnv, { [API]: found });
+    expectPlaces(devSignInEnv, {
+      [API]: found,
+      ".env.example": "PORT=4000\nNODE_ENV=production\n",
+    });
+    expectPlaces(devSignInEnv, {
+      [API]: `import { mock, createMockOAuthProvider } from "@fitzzero/quickdraw-core/server/auth";
+export const providers = [mock(), google()]; // here
+createMockOAuthProvider({ port }); // here
+`,
+    });
+  });
+
+  it("finds the env files instead that turn the sign-in on", () => {
+    expectPlaces(devSignInEnv, {
+      [API]: code,
+      ".env.example": "PORT=4000\nENABLE_DEV_CREDENTIALS=false\n",
+      ".env.infra":
+        'PORT=4000\nexport ENABLE_MOCK_OAUTH="true" # here: the file sets no `NODE_ENV`\n',
+      // One that git ignores counts too
+      "apps/api/.env": "ENABLE_DEV_CREDENTIALS=1 # here\n",
+    });
+  });
+
+  it("leaves an app alone that sets it: in an env file, a `dev` script or compose", () => {
+    const setters: Record<string, string>[] = [
+      { ".env.example": 'NODE_ENV="development"\n' },
+      { "apps/api/.env.test": "export NODE_ENV=test\n" },
+      {
+        "package.json": '{ "name": "app", "scripts": { "dev": "NODE_ENV=development turbo dev" } }',
+      },
+      {
+        "apps/api/package.json":
+          '{ "name": "@project/api", "scripts": { "dev:api": "NODE_ENV=development tsx watch src" } }',
+      },
+      {
+        "docker-compose.yml": "services:\n  api:\n    environment:\n      NODE_ENV: development\n",
+      },
+      { "compose.dev.yaml": "services:\n  api:\n    environment:\n      - NODE_ENV=development\n" },
+    ];
+    for (const files of setters) {
+      expectPlaces(devSignInEnv, { [API]: code, ...files });
+    }
+  });
+
+  it("does not count a script that isn't for development, or a comment", () => {
+    expectPlaces(devSignInEnv, {
+      [API]: found,
+      "package.json": '{ "name": "app", "scripts": { "start": "NODE_ENV=production node ." } }',
+      ".env.example": "# NODE_ENV=development\n",
+    });
+  });
+
+  it("leaves tests alone, which run with NODE_ENV=test, and apps without such a sign-in", () => {
+    expectPlaces(devSignInEnv, { "apps/api/src/auth.test.ts": code });
+    expectPlaces(devSignInEnv, { ".env": "ENABLE_MOCK_OAUTH=true\n" });
+  });
+});
+
+describe("session-ended-screen", () => {
+  it("finds every place that asks `isKnown`, however it gets the session", () => {
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export function Gate() {
+  const { userId, isKnown: isReady } = useQuickdraw(); // here: nothing here reads \`status\`
+  return isReady ? <p>{userId}</p> : <Loading />;
+}
+`,
+      "apps/web/src/menu.tsx": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export function Menu() {
+  const session = useQuickdraw();
+  return session.isKnown ? <p /> : null; // here
+}
+`,
+      "apps/web/src/useSession.ts": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const useSession = () => useQuickdraw();
+`,
+      "apps/web/src/header.tsx": `import { useSession } from "./useSession";
+export const Header = () => (useSession().isKnown ? <p /> : null); // here
+`,
+    });
+  });
+
+  it("leaves an app alone that asks the session's `status` anywhere, and one that never waits", () => {
+    const gate = `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const Gate = () => (useQuickdraw().isKnown ? <p /> : <Loading />);
+`;
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: gate,
+      "apps/web/src/ended.ts": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export function useEnded() {
+  const { status } = useQuickdraw();
+  return status === "disconnected" || status === "refused";
+}
+`,
+    });
+    // Its own hook hands the session on
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `import { useSession } from "./useSession";
+export function Gate() {
+  const { isKnown, status } = useSession();
+  return isKnown ? <p /> : <p>{status}</p>;
+}
+`,
+    });
+    // Without a user it shows the sign-in by itself
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const Gate = () => (useQuickdraw().userId === null ? <SignIn /> : <p />);
+`,
+    });
+  });
+
+  it("does not take another `status` for the session's, and asks each web app by itself", () => {
+    expectPlaces(sessionEndedScreen, {
+      "apps/admin/package.json": '{ "name": "@project/admin" }',
+      "apps/admin/src/gate.tsx": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const Gate = () => (useQuickdraw().isKnown ? <p /> : <Loading />); // here
+`,
+      "apps/admin/src/list.tsx": `import { qd } from "./quickdraw";
+export const List = () => <p>{qd.task.useList({}).status}</p>;
+`,
+      // The status of a query, right beside the session
+      "apps/admin/src/menu.tsx": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export function Menu() {
+  const { isKnown } = useQuickdraw(); // here
+  const { status } = qd.task.useList({});
+  return isKnown && qd.task.useList({}).status === status ? <p /> : null;
+}
+`,
+      // Only what the app shows counts
+      "apps/admin/src/gate.test.tsx": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+const { isKnown, status } = useQuickdraw();
+`,
+      [WEB]: `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export function Gate() {
+  const { isKnown, status } = useQuickdraw();
+  return isKnown ? <p /> : <p>{status}</p>;
+}
+`,
+      "apps/web/src/page.test.tsx": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const known = useQuickdraw().isKnown;
+`,
+    });
+  });
+});
+
+describe("kit-share-all", () => {
+  const methods = `import { crud, search } from "@fitzzero/quickdraw-core/server";
+import { taskContract } from "@project/shared";
+const kit = crud.handlers(taskContract, { access });
+const { list, getMany: many } = kit;
+const lasting = { share: "all" } as const;
+export const taskService = qd.defineService(taskContract, {
+  methods: {
+    get: { ...kit.get, share: "all" },
+    list: { ...kit.list, share: "all" }, // here: on \`list\`
+    getMany: { ...many, share: "all", ttlMs: 5_000 }, // here: on \`getMany\`
+    search: { ...search.handlers(taskContract, {}).search, share: "all" as const }, // here
+    cards: { ...kit.cards, share: "all" }, // here: a name of the contract's own
+    count: { access, share: "all", handler },
+    other: { ...list, share: "caller" },
+  },
+});
+`;
+
+  it("finds the kit's methods that answer each caller for themselves", () => {
+    expectPlaces(kitShareAll, methods);
+  });
+
+  it("writes `caller` there and nowhere else", () => {
+    const shares = [...edited(kitShareAll, methods).matchAll(/share: ("\w+")/gu)].map(
+      (match) => match[1],
+    );
+    // The first is \`lasting\`, then \`get\`. A name of the contract's own is for a person.
+    expect(shares).toEqual([
+      '"all"',
+      '"all"',
+      ...Array<string>(3).fill('"caller"'),
+      '"all"',
+      '"all"',
+      '"caller"',
+    ]);
+  });
+});
+
+describe("connection-recovery", () => {
+  it("finds the option in a server's `socket`, and what may go to one", () => {
+    expectPlaces(connectionRecovery, {
+      [API]: `import { Server } from "socket.io";
+import { socket } from "./socket";
+qd.createServer({ services, socket: { connectionStateRecovery: {} } }); // here
+qd.createServer({ services, socket });
+new Server(http, { connectionStateRecovery: {} });
+`,
+      "apps/api/src/socket.ts": `const connectionStateRecovery = {};
+export const socket = { cors, connectionStateRecovery }; // here
+export const other = { connectionStateRecovery: {} }; // here: doesn't show which server
+`,
+    });
+  });
+
+  it("takes it out where the code shows the server, and `socket` with it when that is empty then", () => {
+    const code = `import { Server } from "socket.io";
+qd.createServer({
+  services,
+  socket: { connectionStateRecovery: { maxDisconnectionDuration: 120_000 } },
+});
+createTestApp({ services, socket: { pingInterval: 25_000, connectionStateRecovery: {} } });
+new Server(http, { connectionStateRecovery: {} });
+`;
+    const text = edited(connectionRecovery, code).replaceAll(/\s+/gu, " ");
+    expect(text).toContain("qd.createServer({ services });");
+    expect(text).toContain("socket: { pingInterval: 25_000 }");
+    expect(text).toContain("new Server(http, { connectionStateRecovery: {} });");
+  });
+});
+
+describe("channel-requires", () => {
+  const contract = (
+    channels: string,
+  ): string => `import { defineContract } from "@fitzzero/quickdraw-core";
+export const chatContract = defineContract("chatService", {
+  methods: {},
+  channels: {
+    ${channels}
+  },
+});
+`;
+
+  it("finds a channel that neither its contract nor its service says something about", () => {
+    expectPlaces(channelRequires, {
+      [SHARED]:
+        contract(`typing: { payload }, // here: \`typing\` of \`chatService\` has no \`requires\`, and its service no \`access\` for it
+    cursor: { payload, requires: { room } },
+    input: { payload, serve: "host" },`),
+      [API]: `import { chatContract } from "@project/shared";
+qd.defineService(chatContract, { methods, channels: { typing: onTyping, cursor: onCursor } });
+`,
+    });
+  });
+
+  it("leaves one alone that the service opens to every user, or to nobody but some", () => {
+    for (const access of ['"authenticated"', '{ service: "Admin" }']) {
+      expectPlaces(channelRequires, {
+        [SHARED]: contract("typing: { payload },"),
+        [API]: `import { chatContract } from "@project/shared";
+const channels = { typing: { access: ${access}, handler: onTyping } };
+qd.defineService(chatContract, { methods, channels });
+`,
+      });
+    }
+  });
+
+  it("says so when it finds no service of the contract", () => {
+    expectPlaces(channelRequires, {
+      [SHARED]: contract("typing: { payload }, // here: no service of this contract was found"),
+    });
+  });
+});
+
+describe("tracked-type", () => {
+  const db = `import { trackPrisma } from "@fitzzero/quickdraw-core/prisma";
+import { PrismaClient } from "@prisma/client";
+export const prisma = new PrismaClient();
+export const db = trackPrisma(prisma);
+`;
+
+  it("finds helpers that get the tracked client or its transaction as Prisma's type", () => {
+    expectPlaces(trackedType, {
+      "packages/db/src/index.ts": db,
+      [API]: `import type { Prisma, PrismaClient } from "@prisma/client";
+import { crud } from "@fitzzero/quickdraw-core/server";
+import { db } from "@project/db";
+type Tx = Prisma.TransactionClient;
+async function bump(tx: Tx, id: string) { await tx.task.update({ where: { id } }); } // here: \`tx\` gets the tracked client at \`apps/api/src/app.ts:12\`
+const close = async (id: string, client: PrismaClient) => await client.task.delete({ where: { id } }); // here
+class Repo { constructor(private readonly prisma: PrismaClient) {} // here
+  add = async () => await this.prisma.task.create({ data }); }
+export const taskService = qd.defineService(taskContract, {
+  methods: {
+    done: { access, handler: async ({ input, db: own }) => {
+      await db.$transaction(async (tx) => { await bump(tx, input.id); });
+      await close(input.id, own);
+      return new Repo(db);
+    } },
+    ...crud.handlers(taskContract, {
+      onWrite: async (change, ctx, tx: Prisma.TransactionClient) => { await tx.log.create({ data }); }, // here: a kit gives \`tx\` the tracked client
+    }),
+  },
+});
+`,
+    });
+  });
+
+  it("leaves helpers alone that only read, that get the untracked client, or have the type", () => {
+    expectPlaces(trackedType, {
+      "packages/db/src/index.ts": db,
+      [API]: `import type { Prisma, PrismaClient } from "@prisma/client";
+import type { Tracked, TrackedTransaction } from "@fitzzero/quickdraw-core/prisma";
+import { db, prisma } from "@project/db";
+async function load(tx: Prisma.TransactionClient, id: string) {
+  return [await tx.task.findUnique({ where: { id } }), await tx.$queryRaw\`SELECT 1\`];
+}
+async function seed(client: PrismaClient) { await client.task.create({ data }); }
+async function add(client: Tracked<PrismaClient>) { await client.task.create({ data }); }
+async function bump(tx: TrackedTransaction<PrismaClient>) { await tx.task.update({ where }); }
+await load(db, "1");
+await seed(prisma);
+await add(db);
+await db.$transaction(async (tx) => { await bump(tx); });
+`,
+    });
+  });
+
+  it("finds the client itself when it's declared as Prisma's, once a helper has to ask for it", () => {
+    const lazy = `import { trackPrisma } from "@fitzzero/quickdraw-core/prisma";
+import type { PrismaClient } from "@prisma/client";
+export const db = new Proxy({} as PrismaClient, { get: (_, name) => Reflect.get(client(), name) });MARK
+`;
+    const server = `import { db } from "@project/db";
+qd.createServer({ services, db });
+`;
+    expectPlaces(trackedType, {
+      "packages/db/src/index.ts": lazy.replace("MARK", " // here: the tracked client itself"),
+      [API]: `${server}import type { PrismaClient } from "@prisma/client";
+async function add(client: PrismaClient) { await client.task.create({ data }); } // here
+await add(db);
+`,
+    });
+    expectPlaces(trackedType, {
+      "packages/db/src/index.ts": lazy.replace("MARK", ""),
+      [API]: server,
+    });
+  });
+
+  it("finds an app's own `Tracked`, and not another name for quickdraw's", () => {
+    expectPlaces(
+      trackedType,
+      `import type { Tracked as CoreTracked } from "@fitzzero/quickdraw-core/prisma";
+export type Tracked<C> = C & { readonly tracked: true }; // here: the app's own \`Tracked\`
+export type TrackedTransaction = CoreTracked<Db>;
+`,
+    );
+  });
+});
+
+describe("socket-retries", () => {
+  it("finds `retries` wherever `socketOptions` is set, and leaves it alone when it's off", () => {
+    expectPlaces(socketRetries, {
+      [WEB]: `import { QuickdrawProvider } from "@fitzzero/quickdraw-core/client";
+import { options } from "./options";
+export const socketOptions = { retries: 5 }; // here
+export const Shown = ({ given }) => (
+  <>
+    <QuickdrawProvider socketOptions={{ retries: 3 }} /> {/* here */}
+    <QuickdrawProvider socketOptions={options} />
+    <QuickdrawProvider socketOptions={socketOptions} />
+    <QuickdrawProvider socketOptions={given} /> {/* here: look for \`retries\` in it */}
+    <QuickdrawProvider socketOptions={{ transports: ["websocket"] }} />
+  </>
+);
+createQuickdrawConnection({ url, socketOptions: { retries: 0 } });
+fetchAgain({ retries: 3 });
+`,
+      "apps/web/src/options.ts":
+        "export const options = { retries: 2, ackTimeout: 500 }; // here\n",
+    });
+  });
+});
+
+describe("own-mcp-route", () => {
+  const router = 'import { createMcpHttpRouter } from "@fitzzero/quickdraw-core/server/mcp";\n';
+
+  it("finds a handler that comes after the router, on its path", () => {
+    expectPlaces(
+      ownMcpRoute,
+      `${router}app.use(createMcpHttpRouter({ registry }));
+app.post("/mcp", handle); // here: \`post("/mcp")\`
+app.all("/mcp/", handle); // here
+app.use("/mcp", (req, res) => { res.end(); }); // here
+app.get("/mcp/tools", list);
+`,
+    );
+    expectPlaces(
+      ownMcpRoute,
+      `${router}const path = "/agents";
+app.use("/api", createMcpHttpRouter({ registry, path }));
+app.post("/api/agents", handle); // here
+app.post("/agents", handle);
+app.post("/mcp", handle);
+`,
+    );
+  });
+
+  it("leaves a limiter alone, a handler before the router, and an app without one", () => {
+    expectPlaces(
+      ownMcpRoute,
+      `${router}app.post("/mcp", handle);
+app.use("/mcp", limiter);
+app.use("/mcp", (req, res, next) => { next(); });
+app.use(createMcpHttpRouter({ registry }));
+app.use("/mcp", createPublicApiLimiter({ max: 600 }));
+app.use("/mcp", (req, res, next) => { next(); });
+`,
+    );
+    expectPlaces(ownMcpRoute, 'app.post("/mcp", handle);\n');
+  });
+
+  it("says that the order decides when the two are in different files", () => {
+    expectPlaces(ownMcpRoute, {
+      [API]: `${router}app.use(createMcpHttpRouter({ registry }));\n`,
+      "apps/api/src/legacy.ts": 'app.post("/mcp", handle); // here: that is in another file\n',
+    });
+  });
+});
+
+describe("mock-session", () => {
+  /** What the findings say, for those that say something. */
+  const doubts = (files: Files): string[] =>
+    mockSession.detect(noteApp(files)).flatMap(({ detail }) => detail ?? []);
+  const mock = 'import { createMockClient } from "@fitzzero/quickdraw-core/testing/mock";\n';
+
+  it("finds a session that isn't known, where the mock gets it or may get it", () => {
+    expectPlaces(mockSession, {
+      "apps/web/src/page.test.tsx": `${mock}const unknown = { isKnown: false }; // here
+const qd = createMockClient(contracts, { session: { isConnected: false, isKnown: false } }); // here
+qd.$session({ isKnown: false }); // here
+qd.$session(unknown);
+qd.$session({ isKnown: true });
+render(<qd.$Provider session={{ isKnown: false }}><Page /></qd.$Provider>); // here
+`,
+      "apps/web/src/page.stories.tsx": `export const Offline = {
+  parameters: { quickdraw: { session: { isKnown: false } } }, // here: doesn't show whether a mock client gets
+};
+`,
+    });
+  });
+
+  it("has no doubt where the code shows the mock", () => {
+    for (const code of [
+      "createMockClient(contracts, { session: { isKnown: false } });",
+      "createMockClient(contracts).$session({ isKnown: false });",
+      "render(<mock.$Provider session={{ isKnown: false }} />);",
+    ]) {
+      const files = { "apps/web/src/a.test.tsx": `${mock}createMockClient(contracts);\n${code}\n` };
+      expect(mockSession.detect(noteApp(files))).toHaveLength(1);
+      expect(doubts(files)).toEqual([]);
+    }
+  });
+
+  it("leaves what is no session alone, and an app without a mock client", () => {
+    expectPlaces(mockSession, {
+      "apps/web/src/page.test.tsx": `${mock}createMockClient(contracts);
+expect(hasEnded({ isKnown: false, status: "refused" })).toBe(true);
+`,
+    });
+    expectPlaces(mockSession, {
+      "apps/web/src/a.test.ts": "show({ session: { isKnown: false } });\n",
+    });
+  });
+});
+
+describe("web-size-budgets", () => {
+  const config = (more = ""): string =>
+    `{\n  // the shipped rules\n  "extends": ["./node_modules/@fitzzero/quickdraw-lint/oxlint.template.jsonc"],\n  ${more}\n}`;
+  const imports = (count: number): string =>
+    Array.from(
+      { length: count },
+      (_, at) => `import { a${String(at)} } from "./a${String(at)}";`,
+    ).join("\n");
+  const body = (count: number): string =>
+    Array.from({ length: count }, (_, at) => `  step(${String(at)}); // why\n\n  // more`).join(
+      "\n",
+    );
+  const long = (mark = "", before = ""): string =>
+    `${before}export function useBoard() {${mark}\n${body(79)}\n}\n`;
+  const FILE = "apps/web/src/board.ts";
+
+  it("counts as oxlint does: no empty line, no comment, each module once", () => {
+    const over = " // here: `useBoard` has 81 lines, over 80 (`max-lines-per-function`)";
+    expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(), [FILE]: long(over) });
+    const fits = long().replace("  step(78);", "");
+    expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(), [FILE]: fits });
+    expectPlaces(webSizeBudgets, {
+      ".oxlintrc.json": config(),
+      [FILE]: `${imports(10)}\nimport type { T } from "./a0";\nimport "./side";\nimport type { B } from "./b"; // here: imports 11 modules, over 10\n`,
+      "apps/web/src/list.ts": `${imports(10)}\nimport { more } from "./a9";\nimport "./side";\n`,
+      "apps/web/src/rows.ts": `const first = 1; // here: has 501 lines, over 500\n${"step();\n\n".repeat(500)}`,
+    });
+  });
+
+  it("leaves out what oxlint does: a function called in place, and empty lines in a text", () => {
+    expectPlaces(webSizeBudgets, {
+      ".oxlintrc.json": config(),
+      [FILE]: `export const board = (() => {\n${body(90)}\n})();\n`,
+      "apps/web/src/text.ts": `export function text() {\n${body(70)}\n  return \`${"\n".repeat(40)}\`;\n}\n`,
+    });
+  });
+
+  it("asks only about the plain modules of a web app, for which this is new", () => {
+    expectPlaces(webSizeBudgets, {
+      ".oxlintrc.json": config(),
+      "apps/web/src/Board.tsx": long(),
+      "apps/web/src/board.test.ts": long(),
+      "apps/web/src/__tests__/helpers.ts": long(),
+      "apps/api/src/board.ts": long(),
+    });
+    // Without quickdraw's config nothing of this is asked
+    expectPlaces(webSizeBudgets, { ".oxlintrc.json": '{ "rules": {} }', [FILE]: long() });
+  });
+
+  it("hears what the app says about a rule: in its config, its baseline or the file", () => {
+    for (const more of [
+      '"rules": { "max-lines-per-function": "off" }',
+      '"rules": { "eslint/max-lines-per-function": ["warn", { "max": 120 }] }',
+      '"overrides": [{ "files": ["**/apps/web/**/*.ts"], "rules": { "max-lines-per-function": ["error", 100] } }]',
+      '"ignorePatterns": ["apps/web/src/board.ts"]',
+    ]) {
+      expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(more), [FILE]: long() });
+    }
+    const lower = '"rules": { "max-lines-per-function": ["error", { "max": 40 }] }';
+    const mark = " // here: has 81 lines, over 40";
+    expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(lower), [FILE]: long(mark) });
+    const kept = { [FILE]: { "eslint(max-lines-per-function)": { a1: 1 } } };
+    expectPlaces(webSizeBudgets, {
+      ".oxlintrc.json": config(),
+      ".quickdraw-lint-baseline.json": JSON.stringify({ version: 2, files: kept }),
+      [FILE]: long(),
+    });
+    for (const comment of [
+      "// oxlint-disable-next-line max-lines-per-function -- one story\n",
+      "/* eslint-disable eslint/max-lines-per-function */\n",
+      "/* oxlint-disable -- all of it,\n   max-lines or not */\n",
+    ]) {
+      expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(), [FILE]: long("", comment) });
+    }
+    for (const comment of [
+      "// oxlint-disable-next-line max-lines\n",
+      "// oxlint-disable-next-line max-lines-per-function\n\n",
+      "/* oxlint-disable max-lines-per-function */\n/* oxlint-enable */\n",
+      "// see oxlint-disable-next-line max-lines-per-function\n",
+    ]) {
+      const code = long(" // here", comment);
+      expectPlaces(webSizeBudgets, { ".oxlintrc.json": config(), [FILE]: code });
+    }
+  });
+});
+
+describe("call-record-stages", () => {
+  it("finds the records and shared data that are written out without the new field", () => {
+    expectPlaces(
+      callRecordStages,
+      `import type { CallRecord, SharedData } from "@fitzzero/quickdraw-core/server";
+import type * as core from "@fitzzero/quickdraw-core/server";
+const a: CallRecord = { service: "s" }; // here: a \`CallRecord\` without \`stages\`
+const b = { service: "s" } satisfies core.CallRecord; // here
+const c = { service: "s" } as CallRecord; // here
+const list: readonly CallRecord[] = [
+  { service: "s" }, // here
+  { service: "s", stages },
+  { ...base }, // here: unless something spread into it has it
+];
+const make = (more: Partial<CallRecord>): CallRecord => ({ service: "s", ...more, stages });
+function shared(): SharedData {
+  return { value: 1 }; // here: a \`SharedData\` without \`bytes\`
+}
+const whole: CallRecord = { ...a, stages };
+function onCall(record: CallRecord) { log({ service: record.service }); }
+`,
+    );
+  });
+
+  it("leaves an app's own type of that name alone", () => {
+    expectPlaces(
+      callRecordStages,
+      'interface CallRecord { id: string }\nconst a: CallRecord = { id: "1" };\n',
+    );
+  });
+});
+
+describe("hook-returns-query", () => {
+  it("finds a hook that returns a call, however it is written or named", () => {
+    expectPlaces(hookReturnsQuery, {
+      [API]: `import { createDispatcher } from "@fitzzero/quickdraw-core/server";
+import { log } from "./log";
+qd.createServer({ services, onCall: (record) => db.call.create({ data: record }) }); // here: \`onCall\` returns this call
+createDispatcher({ services, onCollectionRead: log });
+qd.createServer({
+  services,
+  onCall: function (record) {
+    if (record.outcome === "ok") return;
+    return db.call.create({ data: record }); // here
+  },
+  onCollectionReadStart: (read) => isOn && db.read.create({ data: read }), // here
+});
+`,
+      "apps/api/src/log.ts": `import { db } from "./db";
+export const log = (read) => save(read); // here: \`onCollectionRead\` returns this call
+const save = (read) => db.read.create({ data: read });
+`,
+    });
+  });
+
+  it("leaves a hook alone that returns nothing, is async or only logs", () => {
+    expectPlaces(
+      hookReturnsQuery,
+      `import { createServer } from "node:http";
+const records: unknown[] = [];
+qd.createServer({ services, onCall: (record) => { void db.call.create({ data: record }); } });
+qd.createServer({ services, onCall: async (record) => await db.call.create({ data: record }) });
+qd.createServer({ services, onCall: async (record) => db.call.create({ data: record }) });
+const count = (record) => { records.push(record); };
+qd.createServer({ services, onCall: (record) => count(record) });
+qd.createServer({ services, onCall: (record) => console.log(record) });
+qd.createServer({ services, onCall: (record) => records.push(record) });
+qd.createServer({ services, onCall: (record) => { rows.map((row) => { return db.a.create(row); }); } });
+qd.createServer({ services, onFlush: (flush) => db.flush.create({ data: flush }) });
+createServer({ onCall: (record) => db.call.create({ data: record }) });
+`,
+    );
+  });
+});

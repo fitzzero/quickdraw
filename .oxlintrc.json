@@ -54,6 +54,7 @@
     "**/fixtures/v4-app/**",
     "**/fixtures/v4-app.expected/**",
     "**/fixtures/v5-app/**",
+    "**/fixtures/v5-app.done/**",
     "**/guide-v4/**",
     "**/.test-output/**"
   ]

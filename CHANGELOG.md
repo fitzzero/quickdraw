@@ -1,6 +1,8 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+All notable changes to this project will be documented in this file. An entry that
+ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
+places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
@@ -17,7 +19,8 @@ All notable changes to this project will be documented in this file.
   with GitHub three, so a person waits on the provider for 20 seconds at most,
   30 with GitHub. `fetch` is now called with a `signal`: an app's test that
   compares its exact options has to allow it, and a replaced `fetch` that
-  ignores it has no limit.
+  ignores it has no limit. (note: none, a test that compares the options of
+  `fetch` fails by itself)
 
 ### Codemod
 
@@ -32,8 +35,16 @@ All notable changes to this project will be documented in this file.
   exit code 0 for nothing, 3 for something. `--to` names a version, also one that
   isn't the newest, `--dry-run` and `--check` write nothing, and `--from <folder>`
   takes packed packages, which is how an app tries a version that isn't released
-  yet. The upgrade notes it reads that list from are still to be written. Until
-  then it says so, and the changelog has to be read.
+  yet.
+- **`upgrade` knows what the releases since 5.0.0 ask of an app.** Some of it
+  came to light one start of the server at a time: a second method without
+  `rowless` only once the first one had it. The command reads the app's code and
+  lists every place at once. It has 18 upgrade notes, for the changes that made
+  apps do work and for those that the code shows for certain. Two of them it does
+  itself: `share: "caller"` on a kit's method, and `connectionStateRecovery` taken
+  out. It never writes `rowless`, `requires`, `reads` or `editable`, which decide
+  who may do what. Where the code doesn't show enough to be sure, the list says
+  that too. An entry in this file that ends with `(note: <id>)` has such a note.
 
 ### Releasing
 
@@ -48,34 +59,39 @@ All notable changes to this project will be documented in this file.
 - **`quickdraw-skills link --check` reports one more link**,
   `.claude/hooks/no-bare-bun.mjs`, as missing until it is committed. Run
   `quickdraw-skills link` and commit it (Docs and skills:
-  "`@fitzzero/quickdraw-skills` ships a hook").
+  "`@fitzzero/quickdraw-skills` ships a hook"). (note: none, `upgrade` makes the
+  link itself)
 - **`CallRecord` has a new required field, `stages`** (Server: "A call's
   record says where its time went"). An app's test that builds a `CallRecord`
   by hand adds it, or no longer compiles. The same goes for a test that builds
-  a `SharedData`, which has a new `bytes()`.
+  a `SharedData`, which has a new `bytes()`. (note: call-record-stages)
 - **A slow call's log message has more at its end.** It names what took
   longest, `cardService.list ok in 1240 ms (handler 1190 ms)`, so a log search
   or an alert that expects the line to end after `ms` finds none. Every call's
-  log entry has `stages` too.
+  log entry has `stages` too. (note: none, a log search or an alert is not in
+  the app's code)
 - **A slow batch of live updates logs a warning.** A batch whose own time
   passes `slowMs` logs one (`category: "quickdraw.flush"`), without an
   `onFlush` hook too, and the batches it held up log none (Server: "`onFlush`
   reports each batch of live updates"). When batches wait longer than `slowMs`
-  and none was slow, one warning says that.
+  and none was slow, one warning says that. (note: none, only a running server
+  shows a slow batch)
 - **`queueMs` holds the wait of a query that was cancelled in the queue.** A
   query cancelled while it waited for a slot said 0, and so did a collection
-  read whose socket left.
+  read whose socket left. (note: none, an app that reads the field has nothing
+  to change)
 - **An async hook that rejects no longer ends the process.** What `onCall`,
   `onCollectionReadStart` and `onCollectionRead` threw was logged and
   ignored, but nobody heard what their promise rejected with. That is logged
-  and ignored too now, as it is for `onFlush`.
+  and ignored too now, as it is for `onFlush`. (note: none, an app has nothing
+  to change for it)
 - **A hook that returns a Prisma query now runs it,** in an app that turns
   nothing new on too. To hear a rejection, the server calls `then` on what a
   hook returns, and a Prisma query does nothing until somebody does. So
   `onCall: () => db.task.create(...)` wrote nothing before and writes a row
   for each call now. `onCollectionReadStart` and `onCollectionRead` do the
   same for each read. A hook that is not meant to write must not return the
-  query.
+  query. (note: hook-returns-query)
 
 ### Server
 
@@ -189,7 +205,7 @@ All notable changes to this project will be documented in this file.
   `oxlint.base.jsonc` lifts `max-lines`, `max-lines-per-function` and
   `import/max-dependencies` for React components (`*.tsx`, `*.jsx`) only,
   no longer for every file under `apps/web`. Run `quickdraw-lint baseline`
-  to adopt the new reports without fixing them first.
+  to adopt the new reports without fixing them first. (note: web-size-budgets)
 - **`import/no-duplicates` and `import/no-cycle` warn** in the base config.
   `import/no-cycle` ignores cycles of `import type` alone.
 - **`quickdraw-lint baseline` takes `--type-aware`**, `--type-check` and
@@ -205,6 +221,7 @@ All notable changes to this project will be documented in this file.
   admin may change, or write `editable: []` when there are none. A spread
   or options built elsewhere are left alone, and so are tests. The base
   config warns; `oxlint.template.jsonc` makes it an error.
+  (note: admin-editable)
 
 ### Docs and skills
 
@@ -382,7 +399,7 @@ exemptKinds: ["agent"] } })` never counts a socket whose principal is of
 What an app on 5.1.3 checks, each with the entry below that says more:
 
 - `socketOptions.retries` is a `TypeError`, unless it is `0` (Client:
-  "`socketOptions` refuses Socket.IO's `retries`").
+  "`socketOptions` refuses Socket.IO's `retries`"). (note: socket-retries)
 - An HTTP call whose `authenticate` or `loadServiceAccess` throws anything
   but a `QuickdrawError` `UNAUTHENTICATED` or `FORBIDDEN` is answered
   `INTERNAL` (500), not 401 (Server: "an HTTP call whose `authenticate`
@@ -394,6 +411,7 @@ What an app on 5.1.3 checks, each with the entry below that says more:
   Streamable HTTP transport, and GET and DELETE there 405, so an app's own
   `/mcp` handler mounted after it no longer gets them (Server:
   "`createMcpHttpRouter` serves MCP's Streamable HTTP transport").
+  (note: own-mcp-route)
 - `access.cacheMs` needs the storage adapter's `onWrite`, or
   `createDispatcher` throws a `TypeError` (Server: "With `cacheMs`, a check
   later in the same call sees the call's own access writes").
@@ -449,6 +467,7 @@ What an app on 5.1.3 checks, each with the entry below that says more:
   before `$session({ isKnown: true })`, and the same user known again after
   `isKnown: false` reads its queries again, which `calls` counts (Testing:
   "The mock client follows its session as the real client does").
+  (note: mock-session)
 
 ### Client
 
@@ -1490,7 +1509,7 @@ room)` and `onHostChange(connection, listener)` on `./client` say who
   where its writes need reach no subscriber. A `db` declared
   `PrismaClient` (a lazy `Proxy`, say) carries no mark either: declare it
   `Tracked<PrismaClient>` to pass it to a `Tracked` or
-  `TrackedTransaction` helper.
+  `TrackedTransaction` helper. (note: tracked-type)
 - **A job can count a stream's subscribers.**
   `await qd.stream(contract, name).subscribers(scope)` (`subscribers()` for
   a global stream; also on `server.stream` and `dispatcher.stream`)
@@ -1638,7 +1657,7 @@ already been declared`), lint found 15 more `no-redeclare` and
   `scope` form. The read/write kit's `create`, `update`, `delete` and
   `reorder` stay exempt. The codemod now writes `rowless: true` (marked)
   where a 4.x `resolveEntryId` named another key of a payload that also has
-  `id`.
+  `id`. (note: rowless-methods)
 - A method takes a new option, `claims`, and `ServiceMethod` gains
   `claims`.
 - **An `authenticate` that `socketAuth` did not make no longer finds the
@@ -1689,7 +1708,7 @@ already been declared`), lint found 15 more `no-redeclare` and
   who asks.** `defineService` throws for `"all"` on the read/write kit's
   `list` and `getMany`, `search`, the sharing kit's `listShares` and
   `listMembers`, and the admin kit's `adminList` and `adminGet`: use
-  `share: "caller"`.
+  `share: "caller"`. (note: kit-share-all)
 - In development, an app handler of a `share: "all"` run that reads
   `ctx.principal`, `ctx.services` or `ctx.mcp` logs
   `[quickdraw:shared-principal]`, and a strict test app fails that call
@@ -1775,6 +1794,7 @@ already been declared`), lint found 15 more `no-redeclare` and
 connectionStateRecovery } })` throws a `TypeError` at startup, and
   `SocketOptions` no longer accepts the key: a recovered socket skipped
   authentication. quickdraw clients resume by revision on every reconnect.
+  (note: connection-recovery)
 - **A watch or stream subscribe that loses access while it is answered is
   refused.** A `qd:watch` or `qd:stream:sub` whose access an access change
   took while it was authorized answers `FORBIDDEN` instead of joining. A
@@ -1803,6 +1823,7 @@ connectionStateRecovery } })` throws a `TypeError` at startup, and
   mounts nothing (logging an error), when `NODE_ENV` is anything else,
   unset included: set `NODE_ENV=development`. The server warns at startup
   while `devCredentials` is on, and mounting the mock logs a warning.
+  (note: dev-sign-in-env)
 - **Sockets end when their session expires.** A socket `socketAuth`
   authenticated is disconnected (`io server disconnect`, no automatic
   reconnect) when its session expires; `recordSocketSession(socket,
@@ -1872,7 +1893,7 @@ sessionId, expiresAt)` does the same for an app's own `authenticate`.
   logs `[quickdraw:channel-without-requires]` when the server starts, and a
   test app made with `strictWarnings` fails to start until the channel
   gets a `requires` or `access: "authenticated"` (which delivers as
-  before).
+  before). (note: channel-requires)
 - **A scoped stream's room is a function of its scope.** A scoped stream
   with `access: { room: "name" }` or `{ room: { prefix } }` fails at
   `defineContract`, by type and when it runs; it takes `(scope) => room`.
@@ -1892,7 +1913,7 @@ sessionId, expiresAt)` does the same for an app's own `authenticate`.
   carrying an `Origin` header gets 403 unless
   `createMcpHttpRouter({ allowedOrigins })` lists its origin; a page that
   calls `/mcp/invoke` must be listed. `allowedHosts` optionally refuses
-  other `Host` names.
+  other `Host` names. (note: mcp-origins)
 - **MCP queries over HTTP share one lane per caller.** Per bearer token,
   per user without a token, or per address when anonymous (an IPv6 address
   by its /56): a busy agent can see `RATE_LIMITED`, and the development
@@ -1917,7 +1938,7 @@ sessionId, expiresAt)` does the same for an app's own `authenticate`.
   `cluster.keyPrefix`** (`"quickdraw"` by default) instead of `"socket.io"`.
   The deploy that upgrades a cluster splits old and new nodes unless it
   passes `keyPrefix: "socket.io"` for that deploy (docs/deploying.md,
-  "Deployments sharing a Valkey").
+  "Deployments sharing a Valkey"). (note: redis-key-prefix)
 - **Nodes log events from other deployments and older nodes.** An event of
   another `cluster.keyPrefix` is answered and ignored, with one error; an
   event without a deployment (a node of an earlier version, during a rolling
@@ -1959,7 +1980,7 @@ sessionId, expiresAt)` does the same for an app's own `authenticate`.
   disconnected for flooding a channel now looks signed out, where before
   it was silently disconnected (Socket.IO never reconnected it; a reload
   signs back in while the session lives). A dropped transport or a
-  `qd:rotate` keeps everything, as before.
+  `qd:rotate` keeps everything, as before. (note: session-ended-screen)
 - **Presence across nodes is a request answered with user ids.** A node
   asks the others with `quickdraw:presence` instead of reading their
   sockets. During a rolling deploy from an earlier version, whose nodes
@@ -2528,12 +2549,13 @@ Fixes from the independent review of 5.0.0 after the farseer migration
   for each service whose policy is, or combines in `anyOf`, a `resolver`
   that declares no `reads`, and a test app made with `strictWarnings`
   fails to start. Declare what the levels depend on, or `reads: "none"`.
+  (note: resolver-reads)
 - **A GitHub Codespaces origin is refused** wherever `validateRedirectOrigin`
   decides: an app's own CORS, cookie or MCP origin check that calls it, and
   the mock provider's redirect URIs. `allowCodespaces` is accepted and
   ignored, so code that passes it still compiles; an app that wants a
   Codespace lists a pattern in `allowedPatterns`. The auth routes kit
-  already refused them.
+  already refused them. (note: codespaces-origin)
 - The admin kit's `editable` is opt-in: without it, the kit writes what it
   wrote in 5.0.0.
 

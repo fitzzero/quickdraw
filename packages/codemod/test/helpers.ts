@@ -19,9 +19,13 @@ import { fileURLToPath } from "node:url";
 import { Node, Project } from "ts-morph";
 import { MARKER } from "../src/markers";
 
-/** The 4.1 fixture app, its expected output, the 5.x one, and where the copies go. */
+/**
+ * The 4.1 fixture app, its expected output, the 5.x one, what a person changes in that
+ * one after an upgrade, and where the copies go.
+ */
 export const FIXTURE = fileURLToPath(new URL("fixtures/v4-app", import.meta.url));
 export const FIXTURE_V5 = fileURLToPath(new URL("fixtures/v5-app", import.meta.url));
+export const DONE_V5 = fileURLToPath(new URL("fixtures/v5-app.done", import.meta.url));
 export const EXPECTED = fileURLToPath(new URL("fixtures/v4-app.expected", import.meta.url));
 export const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 export const REPO = join(PACKAGE, "..", "..");

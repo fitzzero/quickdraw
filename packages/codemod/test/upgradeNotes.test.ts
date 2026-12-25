@@ -1,18 +1,18 @@
 // What `quickdraw-codemod upgrade` does with upgrade notes, on notes of its own:
 // which ones it shows for which versions, the edits it makes and formats, and what
-// it lists for a person, with file and line. The notes that ship are in
-// src/upgrade/notes.ts.
+// it lists for a person, with file and line. The notes that ship have tests of their
+// own (notes.test.ts, detectors.test.ts).
 
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PropertyAssignment, SyntaxKind } from "ts-morph";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UpgradeApp } from "../src/upgrade/app";
-import { type Finding, NOTES, type UpgradeNote } from "../src/upgrade/notes";
+import type { Finding, UpgradeNote } from "../src/upgrade/notes";
 import type { NoteBook } from "../src/upgrade/plan";
 import { noteVersions } from "../src/upgrade/versions";
-import { removeCopies, REPO } from "./helpers";
-import { appTree, git, rewrite, runUpgrade, upgradeApp } from "./upgradeApp";
+import { removeCopies } from "./helpers";
+import { appTree, formattedApp, git, rewrite, runUpgrade, upgradeApp } from "./upgradeApp";
 
 afterAll(() => {
   removeCopies();
@@ -128,19 +128,6 @@ function left(out: string): string[] {
   return [...list.matchAll(/^### .*\(`([a-z-]+)`, /gmu)].map((match) => match[1] ?? "");
 }
 
-/** An app with the repository's oxfmt installed, and `config` as its .oxfmtrc.json. */
-function formattedApp(label: string, config = "{}\n"): string {
-  const root = upgradeApp(label, (app) => {
-    writeFileSync(join(app, ".oxfmtrc.json"), config);
-  });
-  mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
-  symlinkSync(
-    join(REPO, "node_modules", ".bin", "oxfmt"),
-    join(root, "node_modules", ".bin", "oxfmt"),
-  );
-  return root;
-}
-
 describe("the notes an upgrade shows", () => {
   it("are those that came after the app's version, up to the target, the oldest first", () => {
     const root = upgradeApp("notes-range");
@@ -206,6 +193,16 @@ describe("the notes an upgrade shows", () => {
     const { out } = runUpgrade(root, ["--check"], book({ ...recovery, fix: () => undefined }));
     const places = [...out.matchAll(/^- \[ \] `([^`]+)`/gmu)].map((match) => match[1]);
     expect(places.toSorted()).toEqual(["apps/api/test/task.test.ts:6", "apps/web/src/new.ts:1"]);
+  });
+
+  it("name a place once, also when a note comes to it in two ways", () => {
+    const root = upgradeApp("notes-once");
+    const detect = (app: UpgradeApp): Finding[] => [
+      ...editable.detect(app),
+      ...editable.detect(app),
+    ];
+    const { out } = runUpgrade(root, ["--check"], book({ ...editable, detect }));
+    expect(out.match(/^- \[ \] .*$/gmu)).toHaveLength(1);
   });
 
   it("need an entry in the changelog, and never drop out in silence", () => {
@@ -332,11 +329,14 @@ describe("the edits of an upgrade", () => {
     const notes = book(recovery, broken);
     const edited =
       "Would edit `apps/api/src/index.ts`, `apps/api/test/task.test.ts` (note `recovery`)";
+    const why = 'quickdraw-codemod: the edit of the note "share" failed, so do it by hand: no\n';
     const dry = runUpgrade(root, ["--dry-run"], notes);
     expect(left(dry.out)).toEqual(["share"]);
     expect(dry.out.match(/^- Would edit .*$/gmu)).toEqual([`- ${edited}`]);
-    const { code, out } = runUpgrade(root, [], notes);
+    expect(dry.err).toBe(why);
+    const { code, out, err } = runUpgrade(root, [], notes);
     expect(code).toBe(3);
+    expect(err).toContain(why);
     expect(left(out)).toEqual(["share"]);
     expect(out.match(/^- Edited .*$/gmu)).toEqual([`- ${edited.replace("Would edit", "Edited")}`]);
     expect([...appTree(root).values()].join("\n")).not.toContain("half()");
@@ -365,14 +365,5 @@ describe("the edits of an upgrade", () => {
     expect(code).toBe(3);
     expect(out).toContain("### `oxfmt apps/api/src/index.ts apps/api/test/task.test.ts` failed");
     expect(err).toContain("oxfmt apps/api/src/index.ts apps/api/test/task.test.ts failed:\n");
-  });
-});
-
-describe("the notes that ship", () => {
-  it("each have an id of their own and an entry in the changelog", () => {
-    const versions = noteVersions(readFileSync(join(REPO, "CHANGELOG.md"), "utf8"));
-    const ids = NOTES.map(({ id }) => id);
-    expect(new Set(ids).size).toBe(ids.length);
-    expect(ids.filter((id) => versions[id] === undefined)).toEqual([]);
   });
 });

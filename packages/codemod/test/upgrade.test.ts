@@ -87,7 +87,7 @@ describe("an upgrade", () => {
         `- Set 5.1.6 in ${MANIFESTS.map((file) => `\`${file}\``).join(", ")}`,
         "- Installed it and ran `quickdraw-skills link` and `bun run docs:generate`",
         "",
-        "This version of the command has no upgrade notes, so only the changelog says what is left to do.",
+        "Nothing in the app's code is left to do by hand.",
         "",
         "Everything that changed, also what no code can show: https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md",
         "",
@@ -341,6 +341,16 @@ describe("an upgrade refuses", () => {
     );
   });
 
+  it("a folder of the repository that has no package.json, and names the one to give", () => {
+    const root = upgradeApp("refuse-folder");
+    const folder = join(root, "apps");
+    expect(runUpgrade(folder)).toMatchObject({
+      code: 1,
+      out: "",
+      err: `quickdraw-codemod: there is no package.json in ${folder}. Name the root of the app's repository.\n`,
+    });
+  });
+
   it("a folder that is in no git repository, or not there", () => {
     const folder = join(tmpdir(), `quickdraw-upgrade-${String(process.pid)}`);
     expect(runUpgrade(folder).err).toBe(`quickdraw-codemod: there is no folder ${folder}\n`);
@@ -461,7 +471,7 @@ describe("the heap", () => {
     const root = upgradeApp("heap");
     expect(relaunchHeap(["upgrade", root])).toBeUndefined();
     // Without packages/ui, which has no quickdraw entry, declarations and generated code.
-    expect(relaunchHeap(["upgrade", root, "--heap", "4096"])).toEqual({ heap: 4096, files: 8 });
+    expect(relaunchHeap(["upgrade", root, "--heap", "4096"])).toEqual({ heap: 4096, files: 19 });
     expect(relaunchHeap(["upgrade", join(root, "nowhere"), "--heap", "4096"])).toBeUndefined();
   });
 });
