@@ -933,12 +933,26 @@ export function useEnded() {
 }
 `,
     });
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: gate,
+      "apps/web/src/ended.ts": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+export const useEnded = () => useQuickdraw().status === "refused";
+`,
+    });
     // Its own hook hands the session on
     expectPlaces(sessionEndedScreen, {
       [WEB]: `import { useSession } from "./useSession";
 export function Gate() {
   const { isKnown, status } = useSession();
   return isKnown ? <p /> : <p>{status}</p>;
+}
+`,
+    });
+    // A component that gets the session
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `import type { QuickdrawSession } from "@fitzzero/quickdraw-core/client";
+export function Gate({ session }: { session: QuickdrawSession }) {
+  return session.isKnown ? <p /> : <p>{session.status}</p>;
 }
 `,
     });
@@ -1356,6 +1370,28 @@ export const taskService = qd.defineService(taskContract, {
     });
   });
 
+  it("finds a helper that is a member of an object or a module", () => {
+    expectPlaces(trackedType, {
+      "packages/db/src/index.ts": db,
+      "apps/api/src/tasks.ts": `import type { Prisma } from "@prisma/client";
+export async function bump(tx: Prisma.TransactionClient) { await tx.task.update({ where }); } // here
+export async function drop(tx: Prisma.TransactionClient) { await tx.task.delete({ where }); }
+`,
+      [API]: `import type { PrismaClient } from "@prisma/client";
+import { db, prisma } from "@project/db";
+import * as tasks from "./tasks";
+const own = {
+  add: async (client: PrismaClient) => { await client.task.create({ data }); }, // here
+  async remove(client: PrismaClient) { await client.task.delete({ where }); }, // here
+};
+await db.$transaction(async (tx) => { await tasks.bump(tx); });
+await own.add(db);
+await own.remove(db);
+await tasks.drop(prisma);
+`,
+    });
+  });
+
   it("leaves helpers alone that only read, that get the untracked client, or have the type", () => {
     expectPlaces(trackedType, {
       "packages/db/src/index.ts": db,
@@ -1483,6 +1519,25 @@ app.use("/mcp", (req, res, next) => { next(); });
     expectPlaces(ownMcpRoute, 'app.post("/mcp", handle);\n');
   });
 
+  it("finds a router of the app's on the same path", () => {
+    expectPlaces(ownMcpRoute, {
+      [API]: `${router}import { mcp, routes } from "./mcp";
+app.use(createMcpHttpRouter({ registry }));
+app.use("/mcp", mcp); // here: \`use("/mcp")\`
+app.use("/mcp", routes()); // here
+app.use("/mcp", limiter());
+`,
+      "apps/api/src/mcp.ts": `import express, { Router } from "express";
+export const mcp = express.Router();
+export function routes() {
+  const router = Router();
+  router.post("/", handle);
+  return router;
+}
+`,
+    });
+  });
+
   it("says so when the code doesn't show the router's path", () => {
     expectPlaces(
       ownMcpRoute,
@@ -1574,11 +1629,22 @@ render(<qd.$Provider session={{ isKnown: false }}><Page /></qd.$Provider>); // h
     });
   });
 
+  it("says so when a mock's session gets it from somewhere else", () => {
+    expectPlaces(mockSession, {
+      "apps/web/src/page.test.tsx": `${mock}const isKnown = false;
+createMockClient(contracts, { session: { isKnown } }); // here
+export const show = (isKnown: boolean) => createMockClient(contracts, { session: { isKnown } }); // here: when it's \`false\`
+export const useSession = (isKnown: boolean) => ({ userId, isKnown });
+`,
+    });
+  });
+
   it("has no doubt where the code shows the mock", () => {
     for (const code of [
       "createMockClient(contracts, { session: { isKnown: false } });",
       "createMockClient(contracts).$session({ isKnown: false });",
       "render(<mock.$Provider session={{ isKnown: false }} />);",
+      "const isKnown = false;\ncreateMockClient(contracts, { session: { isKnown } });",
     ]) {
       const files = { "apps/web/src/a.test.tsx": `${mock}createMockClient(contracts);\n${code}\n` };
       expect(mockSession.detect(noteApp(files))).toHaveLength(1);
@@ -1699,6 +1765,10 @@ const list: readonly CallRecord[] = [
   { ...base }, // here: unless something spread into it has it
 ];
 const make = (more: Partial<CallRecord>): CallRecord => ({ service: "s", ...more, stages });
+const rows: Array<CallRecord> = [{ service: "s" }]; // here
+const load = async (): Promise<CallRecord> => ({ service: "s" }); // here
+const names: Map<string, CallRecord> = new Map();
+const part: Partial<CallRecord> = { service: "s" };
 function shared(): SharedData {
   return { value: 1 }; // here: a \`SharedData\` without \`bytes\`
 }

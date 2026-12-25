@@ -3,7 +3,7 @@
 import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { callsOf, filesWith } from "../code/quickdraw";
-import { isFunction, optionOf, plain, textOf, valueOf } from "../code/values";
+import { isFunction, optionOf, plain, resultOf, textOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The methods of Express that give a path to a handler. */
@@ -86,16 +86,18 @@ function routersOf(app: UpgradeApp): Router[] {
 }
 
 /**
- * Whether `route` answers. A rate limiter or a sign-in check, which `use` takes for
- * the same path, passes on to the next one: only a function written with fewer than
- * three parameters can't.
+ * Whether `route` answers. A rate limiter or a sign-in check, which `use` takes for the
+ * same path, passes on to the next one. A router of the app's doesn't, nor does a function
+ * that is written with fewer than three parameters.
  */
 function answers(app: UpgradeApp, { call, method }: Route): boolean {
   if (method !== "use") {
     return true;
   }
-  const handler = valueOf(app, call.getArguments().at(-1));
-  return isFunction(handler) && handler.getParameters().length < 3;
+  const handler = resultOf(app, call.getArguments().at(-1));
+  return Node.isCallExpression(handler)
+    ? /(?:^|\.)Router$/u.test(handler.getExpression().getText())
+    : isFunction(handler) && handler.getParameters().length < 3;
 }
 
 /** Whether the two paths can be the same. They surely are with the same text, or the same name for one. */
