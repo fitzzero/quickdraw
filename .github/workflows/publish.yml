@@ -198,6 +198,8 @@ jobs:
           tell() {
             title="Release $VERSION needs a person to bring it back to dev"
             body="$RUNNER_TEMP/issue.md"
+            # Nothing when dev was never fetched.
+            findings="$(grep -s '^carry-release:' "$log" || true)"
             {
               echo "@$GITHUB_REPOSITORY_OWNER $VERSION is released, but it is not right on \`dev\` yet: $1."
               echo
@@ -206,10 +208,12 @@ jobs:
               echo "3. Merge it **with a merge commit, not a squash**, before the next release."
               echo "4. Close this issue."
               echo
-              echo "What the job found:"
-              echo
-              grep '^carry-release:' "$log" | sed 's/^/    /' || true
-              echo
+              if [ -n "$findings" ]; then
+                echo "What the job found:"
+                echo
+                printf '%s\n' "$findings" | sed 's/^/    /'
+                echo
+              fi
               echo "[The run]($repository/actions/runs/$GITHUB_RUN_ID) · [docs/releasing.md]($repository/blob/dev/docs/releasing.md#bringing-the-release-back-to-dev)"
             } > "$body"
             # The list, not the search: the search index lags behind.

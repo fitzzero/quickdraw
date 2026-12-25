@@ -42,5 +42,8 @@ Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `chore:`.
 
 ## Publishing
 
-The owner publishes. Do not bump versions for release, push tags or run
-`npm publish` in a pull request.
+The owner publishes. Do not push tags or run `npm publish`, and do not bump
+versions in a pull request, with one exception: the one that brings a breaking
+change bumps the major, once the owner decided on it. Write a CHANGELOG entry
+under `## [Unreleased]`: its heading decides the version of the next release
+([docs/releasing.md](docs/releasing.md#releasing-a-version)).

@@ -15,9 +15,9 @@
 #
 # How far it bumps is what the CHANGELOG says under `## [Unreleased]`: a minor
 # when `### Behavior changes` has an entry, else a patch, so a patch never
-# changes anything for an app. It refuses to release what the changelog says is
-# breaking, or what stands where an app would miss it: docs/releasing.md has
-# the rule. An entry is a line that starts with `- `.
+# changes anything for an app. scripts/changelog.mjs reads it, and refuses what
+# is breaking, what stands where an app would miss it, and what it can't read:
+# docs/releasing.md has the rule.
 #
 # rallycry/conveyor's scripts/auto-tag-release.sh is the same idea with the
 # version in the git tag alone, so that its pull request branches never carry
@@ -32,10 +32,12 @@
 # disagree.
 #
 # Usage:
-#   bash scripts/auto-release.sh [--published] [--write] [--date <YYYY-MM-DD>]
+#   bash scripts/auto-release.sh [--published | --by-tag] [--write] [--date <YYYY-MM-DD>]
 #
 #   --published  the version in the repository is already on npm. The caller
 #                asks the registry; this script never reaches the network.
+#   --by-tag     take the version as published when its core-v tag exists: what
+#                CI knows, so that a pull request hears what `main` would say.
 #   --write      apply the bump it decides on (only `action=bump` has one).
 #   --date       the date an auto-bump writes into the CHANGELOG heading
 #                (default: today, UTC).
@@ -91,18 +93,20 @@ note() {
 }
 
 published=0
+by_tag=0
 write=0
 date_iso=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --published) published=1 ;;
+    --by-tag) by_tag=1 ;;
     --write) write=1 ;;
     --date)
       shift
       date_iso="${1:-}"
       [ -n "$date_iso" ] || fail "--date needs a date"
       ;;
-    *) fail "unknown argument '$1' (expected --published, --write or --date)" ;;
+    *) fail "unknown argument '$1' (expected --published, --by-tag, --write or --date)" ;;
   esac
   shift
 done
@@ -136,50 +140,33 @@ if ! [[ "$version" =~ $semver ]]; then
   fail "'$version' is not a semantic version (MAJOR.MINOR.PATCH with an optional -prerelease)"
 fi
 
-# section <version>: the lines of the CHANGELOG on stdin under
-# `## [<version>]`, the heading included. Nothing when it has no such section.
-section() {
-  awk -v heading="## [$1]" '/^## / { inside = (index($0, heading) == 1) } inside'
-}
+# The changelog is read by a file of its own: `next <version>` prints the size
+# of the release after <version>, `own <version>` checks one that is not out.
+changelog="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/changelog.mjs"
 
-# entries <pattern>: how many entries the section on stdin has under the `### `
-# headings that match, in any case.
-entries() {
-  awk -v heading="^### ($1)" '
-    /^### / { on = (tolower($0) ~ heading) }
-    on && /^- / { n++ }
-    END { print n + 0 }
-  '
-}
-
-# Both spellings: the other one would ship a behaviour change as a patch.
-BEHAVIOR='behaviou?r'
-
-unreleased="$(section Unreleased < CHANGELOG.md)" || fail "could not read CHANGELOG.md"
-current="$(section "$version" < CHANGELOG.md)" || fail "could not read CHANGELOG.md"
+anchor="core-v$version"
+tagged=0
+if git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
+  tagged=1
+fi
+if [ "$by_tag" -eq 1 ]; then
+  published="$tagged"
+fi
 
 # `action=publish`: the version in the repository is not on npm, so it is the
 # release, whatever changed. It ships as it is, so its changelog has to be right
 # already.
 if [ "$published" -eq 0 ]; then
-  case "$version" in
-    *-* | *.0) ;;
-    *)
-      if [ "$(entries "$BEHAVIOR|breaking|upgrading" <<< "$current")" -gt 0 ]; then
-        fail "$version is a patch, and its CHANGELOG section says that it changes something for apps: bump it to the next minor or major by hand on dev (docs/releasing.md)"
-      fi
-      ;;
-  esac
-  if grep -q '^- ' <<< "$unreleased"; then
-    fail "$version is not on npm yet and ships as it is: move the entries under '## [Unreleased]' in CHANGELOG.md to '## [$version]'"
+  if [ "$tagged" -eq 1 ]; then
+    fail "npm does not show $version, but $anchor exists, so it is out: run this again when npm answers (it can take a few minutes to show a new version)"
   fi
+  node "$changelog" own "$version" || fail "$version can't be released with this changelog"
   note "$version is not on npm yet: publishing the version the repository is at."
   printf 'action=publish\nversion=%s\nprevious=%s\nanchor=\nchanged=0\nsize=\n' "$version" "$version"
   exit 0
 fi
 
-anchor="core-v$version"
-if ! git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
+if [ "$tagged" -eq 0 ]; then
   # Conveyor seeds a baseline tag on its first run for the same reason: with
   # nothing to diff against, republishing is the only other guess, and it is
   # the wrong one. The workflow tags this release, and the next push to `main`
@@ -190,18 +177,13 @@ if ! git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
   exit 0
 fi
 
-# A card that was in progress during the release can merge its entry under the
-# version that is already out, without a conflict. The size would miss it, and
-# so would the readers of the next release. Counted, not compared: somebody may
-# correct a released entry later. A release that shipped without a section has
-# nothing to count against.
-shipped="$(git show "$anchor:CHANGELOG.md" | section "$version")" || fail "could not read the CHANGELOG of $anchor"
-if [ -n "$shipped" ] \
-  && [ "$(grep -c '^- ' <<< "$current")" -gt "$(grep -c '^- ' <<< "$shipped")" ]; then
-  note "'## [$version]' in CHANGELOG.md has more entries than $version shipped with. Not in $anchor:"
-  grep '^- ' <<< "$current" | grep -vxF -f <(grep '^- ' <<< "$shipped") | sed 's/^/auto-release:   /' >&2 || true
-  fail "$version is out: move the entries it did not ship with under '## [Unreleased]'"
-fi
+# Also when nothing is released: a pull request that only writes an entry has to
+# hear that it stands wrong, not the next one that changes source.
+size="$(node "$changelog" next "$version")" || fail "nothing can be released after $version with this changelog"
+case "$size" in
+  minor | patch) ;;
+  *) fail "scripts/changelog.mjs gave no size, but '$size'" ;;
+esac
 
 case "$version" in
   *-*)
@@ -229,23 +211,24 @@ if [ "$changed_count" -eq 0 ]; then
   exit 0
 fi
 
-# The size: what the changelog says this release changes for an app.
-if [ "$(entries breaking <<< "$unreleased")" -gt 0 ]; then
-  fail "'## [Unreleased]' has a breaking change, which is a major: bump it by hand on dev (docs/releasing.md)"
-elif [ "$(entries upgrading <<< "$unreleased")" -gt 0 ]; then
-  fail "'## [Unreleased]' has an 'Upgrading' heading: put its entries under '### Behavior changes', which decides the version"
-elif [ "$(entries "$BEHAVIOR" <<< "$unreleased")" -gt 0 ]; then
-  size=minor
-else
-  size=patch
-fi
-
 next="$(node -e '
   const [major, minor, patch] = process.argv[1].split(".").map(Number);
   process.stdout.write(
     process.argv[2] === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`,
   );
 ' "$version" "$size")" || fail "could not bump $version"
+
+# Published by hand from another ref, say: the release would publish nothing and
+# be green. CI only says so, because `dev` is a version behind while a release
+# waits for a person to bring it back.
+if git rev-parse --verify --quiet "refs/tags/core-v$next" > /dev/null 2>&1; then
+  taken="core-v$next exists already, so $next is out"
+  if [ "$by_tag" -eq 1 ]; then
+    note "$taken, and this branch does not have it yet."
+  else
+    fail "$taken: bring it to main, or bump past it by hand on dev (docs/releasing.md)"
+  fi
+fi
 
 note "$version is on npm and $changed_count shipped file(s) changed since $anchor:"
 printf '%s\n' "$changed" | sed 's/^/auto-release:   /' >&2
