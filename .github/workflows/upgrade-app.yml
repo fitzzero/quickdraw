@@ -1,0 +1,301 @@
+name: Upgrade an app
+
+# Brings a quickdraw release to an app as a pull request, with the upgrade already
+# done. An app calls it once a day from a workflow of its own; docs/releasing.md and
+# the quickdraw-upgrade skill have that caller. Apps call it at `@main`, so what is
+# changed here reaches all of them with the next release.
+#
+#   upgrade   runs `quickdraw-codemod upgrade`, hands over a patch and the notes
+#   merge     with `merge-patches`: merges the pull request of an earlier run when
+#             it is a patch release, has nothing left to do and its CI is green
+#   open      opens or updates the pull request, and starts the app's CI on it
+#   try       with `candidate`, instead of the other three: runs the app's own
+#             checks with quickdraw's unreleased `dev`, and opens nothing
+#
+# THE JOB THAT RUNS CODE OF PACKAGES CAN'T WRITE, AND THE JOBS THAT WRITE RUN NO CODE
+# OF PACKAGES OR OF THE APP. `upgrade` and `try` install and run with a read-only
+# token and no secret. `merge` and `open` get a patch from `upgrade` and use it with
+# git alone. Never trigger this with `pull_request_target`, and never hand it a
+# secret. packages/skills/test/upgrade-app.test.mjs holds the file to that.
+#
+# What the jobs do is in scripts/upgrade-app*.sh, with tests. A called workflow runs
+# in a checkout of its caller, so each job fetches the scripts of the commit that
+# this file is from (`job.workflow_sha`). What comes from outside reaches a script
+# through `env` only.
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: The branch that the pull request goes into
+        type: string
+        default: dev
+      to:
+        description: The version to upgrade to, or npm's name for one (latest, next)
+        type: string
+        default: latest
+      ci:
+        description: The app's CI, a file in .github/workflows with `workflow_dispatch`
+        type: string
+        default: ci.yml
+      merge-patches:
+        description: Merge a patch release by itself, once its CI is green and nothing is left to do
+        type: boolean
+        default: false
+      candidate:
+        description: Try quickdraw's unreleased dev in the app instead, and open nothing
+        type: boolean
+        default: false
+      steps:
+        description: With `candidate`, those of the scripts check, knip, build and test that the app has
+        type: string
+        default: check knip build test
+
+# One run at a time, so that the daily one and one by hand don't work on the same
+# branch. (`github` is the caller's here, so the group is the app's own.)
+concurrency:
+  group: quickdraw-upgrade-${{ inputs.candidate && 'candidate' || 'release' }}-${{ inputs.base }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  upgrade:
+    if: ${{ !inputs.candidate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      # Of the checkout, before any code of a package ran.
+      base-sha: ${{ steps.app.outputs.commit }}
+      changed: ${{ steps.upgrade.outputs.changed }}
+      version: ${{ steps.upgrade.outputs.version }}
+      size: ${{ steps.upgrade.outputs.size }}
+      left: ${{ steps.upgrade.outputs.left }}
+    steps:
+      # Beside each other, so that the app finds nothing of quickdraw's repository in
+      # the folders above it.
+      - id: app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - name: Upgrade the app
+        id: upgrade
+        env:
+          TO: ${{ inputs.to }}
+        run: bash workflow/scripts/upgrade-app.sh app "$RUNNER_TEMP/upgrade" "$TO" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Show what it says
+        run: cat "$RUNNER_TEMP/upgrade/notes.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.upgrade.outputs.changed == 'true'
+        with:
+          name: quickdraw-upgrade
+          path: |
+            ${{ runner.temp }}/upgrade/upgrade.patch
+            ${{ runner.temp }}/upgrade/notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # Before `open`, which could give the pull request a new commit, and that one would
+  # have no CI yet. When this job fails, `open` still runs: it finds out by itself
+  # what is there.
+  merge:
+    needs: upgrade
+    if: ${{ inputs.merge-patches && needs.upgrade.outputs.changed == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # how the CI went
+      contents: write # the merge, and deleting the branch
+      pull-requests: write
+    outputs:
+      merged: ${{ steps.merge.outputs.merged }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: app
+          fetch-depth: 0
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quickdraw-upgrade
+          path: upgrade
+
+      - name: Merge the pull request of an earlier run, if it is safe
+        id: merge
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ inputs.base }}
+          BASE_SHA: ${{ needs.upgrade.outputs.base-sha }}
+          LEFT: ${{ needs.upgrade.outputs.left }}
+          CI: ${{ inputs.ci }}
+        run: bash ../workflow/scripts/upgrade-app-merge.sh ../upgrade/upgrade.patch | tee -a "$GITHUB_OUTPUT"
+
+  open:
+    needs: [upgrade, merge]
+    if: ${{ !cancelled() && needs.upgrade.result == 'success' && needs.upgrade.outputs.changed == 'true' && needs.merge.outputs.merged != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # starting the CI
+      contents: write # the branch
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: app
+          fetch-depth: 0
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: quickdraw-upgrade
+          path: upgrade
+
+      - name: Open or update the pull request
+        working-directory: app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ inputs.base }}
+          BASE_SHA: ${{ needs.upgrade.outputs.base-sha }}
+          LEFT: ${{ needs.upgrade.outputs.left }}
+          CI: ${{ inputs.ci }}
+        run: bash ../workflow/scripts/upgrade-app-open.sh ../upgrade/upgrade.patch ../upgrade/notes.md
+
+  try:
+    if: ${{ inputs.candidate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      # What is tried, with the scripts that pack it and try it: those belong to it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: dev
+          path: quickdraw
+          # The commit of the last try, to compare with.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A cache never changes, so every try saves one of its own, and the newest one
+      # that starts with this name is found.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: last-try
+          key: quickdraw-candidate-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: quickdraw-candidate-${{ inputs.base }}-
+
+      - name: Whether there is something new to try
+        id: changed
+        env:
+          AGAIN: ${{ github.event_name == 'workflow_dispatch' }}
+        run: bash workflow/scripts/upgrade-app-try.sh changed quickdraw last-try/commit | tee -a "$GITHUB_OUTPUT"
+
+      - if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: quickdraw/.nvmrc
+          package-manager-cache: false
+
+      - if: steps.changed.outputs.run == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: quickdraw/package.json
+
+      - name: Pack quickdraw's dev
+        if: steps.changed.outputs.run == 'true'
+        run: bash quickdraw/scripts/pack-packages.sh quickdraw "$RUNNER_TEMP/tarballs"
+
+      # From here on the app's own versions.
+      - if: steps.changed.outputs.run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - if: steps.changed.outputs.run == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - name: Try it on the app
+        if: steps.changed.outputs.run == 'true'
+        env:
+          STEPS: ${{ inputs.steps }}
+        run: |
+          # Forget the last try: this one leaves its own, or none when it can't run.
+          rm -rf last-try
+          read -ra steps <<< "$STEPS"
+          bash workflow/scripts/upgrade-app-try.sh run quickdraw last-try/commit app "$RUNNER_TEMP/tarballs" "${steps[@]}"
+
+      - if: ${{ !cancelled() && steps.changed.outputs.run == 'true' && hashFiles('last-try/commit') != '' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: last-try
+          key: quickdraw-candidate-${{ inputs.base }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Keep what the steps printed
+        if: ${{ !cancelled() && steps.changed.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: quickdraw-candidate-logs
+          path: ${{ runner.temp }}/tarballs/logs

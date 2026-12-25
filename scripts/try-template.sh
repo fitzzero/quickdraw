@@ -26,7 +26,8 @@
 #
 #   install   `quickdraw-codemod upgrade --from <tarball dir>`, the packed one:
 #             what an app runs to try packages that aren't released
-#   generate  the skill links, the Prisma client and the API pages
+#   generate  the skill links, the Prisma client and the API pages (the scripts
+#             db:generate and docs:generate, where the app has them)
 #   check, knip, build, test
 #             the template's own scripts of these names
 #
@@ -158,10 +159,19 @@ upgrade() {
 
 generate() {
   local failed=0
+  # An app other than the template may have no skills, or not these scripts.
   # `prepare` makes the links, and --ignore-scripts skips it.
-  ./node_modules/.bin/quickdraw-skills link || failed=1
-  bun run db:generate || failed=1
-  bun run docs:generate || failed=1
+  if grep -q '"@fitzzero/quickdraw-skills"' package.json; then
+    ./node_modules/.bin/quickdraw-skills link || failed=1
+  fi
+  local script
+  for script in db:generate docs:generate; do
+    if jq -e --arg script "$script" '.scripts[$script]' package.json > /dev/null; then
+      bun run "$script" || failed=1
+    else
+      echo "try-template: the app has no script $script"
+    fi
+  done
   return "$failed"
 }
 
