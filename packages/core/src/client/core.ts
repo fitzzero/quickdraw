@@ -30,7 +30,7 @@ export {
   signInUrl,
   signOut,
   signOutEverywhere,
-  type AuthProviderInfo,
+  type AuthProviderInfo as SignInProviderInfo,
   type AuthRoutesTarget,
   type SignInUrlOptions,
 } from "./auth";
