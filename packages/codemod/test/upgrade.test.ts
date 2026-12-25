@@ -28,7 +28,9 @@ afterAll(() => {
 function locked(root: string): string[] {
   const text = appTree(root).get("bun.lock") ?? "";
   return [
-    ...new Set([...text.matchAll(/"@fitzzero\/quickdraw-\w+@([^"]+)"/gu)].map((it) => it[1] ?? "")),
+    ...new Set(
+      [...text.matchAll(/"@fitzzero\/quickdraw-\w+@([^"]+)"/gu)].map((match) => match[1] ?? ""),
+    ),
   ];
 }
 

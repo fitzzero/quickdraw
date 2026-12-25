@@ -94,13 +94,12 @@ export function withRanges(
   rangeOf: (entry: Entry) => string | undefined,
 ): string {
   // From the last to the first, so that the places of those before it stay right.
-  return entries
-    .toReversed()
-    .reduce(
-      (current, entry) =>
-        `${current.slice(0, entry.start)}${rangeOf(entry) ?? entry.range}${current.slice(entry.end)}`,
-      text,
-    );
+  return entries.toReversed().reduce((current, entry) => {
+    const range = rangeOf(entry);
+    return range === undefined
+      ? current
+      : `${current.slice(0, entry.start)}${JSON.stringify(range).slice(1, -1)}${current.slice(entry.end)}`;
+  }, text);
 }
 
 /** Whether an entry only points at another one: a catalog's, or a workspace of the app. */
