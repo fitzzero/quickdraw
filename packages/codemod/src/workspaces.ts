@@ -10,7 +10,13 @@ export function manifestOf(dir: string): Record<string, unknown> | undefined {
   if (!existsSync(manifest)) {
     return undefined;
   }
-  const parsed: unknown = JSON.parse(readFileSync(manifest, "utf8"));
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(manifest, "utf8"));
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    throw new Error(`quickdraw-codemod: ${manifest} is no valid JSON: ${why}`, { cause: error });
+  }
   return typeof parsed === "object" && parsed !== null
     ? (parsed as Record<string, unknown>)
     : undefined;

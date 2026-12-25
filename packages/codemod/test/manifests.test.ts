@@ -60,6 +60,16 @@ describe("an app's manifests", () => {
   });
 });
 
+describe("a manifest that can't be read", () => {
+  it("is named", () => {
+    const root = app("broken", undefined, []);
+    writeFileSync(join(root, "package.json"), '{ "name": "app", // the app\n}');
+    expect(() => manifestFiles(root)).toThrow(
+      `quickdraw-codemod: ${join(root, "package.json")} is no valid JSON: `,
+    );
+  });
+});
+
 describe("a manifest's quickdraw entries", () => {
   it("are in every field that holds ranges, and nowhere else", () => {
     const text = JSON.stringify(
