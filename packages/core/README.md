@@ -3342,7 +3342,9 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   a refusal stands until the next hello or `retry()` (which runs the call
   again at once on the current socket, and does nothing while there is
   none or `enabled` is false), `RATE_LIMITED` is tried again after its
-  backoff, and it never leaves the room itself.
+  backoff, and it never leaves the room itself. A join's answer always
+  comes before the events that arrived after it, so a list that the answer
+  sets and each event replaces stays at the newest.
   `connection.onHello(listener)` is the same hook without React.
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms

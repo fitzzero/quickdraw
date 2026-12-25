@@ -128,6 +128,20 @@ All notable changes to this project will be documented in this file.
   the hook's `command`, to
   `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`.
 
+### Fixed
+
+- **A call's answer reaches the app before the events that arrived after it.**
+  An app keeps a list from two sources: a join's answer sets it (`useJoin`'s
+  `onJoined`), and each event replaces it (`useEvent`). When one read of the
+  socket held both, the event's handler ran first and the older answer then
+  replaced its list, so a member who had just joined did not show. That could
+  happen on Node, in tests for example, and over Socket.IO's polling, which a
+  browser falls back to where WebSockets are blocked. An event now waits until
+  the caller of the answer before it has heard it, one macrotask as a rule, and
+  an answer waits for the events before it. This holds for `useJoin`, query and
+  mutation hooks, `.call()` and `call`. An event with no such answer before it
+  is handed over at once, as before.
+
 ## [5.1.6] - 2026-12-02
 
 ### Lint
