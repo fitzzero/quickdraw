@@ -3342,7 +3342,10 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   a refusal stands until the next hello or `retry()` (which runs the call
   again at once on the current socket, and does nothing while there is
   none or `enabled` is false), `RATE_LIMITED` is tried again after its
-  backoff, and it never leaves the room itself.
+  backoff, and it never leaves the room itself. `onJoined` runs before the
+  handlers of the events that arrived after the join's answer, so a list
+  that `onJoined` sets and each event replaces stays at the newest. A list
+  that an effect copies from `data` has no such order.
   `connection.onHello(listener)` is the same hook without React.
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms
@@ -5197,6 +5200,22 @@ guidance:
   },
 }
 ```
+
+## Upgrading
+
+`quickdraw-codemod upgrade` moves an app from one 5.x version to another. It sets
+the version in every `package.json`, installs it, links the skills and generates
+the API docs again. Then it prints what an app may have to do for the versions in
+between, but only what touches this one, with file and line:
+
+```bash
+bunx @fitzzero/quickdraw-codemod@latest upgrade .
+```
+
+`--dry-run` shows all of it first and writes nothing. A patch release changes
+nothing for an app. What a minor changes stands under "Behavior changes" in the
+[changelog](https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md). The command's options and exit codes are in
+[its README](https://github.com/fitzzero/quickdraw/blob/main/packages/codemod/README.md).
 
 ## Migrating from 4.x
 

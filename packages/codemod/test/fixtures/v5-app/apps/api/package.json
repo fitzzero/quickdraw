@@ -1,0 +1,11 @@
+{
+  "name": "@project/api",
+  "version": "5.1.2",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@fitzzero/quickdraw-core": "5.1.2",
+    "@project/shared": "workspace:*",
+    "socket.io-parser": "^4.2.4"
+  }
+}

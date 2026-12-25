@@ -4,8 +4,9 @@
 # Run from anywhere:
 #   bash scripts/try-template.test.sh
 # The template here is a small workspace with the template's script names, and
-# the packages are a file or two each, so nothing is fetched. It needs bun, as
-# the script does.
+# the packages are a file or two each, so nothing is fetched. The packed codemod is
+# a stand-in too: packages/codemod/test has the tests of the real `upgrade`. It
+# needs bun, as the script does.
 set -euo pipefail
 export LC_ALL=C
 
@@ -54,7 +55,58 @@ lines() { [ "$(sed -E 's/ [0-9]+$/ N/' <<< "$out")" = "$(printf '%s\n' "$@")" ];
 
 # --- try-template.sh ---------------------------------------------------------
 
-# pack <content of core>: the three tarballs the template installs.
+# pack_codemod [old]: the tarball of the codemod, or of one from before `upgrade`.
+pack_codemod() {
+  rm -rf "$tmp/package"
+  mkdir -p "$tmp/package/dist"
+  echo '{"name":"@fitzzero/quickdraw-codemod","version":"5.1.6","type":"module","bin":{"quickdraw-codemod":"cli.mjs"}}' \
+    > "$tmp/package/package.json"
+  # Installs the tarballs in the template's place as the real one does, from a
+  # folder that is new for each content, and notes how it was called. It ends with
+  # the exit code in the file exit-upgrade, one time with that in once-upgrade.
+  cat > "$tmp/package/cli.mjs" << 'JS'
+#!/usr/bin/env node
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+
+const [command, app, option, from] = process.argv.slice(2);
+appendFileSync("ran", "upgrade\n");
+console.error(`called with ${command} ${app} ${option} ${from}`);
+if (execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { encoding: "utf8" }) !== "") {
+  console.error("the tree has changes");
+  process.exit(1);
+}
+const tarballs = readdirSync(from).filter((it) => it.endsWith(".tgz"));
+const hash = createHash("sha256");
+for (const it of tarballs) hash.update(readFileSync(`${from}/${it}`));
+const folder = `${from}/upgrade-${hash.digest("hex").slice(0, 12)}`;
+for (const it of tarballs) cpSync(`${from}/${it}`, `${folder}/${it}`);
+for (const manifest of ["package.json", "packages/shared/package.json"]) {
+  const text = readFileSync(manifest, "utf8").replace(
+    /"@fitzzero\/(quickdraw-[a-z]+)": "[^"]*"/g,
+    (_, name) => `"@fitzzero/${name}": "file:${folder}/${tarballs.find((it) => it.includes(`${name}-5`))}"`,
+  );
+  writeFileSync(manifest, text);
+}
+const { status } = spawnSync("bun", ["install", "--ignore-scripts"], { stdio: "inherit" });
+console.log("what upgrade says");
+const once = existsSync("once-upgrade");
+const wanted = [once ? "once-upgrade" : "exit-upgrade"].filter((it) => existsSync(it));
+process.exitCode = status || Number(wanted.map((it) => readFileSync(it, "utf8")).join("") || 0);
+if (once) rmSync("once-upgrade");
+JS
+  chmod +x "$tmp/package/cli.mjs"
+  if [ "${1:-}" = old ]; then
+    echo 'fail("the only transform is v5")' > "$tmp/package/dist/cli.js"
+  else
+    echo '// upgrade or v5' > "$tmp/package/dist/cli.js"
+  fi
+  tar -czf "$tarballs/fitzzero-quickdraw-codemod-5.1.6.tgz" -C "$tmp" package
+}
+
+# pack <content of core>: the tarballs of the other packages, which the template
+# installs.
 pack() {
   rm -rf "$tmp/package"
   mkdir -p "$tmp/package" "$tarballs"
@@ -74,7 +126,7 @@ JS
   tar -czf "$tarballs/fitzzero-quickdraw-skills-5.1.6.tgz" -C "$tmp" package
 }
 
-# app <name>: a template and the tarballs for it, $template and $tarballs.
+# app <name> [old]: a template and the tarballs for it, $template and $tarballs.
 app() {
   template="$tmp/$1/template"
   tarballs="$tmp/$1/tarballs"
@@ -125,6 +177,7 @@ SH
   git -C "$template" add -A
   git -C "$template" commit -qm template
   pack first
+  pack_codemod "${2:-}"
 }
 
 try() { run bash "$here/try-template.sh" "$template" "$tarballs" "$@"; }
@@ -138,15 +191,52 @@ try
 unset DATABASE_URL TEST_DATABASE_URL GITHUB_ACTIONS
 check "every step is ok" exits 0
 check "a line for each step" lines "install ok N" "generate ok N" "check ok N" "knip ok N" "build ok N" "test ok N"
-check "in this order" equals "$(ran)" "skills link,db,docs,check,knip,build,test"
+check "in this order" equals "$(ran)" "upgrade,skills link,db,docs,check,knip,build,test"
+check "the install is the packed upgrade from the tarballs" says_log install "called with upgrade . --from $tarballs"
+check "what it says is on stderr" grep -qx "what upgrade says" <<< "$err"
+check "and in a file of its own" grep -qx "what upgrade says" "$tarballs/logs/upgrade.md"
 check "the app has the packages of the tarballs" equals "$(log check | grep '^core:')" "core: first"
 check "the caller's databases stay out" equals \
   "$(log test | grep '^urls:')" "urls: postgresql://nobody:nothing@127.0.0.1:1/none unset actions: unset"
+check "the tests run one package at a time" says_log test "side by side: 1"
+check "and nothing else does" says_log build "side by side: yes"
+
+# The first run has changed the clone, and somebody tries an edit there.
+echo 'echo edited' >> "$template/script.sh"
+pack second
+try check
+check "a second run on the clone tries the new packages" equals "$(log check | grep '^core:')" "core: second"
+check "with the edit that was made in the clone" says_log check "edited"
+check "it says that it committed what was changed" says "committed the changes in $template"
+check "in one commit" equals "$(git -C "$template" rev-list --count HEAD)" 2
+
+app notes
+echo 3 > "$template/exit-upgrade"
+try check
+check "notes that are left by hand are no failure" exits 0
+check "and the steps go on" lines "install ok N" "generate ok N" "check ok N"
+check "what is left is said" says "what upgrade says"
+echo 1 > "$template/exit-upgrade"
+try check
+check "an upgrade that fails is one" lines "install failed N"
+check "and nothing else runs" exits 3
+check "after a second try" equals "$(ran)" "upgrade,skills link,db,docs,check,upgrade,upgrade"
+rm "$template/exit-upgrade"
+echo 1 > "$template/once-upgrade"
+: > "$template/ran"
+try check
+check "one that failed by chance starts from the clone as it was" lines "install ok N" "generate ok N" "check ok N"
+check "and what it printed is kept" grep -qx "what upgrade says" "$tarballs/logs/install.first.log"
+
+# As the base commit of a change can have it.
+app old old
+try
+check "with a codemod from before upgrade, every step is ok too" exits 0
+check "without it" equals "$(ran)" "skills link,db,docs,check,knip,build,test"
+check "the app has the packages of the tarballs all the same" equals "$(log check | grep '^core:')" "core: first"
 check "the entry of a nested manifest points at its tarball" grep -qE \
   '^  "dependencies": \{ "@fitzzero/quickdraw-core": "file:/.*/fitzzero-quickdraw-core-5\.1\.6\.tgz" \}$' \
   "$template/packages/shared/package.json"
-check "the tests run one package at a time" says_log test "side by side: 1"
-check "and nothing else does" says_log build "side by side: yes"
 check "and those of the root at theirs" equals \
   "$(grep -oE '"file:.*"' "$template/package.json" | sed -E 's/.*(quickdraw-[a-z]+).*/\1/' | paste -sd ',' -)" \
   "quickdraw-lint,quickdraw-skills"
@@ -155,7 +245,8 @@ check "nothing else in a manifest changes" equals "$(git -C "$template" diff --n
 # The lockfile has the paths of the first run now.
 pack second
 try check
-check "a second run on the clone tries the new packages" equals "$(log check | grep '^core:')" "core: second"
+check "a second run on that clone tries the new packages too" equals "$(log check | grep '^core:')" "core: second"
+check "and commits nothing" equals "$(git -C "$template" rev-list --count HEAD)" 1
 
 app red
 touch "$template/fail-check" "$template/fail-build"
@@ -164,14 +255,14 @@ check "a step that fails has an exit code of its own" exits 3
 check "and doesn't stop the next ones" lines \
   "install ok N" "generate ok N" "check failed N" "knip ok N" "build failed N" "test ok N"
 check "it says where the output is" says "try-template: check failed twice: $tarballs/logs/check.log"
-check "a step that fails runs once more" equals "$(ran)" "skills link,db,docs,check,check,knip,build,build,test"
+check "a step that fails runs once more" equals "$(ran)" "upgrade,skills link,db,docs,check,check,knip,build,build,test"
 rm "$template/fail-check" "$template/fail-build"
 : > "$template/ran"
 try knip build
-check "only the named steps run" equals "$(ran)" "skills link,db,docs,knip,build"
+check "only the named steps run" equals "$(ran)" "upgrade,skills link,db,docs,knip,build"
 : > "$template/ran"
 try generate
-check "naming a step of the set-up runs none of the others" equals "$(ran)" "skills link,db,docs"
+check "naming a step of the set-up runs none of the others" equals "$(ran)" "upgrade,skills link,db,docs"
 check "the logs are those of the last run" [ ! -e "$tarballs/logs/check.log" ]
 
 app chance
@@ -186,7 +277,7 @@ app generate
 touch "$template/fail-db"
 try test
 check "a set-up that fails is red, and the steps still run" lines "install ok N" "generate failed N" "test ok N"
-check "with all of its commands" equals "$(ran)" "skills link,db,docs,skills link,db,docs,test"
+check "with all of its commands" equals "$(ran)" "upgrade,skills link,db,docs,skills link,db,docs,test"
 
 app install
 sed -i.bak 's|"devDependencies": {|"devDependencies": { "nowhere": "file:./nowhere.tgz",|' "$template/package.json"
@@ -205,10 +296,15 @@ try
 check "two tarballs of one package" says "needs @fitzzero/quickdraw-lint, and there are 2 tarballs"
 try lint
 check "a step that does not exist" says "unknown step 'lint'"
+rm "$tarballs"/*codemod*
+try
+check "a folder without the codemod" says "one tarball of @fitzzero/quickdraw-codemod in $tarballs"
+check "is no red step either" exits 1
 rm "$tarballs"/*.tgz
 try
 check "a folder without tarballs" says "there is no tarball in $tarballs"
 pack first
+pack_codemod
 git -C "$template" rm -rq --cached packages package.json
 try
 check "a folder git has no manifest of" says "is no clone of the template"

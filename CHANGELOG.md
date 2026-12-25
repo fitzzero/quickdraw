@@ -34,6 +34,41 @@ All notable changes to this project will be documented in this file.
   `isOnline` could miss a node until the starting node's own subscription had
   reached Valkey. The first ones, and the first access change, now wait for
   it, at most `cluster.timeoutMs`; later ones go out at once, as before.
+- **A call's answer reaches its caller before the frames that arrived after
+  it.** An app keeps a list from two sources: a join's answer sets it
+  (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
+  read of the socket held both, the event's handler ran first and the older
+  answer then replaced its list, so a member who had just joined did not show.
+  That happened on Node, in tests for example, and over Socket.IO's polling,
+  which a browser falls back to where WebSockets are blocked. There, the
+  frames behind an answer, whatever they carry, are now handed over once its
+  caller heard it, as they always were over a browser's WebSocket. That holds
+  for `onJoined`, a mutation's callbacks, `.call()`, `call` and what a query's
+  answer writes into the cache. It does not for a list that an effect copies
+  from `data`. New credentials, of the same user too, drop the frames that
+  still wait, also as over a browser's WebSocket, where nothing changes.
+
+### Codemod
+
+- **`quickdraw-codemod upgrade` moves an app from one 5.x version to another.**
+  An upgrade meant editing every `package.json`, linking the skills, generating
+  the API docs and reading a long changelog. One command does what it can now:
+  `bunx @fitzzero/quickdraw-codemod@latest upgrade .`. It sets the version in every
+  manifest that the root's `workspaces` name, with `^`, `~` and exact versions kept,
+  installs it with bun, links the skills and runs the app's `docs:generate`. When
+  the install fails, the manifests and `bun.lock` are put back. It ends with what
+  is left to do by hand, with file and line, and only with what touches this app:
+  exit code 0 for nothing, 3 for something. `--to` names a version, also one that
+  isn't the newest, `--dry-run` and `--check` write nothing, and `--from <folder>`
+  takes packed packages, which is how an app tries a version that isn't released
+  yet. The upgrade notes it reads that list from are still to be written. Until
+  then it says so, and the changelog has to be read.
+
+### Releasing
+
+- **The template is upgraded as an app is, before every change to the packages
+  merges.** CI's `template` job installs the packages with the packed
+  `quickdraw-codemod upgrade --from`, and its log says what the command did.
 
 ## [5.2.0] - 2026-12-25
 

@@ -16,7 +16,15 @@ import {
 } from "ts-morph";
 import type { Layout } from "./layout";
 
-const SKIPPED = ["node_modules", "dist", ".next", "generated", "build", "coverage"];
+/** Folders of code that nobody wrote by hand. */
+export const SKIPPED: readonly string[] = [
+  "node_modules",
+  "dist",
+  ".next",
+  "generated",
+  "build",
+  "coverage",
+];
 
 /** The directories the project's sources come from. */
 function sourceDirs(layout: Layout): string[] {
@@ -37,9 +45,9 @@ export function countSourceFiles(layout: Layout): number {
   return [...new Set(sourceDirs(layout))].reduce((total, dir) => total + count(dir), 0);
 }
 
-/** A project holding the shared, api and web sources of `layout`, and its other packages that use quickdraw. */
-export function loadProject(layout: Layout): Project {
-  const project = new Project({
+/** An empty project; `paths` maps the packages it resolves by name to their sources. */
+export function newProject(paths: Readonly<Record<string, string[]>> = {}): Project {
+  return new Project({
     compilerOptions: {
       target: ScriptTarget.ES2022,
       module: ModuleKind.ESNext,
@@ -49,7 +57,7 @@ export function loadProject(layout: Layout): Project {
       skipLibCheck: true,
       noEmit: true,
       allowImportingTsExtensions: true,
-      paths: { [layout.shared.name]: [join(layout.shared.src, "index.ts")] },
+      paths: { ...paths },
     },
     skipAddingFilesFromTsConfig: true,
     manipulationSettings: {
@@ -58,6 +66,11 @@ export function loadProject(layout: Layout): Project {
       useTrailingCommas: true,
     },
   });
+}
+
+/** A project holding the shared, api and web sources of `layout`, and its other packages that use quickdraw. */
+export function loadProject(layout: Layout): Project {
+  const project = newProject({ [layout.shared.name]: [join(layout.shared.src, "index.ts")] });
   const globs = sourceDirs(layout).flatMap((dir) => [join(dir, "**/*.ts"), join(dir, "**/*.tsx")]);
   const exclusions = SKIPPED.map((name) => `!**/${name}/**`);
   project.addSourceFilesAtPaths([...globs, ...exclusions, "!**/*.d.ts"]);

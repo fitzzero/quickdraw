@@ -2,9 +2,12 @@
 // first hello, again after every reconnect (a new socket is in no room) and
 // for a new input, never on a re-render; a refusal shows until the next
 // hello; `enabled: false` joins nothing; an input's answer is never shown
-// for another input. Then the same hook on a mock client.
+// for another input; the events that arrive right behind an answer are heard
+// after it, over a WebSocket and over polling. Then the same hook on a mock
+// client.
 
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { QuickdrawError, defineContract, mutation, query } from "../index";
@@ -12,9 +15,11 @@ import { deferred } from "../server/__tests__/fixtures";
 import { initQuickdraw, type Principal } from "../server/index";
 import { createMockClient, renderWithQuickdraw } from "../testing/client";
 import { createTestApp, type TestApp } from "../testing/index";
+import { holdOutput } from "./__tests__/fixtures";
+import { useQuickdrawContext } from "./context";
 import { createQuickdrawClient } from "./createClient";
 import { useJoin, type JoinMember } from "./join";
-import { useQuickdraw } from "./provider";
+import { QuickdrawProvider, useQuickdraw } from "./provider";
 
 const server = initQuickdraw<{ principal: Principal }>();
 const roomInput = z.object({ room: z.string() });
@@ -509,3 +514,117 @@ describe("useJoin", () => {
     expect(rendersOf(seen, "r3").filter((line) => line.includes('"room":"r2"'))).toEqual([]);
   });
 });
+
+const guestList = z.array(z.string());
+
+const chat = defineContract("chatService", {
+  methods: {
+    enter: mutation({ input: roomInput, output: guestList }),
+    guests: query({ input: roomInput, output: guestList }),
+  },
+  events: { changed: { payload: guestList } },
+});
+const chatClient = createQuickdrawClient({ chat });
+
+describe.each(["websocket", "polling"] as const)(
+  "an answer and the event behind it, in one read over %s",
+  (transport) => {
+    /**
+     * Renders `ui` against a server that answers either method with Ada and
+     * Bo, and sends the room a list with Cy right behind the answer.
+     */
+    async function open(ui: React.ReactElement) {
+      const held: ReturnType<typeof holdOutput>[] = [];
+      const answer = (socketId: string | undefined): string[] => {
+        held.push(holdOutput(app as unknown as TestApp, socketId ?? ""));
+        return ["ada", "bo"];
+      };
+      const service = server.defineService(chat, {
+        methods: {
+          enter: {
+            access: "authenticated",
+            handler: ({ input, ctx }) => {
+              ctx.rooms.join(input.room);
+              return answer(ctx.socketId);
+            },
+          },
+          guests: {
+            access: "authenticated",
+            handler: ({ input, ctx }) => {
+              ctx.rooms.join(input.room);
+              return answer(ctx.socketId);
+            },
+          },
+        },
+      });
+      const app = await createTestApp({ services: [service] });
+      apps.push(app as unknown as TestApp);
+      const view = render(
+        <QuickdrawProvider
+          client={chatClient}
+          url={app.url}
+          auth={{ principal: ada }}
+          transports={[transport]}
+        >
+          {ui}
+        </QuickdrawProvider>,
+      );
+      await waitFor(() => {
+        expect(held).toHaveLength(1);
+      });
+      await held[0]?.queued(1);
+      app.server.rooms.emit("r1", chat, "changed", ["ada", "bo", "cy"]);
+      await held[0]?.queued(2);
+      held[0]?.release();
+      return within(view.container);
+    }
+
+    it("runs onJoined before the event's handler, so the newer list stays", async () => {
+      const heard: string[] = [];
+      function Guests() {
+        const [names, setNames] = useState<readonly string[]>([]);
+        const hear = (source: string, list: readonly string[]): void => {
+          heard.push(`${source} ${list.join(",")}`);
+          setNames(list);
+        };
+        useJoin(
+          chatClient.chat.enter,
+          { room: "r1" },
+          { onJoined: (list) => hear("joined", list) },
+        );
+        chatClient.chat.changed.useEvent((list) => hear("event", list));
+        return <p>{`guests ${names.join(",")}`}</p>;
+      }
+      const shown = await open(<Guests />);
+      await waitFor(() => {
+        expect(heard).toHaveLength(2);
+      });
+      expect(heard).toEqual(["joined ada,bo", "event ada,bo,cy"]);
+      await shown.findByText("guests ada,bo,cy");
+    });
+
+    it("keeps what the event writes into a query's cache over the query's own answer", async () => {
+      const heard: string[] = [];
+      function Guests() {
+        const { data } = chatClient.chat.guests.useQuery({ room: "r1" });
+        const { queryClient } = useQuickdrawContext("Guests");
+        chatClient.chat.changed.useEvent((list) => {
+          const key = chatClient.chat.guests.key({ room: "r1" });
+          heard.push(`cached ${JSON.stringify(queryClient.getQueryData(key))}`);
+          chatClient.chat.guests.setData({ room: "r1" }, list);
+        });
+        return <p>{`guests ${(data ?? []).join(",")}`}</p>;
+      }
+      const shown = await open(<Guests />);
+      await shown.findByText("guests ada,bo,cy");
+      // The answer was in the cache by the time the event was heard.
+      expect(heard).toEqual(['cached ["ada","bo"]']);
+      await act(async () => {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
+      });
+      expect(shown.getByText("guests ada,bo,cy")).toBeTruthy();
+    });
+  },
+);
