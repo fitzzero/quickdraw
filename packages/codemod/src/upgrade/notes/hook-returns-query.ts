@@ -9,7 +9,7 @@ import type { Finding, UpgradeNote } from "../notes";
 
 const HOOKS = ["onCall", "onCollectionReadStart", "onCollectionRead"];
 
-/** What `node` can come to: both sides of a condition or of `??`, and what stands after `&&`. */
+/** What `node` can come to: both sides of a condition or of `??`, and what stands after `&&`, `,` and `=`. */
 function outcomes(node: Node | undefined): Node[] {
   const value = plain(node);
   if (Node.isConditionalExpression(value)) {
@@ -18,7 +18,7 @@ function outcomes(node: Node | undefined): Node[] {
   if (Node.isBinaryExpression(value)) {
     const operator = value.getOperatorToken().getText();
     const left = ["??", "||"].includes(operator) ? outcomes(value.getLeft()) : [];
-    const right = ["??", "||", "&&"].includes(operator) ? outcomes(value.getRight()) : [];
+    const right = ["??", "||", "&&", ",", "="].includes(operator) ? outcomes(value.getRight()) : [];
     return [...left, ...right];
   }
   return value === undefined ? [] : [value];
@@ -35,7 +35,8 @@ function queriesOf(app: UpgradeApp, fn: Node | undefined, depth = 3): Node[] {
     .flatMap((it) => outcomes(valueOf(app, it)))
     .filter((it) => {
       if (!Node.isCallExpression(it)) {
-        return false;
+        // db.$executeRaw`insert ...`
+        return Node.isTaggedTemplateExpression(it);
       }
       const callee = plain(it.getExpression());
       const text = callee?.getText() ?? "";

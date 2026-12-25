@@ -6,13 +6,25 @@ import {
   Node,
   type PropertyAssignment,
   type ShorthandPropertyAssignment,
+  SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { isOutside, packageOf, propertiesCalled, serverCalls, unseen } from "../code/quickdraw";
+import { usesOf } from "../code/changes";
+import {
+  assignmentsTo,
+  isOutside,
+  isSetBy,
+  packageOf,
+  propertiesCalled,
+  serverCalls,
+  unseen,
+} from "../code/quickdraw";
 import { type Option, optionOf, within } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 const NAME = "connectionStateRecovery";
+
+type Property = PropertyAssignment | ShorthandPropertyAssignment;
 
 /** The option in the `socket` of each server. */
 function inServers(app: UpgradeApp): { call: CallExpression; option: Option }[] {
@@ -22,23 +34,23 @@ function inServers(app: UpgradeApp): { call: CallExpression; option: Option }[] 
   });
 }
 
-/** The places where the code shows that a server gets it. */
-function sureIn(servers: readonly { option: Option }[]): Set<Node> {
-  return new Set(servers.flatMap(({ option }) => (option.state === "there" ? [option.node] : [])));
-}
-
 /** Whether the object goes right into something of another package: Socket.IO's own `new Server(...)`. */
-function isOthers(
-  app: UpgradeApp,
-  property: PropertyAssignment | ShorthandPropertyAssignment,
-): boolean {
+function isOthers(app: UpgradeApp, property: Property): boolean {
   const user = property.getParent().getParent();
   const isGiven = Node.isCallExpression(user) || Node.isNewExpression(user);
   return isGiven && packageOf(app, user.getExpression()) !== undefined;
 }
 
+/** Whether nothing but `calls` gets what `property` sets: it stands in one, or in a `const` that only they name. */
+function isOnlyFor(app: UpgradeApp, calls: readonly Node[], property: Property): boolean {
+  const isIn = (node: Node): boolean => node.getAncestors().some((it) => calls.includes(it));
+  const holder = property.getFirstAncestorByKind(SyntaxKind.VariableDeclaration);
+  const uses = holder === undefined ? [] : usesOf(app, holder);
+  return isIn(property) || (uses.length > 0 && uses.every(isIn));
+}
+
 /** Takes the option out, and `socket` with it when that has nothing else. */
-function takeOut(property: PropertyAssignment | ShorthandPropertyAssignment): void {
+function takeOut(property: Property): void {
   const socket = property.getParent().getParent();
   const isAlone = property.getParent().getProperties().length === 1;
   if (isAlone && Node.isPropertyAssignment(socket) && socket.getName() === "socket") {
@@ -54,19 +66,23 @@ export const connectionRecovery: UpgradeNote = {
   todo: `Take \`${NAME}\` out: the server doesn't start with it. quickdraw's clients resume what they missed by themselves.`,
   detect: (app) => {
     const servers = inServers(app);
-    const sure = sureIn(servers);
-    const written = propertiesCalled(app, NAME)
-      .filter((it) => sure.has(it) || !isOthers(app, it))
-      .map((it) =>
-        app.at(it, sure.has(it) ? undefined : "the code doesn't show which server gets this"),
-      );
+    const isSure = (setter: Node): boolean => servers.some(({ option }) => isSetBy(option, setter));
+    const written = [
+      ...propertiesCalled(app, NAME).filter((it) => isSure(it) || !isOthers(app, it)),
+      ...assignmentsTo(app, NAME),
+    ].map((it) =>
+      app.at(it, isSure(it) ? undefined : "the code doesn't show which server gets this"),
+    );
     const outside = servers.filter(({ option }) => isOutside(app, option));
     return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
   },
   fix: (app) => {
-    const sure = sureIn(inServers(app));
+    const servers = inServers(app);
+    const calls = servers.map(({ call }) => call);
     propertiesCalled(app, NAME)
-      .filter((it) => sure.has(it))
+      .filter((it) => servers.some(({ option }) => isSetBy(option, it)))
+      // The app's own Socket.IO server can have the same object, and keeps it.
+      .filter((it) => isOnlyFor(app, calls, it))
       .forEach(takeOut);
   },
 };

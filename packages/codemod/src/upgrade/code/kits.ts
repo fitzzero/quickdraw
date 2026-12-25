@@ -6,7 +6,17 @@ import { type CallExpression, Node } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { declarationOf, firstOf } from "./names";
 import { coreName } from "./quickdraw";
-import { optionOf, plain, resultOf, setTo, textOf, textsOf, valueOf } from "./values";
+import {
+  optionOf,
+  passedTo,
+  plain,
+  resultOf,
+  type Setting,
+  setTo,
+  shownAs,
+  textOf,
+  textsOf,
+} from "./values";
 
 /** A kit, and its methods. A name in neither list is the contract's own for one of them. */
 export interface Kit {
@@ -115,14 +125,23 @@ export function kitMethodOf(
     : undefined;
 }
 
-/** The kit's method that `node` is or that is spread into it: `{ ...kit.get, ttlMs: 5_000 }`. */
-export function kitMethodIn(app: UpgradeApp, node: Node | undefined): KitMethod | undefined {
-  const value = valueOf(app, node);
+/**
+ * The kit's method that something is set to, or that is spread into it, in a function of the
+ * app's own too: `{ ...kit.get, ttlMs: 5_000 }`, `cached(kit.get)`.
+ */
+export function kitMethodIn(app: UpgradeApp, setting: Setting, depth = 6): KitMethod | undefined {
+  if (depth === 0) {
+    return undefined;
+  }
+  const passed = passedTo(app, setting);
+  const { value, from } = shownAs(app, passed);
   const spreads = Node.isObjectLiteralExpression(value)
     ? value.getProperties().filter((it) => Node.isSpreadAssignment(it))
     : [];
   return (
-    kitMethodOf(app, node) ??
-    firstOf(spreads.toReversed(), (it) => kitMethodIn(app, it.getExpression()))
+    kitMethodOf(app, passed.value) ??
+    firstOf(spreads.toReversed(), (it) =>
+      kitMethodIn(app, { value: it.getExpression(), from }, depth - 1),
+    )
   );
 }

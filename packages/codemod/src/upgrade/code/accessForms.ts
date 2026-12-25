@@ -7,13 +7,13 @@ import type { UpgradeApp } from "../app";
 import { firstOf } from "./names";
 import { coreName } from "./quickdraw";
 import { contractOf, type Service } from "./services";
-import { isFunction, optionOf, resultOf, setTo, textOf } from "./values";
+import { isFunction, optionIn, resultOf, type Setting, setTo, shownAs, textOf } from "./values";
 
 const UNCLEAR = "may check another row: a part of it is built somewhere else";
 
 /** What `{ scope, of, id }` checks, `undefined` for the row that `id` names. */
-function scoped(app: UpgradeApp, form: Node, service: Service): string | undefined {
-  const [of, id] = [optionOf(app, form, "of"), optionOf(app, form, "id")];
+function scoped(app: UpgradeApp, form: Setting, service: Service): string | undefined {
+  const [of, id] = [optionIn(app, form, "of"), optionIn(app, form, "id")];
   if (of.state === "hidden" || id.state === "hidden") {
     return UNCLEAR;
   }
@@ -30,8 +30,8 @@ function scoped(app: UpgradeApp, form: Node, service: Service): string | undefin
 }
 
 /** What `{ entry, id }` checks, `undefined` for the row that `id` names. */
-function keyed(app: UpgradeApp, form: Node): string | undefined {
-  const key = optionOf(app, form, "id");
+function keyed(app: UpgradeApp, form: Setting): string | undefined {
+  const key = optionIn(app, form, "id");
   if (key.state === "hidden") {
     return UNCLEAR;
   }
@@ -48,14 +48,15 @@ function keyed(app: UpgradeApp, form: Node): string | undefined {
 /** What `form`, an access form of `service`, checks when it isn't the row that `id` names. */
 export function checksOther(
   app: UpgradeApp,
-  form: Node | undefined,
+  form: Setting,
   service: Service,
   depth = 6,
 ): string | undefined {
-  const value = resultOf(app, form);
+  const made = shownAs(app, form);
+  const { value } = made;
   if (Node.isConditionalExpression(value) && depth > 0) {
     return firstOf([value.getWhenTrue(), value.getWhenFalse()], (it) =>
-      checksOther(app, it, service, depth - 1),
+      checksOther(app, { value: it, from: made.from }, service, depth - 1),
     );
   }
   if (Node.isStringLiteral(value)) {
@@ -65,14 +66,14 @@ export function checksOther(
     return "is `custom(...)`, which checks no row";
   }
   if (!Node.isObjectLiteralExpression(value)) {
-    return `is \`${form?.getText().split("\n")[0] ?? ""}\`, which the code doesn't show here`;
+    return `is \`${form.value?.getText().split("\n")[0] ?? ""}\`, which the code doesn't show here`;
   }
-  const [scope, entry] = [optionOf(app, value, "scope"), optionOf(app, value, "entry")];
+  const [scope, entry] = [optionIn(app, form, "scope"), optionIn(app, form, "entry")];
   if (scope.state === "there") {
-    return scoped(app, value, service);
+    return scoped(app, form, service);
   }
   if (entry.state === "there") {
-    return keyed(app, value);
+    return keyed(app, form);
   }
   return scope.state === "hidden" || entry.state === "hidden"
     ? "is built somewhere else: look which row it checks"

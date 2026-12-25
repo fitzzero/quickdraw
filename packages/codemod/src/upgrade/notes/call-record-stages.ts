@@ -4,7 +4,7 @@
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { coreName, filesWith } from "../code/quickdraw";
-import { isFunction, optionOf, plain, returnedBy } from "../code/values";
+import { isFunction, plain, returnedBy, shownOption } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The field that each of the two types has now. */
@@ -47,7 +47,8 @@ function objectsIn(node: Node): Node[] {
 function findingsOf(app: UpgradeApp, name: string, objects: readonly Node[]): Finding[] {
   const field = FIELDS[name] ?? "";
   return objects.flatMap((object) => {
-    const { state } = optionOf(app, object, field);
+    // What sets the field later comes too late for the type.
+    const { state } = shownOption(app, object, field);
     if (state === "there") {
       return [];
     }

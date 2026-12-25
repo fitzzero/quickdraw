@@ -7,6 +7,7 @@ import { Node } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { checksOther } from "../code/accessForms";
 import { type Kit, type KitMethod, kitMethodIn, kitMethodOf, kitOf } from "../code/kits";
+import { coreName } from "../code/quickdraw";
 import { type Answer, hasKey } from "../code/schemas";
 import {
   aboutPolicy,
@@ -18,7 +19,17 @@ import {
   serviceName,
   servicesOf,
 } from "../code/services";
-import { optionOf, setTo, textsOf, valueOf, within } from "../code/values";
+import {
+  type Option,
+  optionIn,
+  optionOf,
+  placeOf,
+  setTo,
+  shownAs,
+  textsOf,
+  valueOf,
+  within,
+} from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** Methods that need a look, most often one: where their access form stands, and what it does. */
@@ -29,6 +40,15 @@ interface Look {
 }
 
 const UNSEEN = "stands where the code doesn't show it: look which row it checks";
+
+/** Whether a method has `rowless: true`. With `false` it's as good as left out. */
+function isRowless(app: UpgradeApp, optOut: Option): Answer {
+  if (optOut.state !== "there") {
+    return optOut.state === "missing" ? "no" : "hidden";
+  }
+  const value = valueOf(app, optOut.value);
+  return Node.isTrueLiteral(value) ? "yes" : Node.isFalseLiteral(value) ? "no" : "hidden";
+}
 
 /** What a form is found by, with a word of doubt when a `rowless` may be out of sight. */
 function unlessRowless(other: string, isHidden: boolean): string {
@@ -75,9 +95,9 @@ function made(
     .filter((name) => rowless?.includes(name) !== true)
     .map((name) => ({ name, form: within(app, access, name) }));
   const looks = forms.flatMap(({ name, form }): Look[] => {
-    const other = form.state === "there" ? checksOther(app, form.value, service) : undefined;
+    const other = form.state === "there" ? checksOther(app, form, service) : undefined;
     return form.state === "there" && other !== undefined
-      ? [{ names: [name], at: form.node, access: unlessRowless(other, rowless === undefined) }]
+      ? [{ names: [name], at: placeOf(form), access: unlessRowless(other, rowless === undefined) }]
       : [];
   });
   const unseen = forms
@@ -88,20 +108,26 @@ function made(
 }
 
 /** A method that the service names itself: written out, made by a function, or taken from a kit. */
-function named(app: UpgradeApp, service: Service, { name, node, value }: Member): Look[] {
-  const optOut = optionOf(app, value, "rowless");
-  if (optOut.state === "there") {
+function named(app: UpgradeApp, service: Service, method: Member): Look[] {
+  const { name, node } = method;
+  const rowless = isRowless(app, optionIn(app, method, "rowless"));
+  if (rowless === "yes") {
     return [];
   }
-  const access = optionOf(app, value, "access");
+  const access = optionIn(app, method, "access");
   if (access.state === "there") {
-    const other = checksOther(app, access.value, service);
-    const isHidden = optOut.state === "hidden";
+    const other = checksOther(app, access, service);
     return other === undefined
       ? []
-      : [{ names: [name], at: access.node, access: unlessRowless(other, isHidden) }];
+      : [
+          {
+            names: [name],
+            at: placeOf(access),
+            access: unlessRowless(other, rowless === "hidden"),
+          },
+        ];
   }
-  const taken = kitMethodIn(app, value);
+  const taken = kitMethodIn(app, method);
   if (taken !== undefined) {
     const names = [taken.name].filter((it) => !taken.kit.rest.includes(it));
     return made(app, service, taken, names).map((look) => ({ ...look, names: [name] }));
@@ -109,32 +135,46 @@ function named(app: UpgradeApp, service: Service, { name, node, value }: Member)
   return access.state === "hidden" ? [{ names: [name], at: node, access: UNSEEN }] : [];
 }
 
+/** The kits' methods whose input has no `id`. What `create` takes is up to the app. */
+const WITHOUT_ID = new Set([
+  ...["list", "getMany", "bulkUpdate", "bulkDelete", "search"],
+  ...["invite", "inviteByName", "remove", "leave", "setRole", "listMembers"],
+  ...["adminList", "adminCreate", "adminMeta"],
+]);
+
 /** Whether the input of the contract's method `name` has `id`. */
 function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
   if (contract === undefined) {
     return "hidden";
   }
-  const { members, hidden } = definedIn(app, contract, "methods");
+  const { members, calls, hidden } = definedIn(app, contract, "methods");
   const method = members.find((it) => it.name === name);
+  if (method === undefined && name === "create") {
+    const inputs = calls.map(({ call }) =>
+      within(app, optionOf(app, call.getArguments()[0], name), "input"),
+    );
+    const input = inputs.find(({ state }) => state === "there");
+    return input === undefined ? "hidden" : hasKey(app, setTo(input), "id");
+  }
   if (method === undefined) {
-    // Of the kits' methods only those are asked about that have it.
-    return hidden.length === 0 ? "yes" : "hidden";
+    return hidden.length > 0 ? "hidden" : WITHOUT_ID.has(name) ? "no" : "yes";
   }
   // fetch: crud.contract({ get: true }).get
   const kits = kitMethodOf(app, method.value, "contract");
   if (kits !== undefined) {
     return kits.kit.asks.includes(kits.name) ? "yes" : "no";
   }
-  const value = valueOf(app, method.value);
+  const { value, from } = shownAs(app, method);
   if (!Node.isCallExpression(value)) {
     return "hidden";
   }
-  const input = optionOf(app, value.getArguments()[0], "input");
-  return input.state === "there"
-    ? hasKey(app, input.value, "id")
-    : input.state === "hidden"
-      ? "hidden"
-      : "no";
+  const input = optionOf(app, value.getArguments()[0], "input", from);
+  if (input.state === "there") {
+    return hasKey(app, input.value, "id");
+  }
+  // Another package's function can bring an input of its own.
+  const isWhole = input.state === "missing" && coreName(app, value.getExpression()) !== undefined;
+  return isWhole ? "no" : "hidden";
 }
 
 /**

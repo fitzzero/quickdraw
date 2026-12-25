@@ -156,6 +156,8 @@ interface Files {
   readonly byPath: ReadonlyMap<string, SourceFile>;
   /** The name and the folder of each package, with a slash at the end of the folder. */
   readonly packages: readonly { readonly name: string; readonly folder: string }[];
+  /** The folders of all packages, the innermost ones first. */
+  readonly folders: readonly string[];
   readonly dependencies: ReadonlySet<string>;
 }
 
@@ -201,6 +203,7 @@ function filesOf(app: UpgradeApp): Files {
     packages: manifests.flatMap(({ folder, manifest: { name } }) =>
       typeof name === "string" ? [{ name, folder }] : [],
     ),
+    folders: manifests.map(({ folder }) => folder).toSorted((a, b) => b.length - a.length),
     dependencies: new Set(manifests.flatMap(({ manifest }) => dependenciesOf(manifest))),
   };
   known.set(app, files);
@@ -209,11 +212,7 @@ function filesOf(app: UpgradeApp): Files {
 
 /** The folder of the package that `file` belongs to, with a slash at its end; "" for the root's. */
 export function packageFolder(app: UpgradeApp, file: string): string {
-  const folders = app.files
-    .filter((it) => posix.basename(it) === "package.json")
-    .map((it) => it.slice(0, -"package.json".length))
-    .filter((folder) => file.startsWith(folder));
-  return folders.toSorted((a, b) => b.length - a.length)[0] ?? "";
+  return filesOf(app).folders.find((folder) => file.startsWith(folder)) ?? "";
 }
 
 const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];

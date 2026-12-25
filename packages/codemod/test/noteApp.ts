@@ -11,7 +11,7 @@ import type { UpgradeNote } from "../src/upgrade/notes";
 /** What they depend on: the app's own package, and others that a case can import something from. */
 const OTHERS = [
   ...["@project/shared", "@acme/shared"],
-  ...["arktype", "graphql-helpers", "socket.io", "valibot", "zod"],
+  ...["arktype", "graphql-helpers", "socket.io", "valibot", "vite", "zod"],
 ];
 
 /** The packages of a test's app. All of them depend on quickdraw. */

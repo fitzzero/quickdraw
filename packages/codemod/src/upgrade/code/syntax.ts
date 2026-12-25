@@ -1,0 +1,88 @@
+// What the syntax says by itself, without following a name.
+
+import {
+  type ArrowFunction,
+  type BindingElement,
+  type FunctionDeclaration,
+  type FunctionExpression,
+  type MethodDeclaration,
+  Node,
+  type ObjectLiteralElementLike,
+  type SpreadAssignment,
+  SyntaxKind,
+} from "ts-morph";
+
+/** Whether `node` only stands around an expression: parentheses, a type assertion, `satisfies` or `!`. */
+export function isAround(node: Node | undefined): node is Node & { getExpression(): Node } {
+  return (
+    Node.isParenthesizedExpression(node) ||
+    Node.isAsExpression(node) ||
+    Node.isTypeAssertion(node) ||
+    Node.isSatisfiesExpression(node) ||
+    Node.isNonNullExpression(node)
+  );
+}
+
+/** `node` inside its parentheses, type assertions, `satisfies` and `!`. */
+export function plain(node: Node | undefined): Node | undefined {
+  let current = node;
+  while (isAround(current)) {
+    current = current.getExpression();
+  }
+  return current;
+}
+
+/** The name of a property, without the quotes and brackets it can have. */
+export function propertyName(
+  property: Exclude<ObjectLiteralElementLike, SpreadAssignment>,
+): string {
+  return property.getName().replaceAll(/^["'[]+|["'\]]+$/gu, "");
+}
+
+/** The name of what a part of a pattern takes: `socket` for `{ socket }` and for `{ socket: options }`. */
+export function keyOf(element: BindingElement): string {
+  return element.getPropertyNameNode()?.getText() ?? element.getName();
+}
+
+/** What a property is set to, as it's written: a method is its own value. */
+export function writtenValue(property: ObjectLiteralElementLike): Node | undefined {
+  if (Node.isPropertyAssignment(property)) {
+    return property.getInitializer();
+  }
+  return Node.isShorthandPropertyAssignment(property) ? property.getNameNode() : property;
+}
+
+/** A function that is written out, with its body. */
+export type Written = ArrowFunction | FunctionExpression | FunctionDeclaration | MethodDeclaration;
+
+export function isFunction(node: Node | undefined): node is Written {
+  return (
+    Node.isArrowFunction(node) ||
+    Node.isFunctionExpression(node) ||
+    Node.isFunctionDeclaration(node) ||
+    Node.isMethodDeclaration(node)
+  );
+}
+
+/** Whether `node` is a function of any kind. What ts-morph calls one leaves `function` expressions out. */
+export function isAnyFunction(node: Node): boolean {
+  return Node.isFunctionLikeDeclaration(node) || Node.isFunctionExpression(node);
+}
+
+/** The expressions that a function returns, not those of the functions inside of it. */
+export function returnedBy(fn: Written): Node[] {
+  const body = fn.getBody();
+  if (body === undefined || !Node.isBlock(body)) {
+    return body === undefined ? [] : [body];
+  }
+  return body
+    .getDescendantsOfKind(SyntaxKind.ReturnStatement)
+    .filter((it) => it.getFirstAncestor(isAnyFunction) === fn)
+    .flatMap((it) => it.getExpression() ?? []);
+}
+
+/** What a function returns, when that is one expression. */
+export function returnOf(fn: Node | undefined): Node | undefined {
+  const [returned, another] = isFunction(fn) ? returnedBy(fn) : [];
+  return another === undefined ? returned : undefined;
+}

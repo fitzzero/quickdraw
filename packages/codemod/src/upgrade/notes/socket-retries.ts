@@ -3,8 +3,15 @@
 
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { callsOf, filesWith, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
-import { optionOf, valueOf, writtenValue } from "../code/values";
+import {
+  assignmentsTo,
+  callsOf,
+  filesWith,
+  isOutside,
+  propertiesCalled,
+  unseen,
+} from "../code/quickdraw";
+import { optionOf, placeOf, valueOf, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 const NAME = "socketOptions";
@@ -23,6 +30,7 @@ function handedOver(app: UpgradeApp): { place: Node; options: Node | undefined }
     });
   return [
     ...propertiesCalled(app, NAME).map((it) => ({ place: it, options: writtenValue(it) })),
+    ...assignmentsTo(app, NAME).map((it) => ({ place: it, options: it.getRight() })),
     ...attributes,
   ];
 }
@@ -47,7 +55,9 @@ export const socketRetries: UpgradeNote = {
       if (retries.state === "hidden") {
         return [app.at(place, "built somewhere else: look for `retries` in it")];
       }
-      return retries.state === "there" && !isOff(app, retries.value) ? [app.at(retries.node)] : [];
+      return retries.state === "there" && !isOff(app, retries.value)
+        ? [app.at(placeOf(retries))]
+        : [];
     });
     const outside = callsOf(app, "createQuickdrawConnection").filter((call) =>
       isOutside(app, optionOf(app, call.getArguments()[0], NAME)),

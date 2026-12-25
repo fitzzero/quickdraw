@@ -1,7 +1,9 @@
 // Where an app calls quickdraw. A function counts by where it's imported from, under
 // whatever name, so an app's own function of the same name is none of quickdraw's.
 
+import { isBuiltin } from "node:module";
 import {
+  type BinaryExpression,
   type CallExpression,
   Node,
   type PropertyAssignment,
@@ -98,10 +100,27 @@ export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): s
 }
 
 /**
- * Every call of a function that goes by one of `names`: members of what an app calls
- * `initQuickdraw()`, so they count by their names. Another package can have one of the
- * same name, as Node's `createServer`, which takes a listener.
+ * The package that exports `callee` itself, as Node does with its `createServer`. A member
+ * of something that a package made has none: `qd.createServer`, where a package that
+ * several apps share has the `qd`.
  */
+function exporterOf(app: UpgradeApp, callee: Node | undefined): string | undefined {
+  const isMember = Node.isPropertyAccessExpression(callee);
+  const owner = isMember ? plain(callee.getExpression()) : callee;
+  const declaration = Node.isIdentifier(owner) ? declarationOf(app, owner) : undefined;
+  const source = importedBy(declaration);
+  // import * as http from "node:http", and import http from "node:http"
+  const isWhole = source === undefined || source.name === "default";
+  const from = isMember && !isWhole ? undefined : (source?.module ?? wholeModule(declaration));
+  return declaration !== undefined &&
+    from !== undefined &&
+    !isCore(from) &&
+    isPackage(app, declaration.getSourceFile(), from)
+    ? from
+    : undefined;
+}
+
+/** Every call of a function that goes by one of `names`: what an app calls `initQuickdraw()` has them as members. */
 export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallExpression[] {
   return filesWith(app, ...names)
     .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
@@ -112,17 +131,21 @@ export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallEx
         : Node.isIdentifier(callee)
           ? (importedBy(bindingOf(callee))?.name ?? callee.getText())
           : "";
-      if (!names.includes(name)) {
-        return false;
-      }
-      const from = packageOf(app, callee);
-      return from === undefined || isCore(from);
+      return names.includes(name);
     });
 }
 
-/** Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which take the same options. */
+/**
+ * Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which take
+ * the same options. Other packages have functions of these names too: Node's never count,
+ * and another one's doesn't without `services`, which quickdraw's need.
+ */
 export function serverCalls(app: UpgradeApp): CallExpression[] {
-  return callsNamed(app, "createServer", "createDispatcher", "createTestApp");
+  return callsNamed(app, "createServer", "createDispatcher", "createTestApp").filter((call) => {
+    const from = exporterOf(app, plain(call.getExpression()));
+    const services = (): Option => optionOf(app, call.getArguments()[0], "services");
+    return from === undefined || (!isBuiltin(from) && services().state !== "missing");
+  });
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */
@@ -136,6 +159,24 @@ export function propertiesCalled(
       ...file.getDescendantsOfKind(SyntaxKind.ShorthandPropertyAssignment),
     ])
     .filter((property) => propertyName(property) === name);
+}
+
+/** Every assignment to a member called `name`: `options.name = value`. */
+export function assignmentsTo(app: UpgradeApp, name: string): BinaryExpression[] {
+  return filesWith(app, name)
+    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.BinaryExpression))
+    .filter((it) => {
+      const place = plain(it.getLeft());
+      const isAssignment = /^(?:\?\?|\|\||&&)?=$/u.test(it.getOperatorToken().getText());
+      return isAssignment && Node.isPropertyAccessExpression(place) && place.getName() === name;
+    });
+}
+
+/** Whether the code shows that `option` is what `setter`, a property or an assignment, sets. */
+export function isSetBy(option: Option, setter: Node): boolean {
+  return option.state === "there"
+    ? option.node === setter
+    : option.state === "hidden" && option.by.includes(setter);
 }
 
 /**

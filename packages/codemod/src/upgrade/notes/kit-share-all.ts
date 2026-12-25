@@ -11,7 +11,7 @@ import type { UpgradeApp } from "../app";
 import { kitMethodIn, kitMethodOf } from "../code/kits";
 import { coreName, propertiesCalled } from "../code/quickdraw";
 import { definedIn, membersOf, servicesOf } from "../code/services";
-import { optionOf, plain, setTo, textOf, valueOf, writtenValue } from "../code/values";
+import { optionIn, plain, setTo, textOf, valueOf, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The methods that answer each caller with what that caller may see. */
@@ -80,12 +80,13 @@ function sharedMethods(app: UpgradeApp): Shared[] {
 function sharedElsewhere(app: UpgradeApp): Finding[] {
   return servicesOf(app)
     .flatMap(({ call }) => definedIn(app, call, "methods").members)
-    .flatMap(({ node, value }) => {
-      const method = kitMethodIn(app, value)?.name;
+    .flatMap((member) => {
+      const { node, value } = member;
+      const method = kitMethodIn(app, member)?.name;
       const detail = method === undefined ? undefined : refusalOf(method);
-      const share = optionOf(app, value, "share");
+      const share = optionIn(app, member, "share");
       const mode = textOf(app, setTo(share));
-      if (detail === undefined || mode === "caller") {
+      if (detail === undefined || mode === "caller" || share.state === "missing") {
         return [];
       }
       if (share.state === "there" && mode === "all") {

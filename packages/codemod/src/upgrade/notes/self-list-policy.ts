@@ -13,7 +13,7 @@ import {
   serviceName,
   servicesOf,
 } from "../code/services";
-import { optionOf, setTo, textOf, valueOf } from "../code/values";
+import { optionIn, setTo, textOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /**
@@ -22,7 +22,7 @@ import type { Finding, UpgradeNote } from "../notes";
  */
 function isByOwner(app: UpgradeApp, { call }: Service, declared: Member | undefined): boolean {
   const policy = valueOf(app, setTo(definitionOf(app, call, "access")));
-  const column = textOf(app, setTo(optionOf(app, declared?.value, "scope")));
+  const column = declared && textOf(app, setTo(optionIn(app, declared, "scope")));
   return (
     Node.isCallExpression(policy) &&
     coreName(app, policy.getExpression()) === "owner" &&
@@ -48,15 +48,15 @@ function findingsOf(app: UpgradeApp, service: Service): Finding[] {
     );
   const lists = members
     .filter(({ name }) => !isOwn(name))
-    .flatMap(({ name, node, value }) => {
-      const self = optionOf(app, value, "scopeAccess").state;
+    .flatMap((member) => {
+      const self = optionIn(app, member, "scopeAccess").state;
       // Each list has either an `anchor` or this.
-      if (self === "missing" || optionOf(app, value, "anchor").state === "there") {
+      if (self === "missing" || optionIn(app, member, "anchor").state === "there") {
         return [];
       }
       const unseen = 'the code doesn\'t show whether it has `scopeAccess: "self"`';
-      const list = `\`${name}\` ${of}`;
-      return [app.at(node, self === "hidden" ? `${list}: ${unseen}` : `${list}${policy}`)];
+      const list = `\`${member.name}\` ${of}`;
+      return [app.at(member.node, self === "hidden" ? `${list}: ${unseen}` : `${list}${policy}`)];
     });
   // The contract can show that none is left which could be out of sight.
   const isAll =

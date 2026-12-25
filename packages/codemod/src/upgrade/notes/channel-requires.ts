@@ -10,13 +10,13 @@ import {
   type Service,
   servicesOf,
 } from "../code/services";
-import { type Option, optionOf, setTo, textOf } from "../code/values";
+import { type Option, optionIn, setTo, textOf } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 /** Whether the contract says what a sender must hold, or that no server takes the message. */
-function isGuarded(app: UpgradeApp, { value }: Member): boolean {
-  const byHost = textOf(app, setTo(optionOf(app, value, "serve"))) === "host";
-  return byHost || optionOf(app, value, "requires").state === "there";
+function isGuarded(app: UpgradeApp, channel: Member): boolean {
+  const byHost = textOf(app, setTo(optionIn(app, channel, "serve"))) === "host";
+  return byHost || optionIn(app, channel, "requires").state === "there";
 }
 
 /** Whether `service` names an `access` for the channel, which says that this is on purpose. */
@@ -27,7 +27,7 @@ function acceptedBy(app: UpgradeApp, service: Service, channel: string): Option[
     ? hidden.length > 0
       ? "hidden"
       : "missing"
-    : optionOf(app, own.value, "access").state;
+    : optionIn(app, own, "access").state;
 }
 
 /** What is left to do for a channel of `contract`, `undefined` when it says who may send. */
@@ -43,7 +43,7 @@ function detailOf(
     return undefined;
   }
   const name = `\`${channel.name}\` of ${contract}`;
-  if (optionOf(app, channel.value, "requires").state === "hidden") {
+  if (optionIn(app, channel, "requires").state === "hidden") {
     return `${name} is built somewhere else: look whether it has a \`requires\``;
   }
   if (services.length === 0) {

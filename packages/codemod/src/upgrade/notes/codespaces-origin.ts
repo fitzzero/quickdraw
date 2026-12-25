@@ -1,7 +1,14 @@
 // `allowCodespaces`, which `validateRedirectOrigin` ignores: it refuses a Codespace.
 
 import { Node } from "ts-morph";
-import { callsOf, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
+import {
+  assignmentsTo,
+  callsOf,
+  isOutside,
+  isSetBy,
+  propertiesCalled,
+  unseen,
+} from "../code/quickdraw";
 import { optionOf, plain } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
@@ -19,19 +26,19 @@ export const codespacesOrigin: UpgradeNote = {
     if (calls.length === 0) {
       return [];
     }
-    const sure = new Set(
-      calls.flatMap(({ option }) => (option.state === "there" ? [option.node] : [])),
+    const written = [
+      ...propertiesCalled(app, NAME).filter(
+        (it) => !Node.isPropertyAssignment(it) || !isFalse(it.getInitializer()),
+      ),
+      ...assignmentsTo(app, NAME).filter((it) => !isFalse(it.getRight())),
+    ].map((it) =>
+      app.at(
+        it,
+        calls.some(({ option }) => isSetBy(option, it))
+          ? "`allowCodespaces` has no effect any more"
+          : "`allowCodespaces`; the code doesn't show whether it goes to `validateRedirectOrigin`",
+      ),
     );
-    const written = propertiesCalled(app, NAME)
-      .filter((it) => !Node.isPropertyAssignment(it) || !isFalse(it.getInitializer()))
-      .map((it) =>
-        app.at(
-          it,
-          sure.has(it)
-            ? "`allowCodespaces` has no effect any more"
-            : "`allowCodespaces`; the code doesn't show whether it goes to `validateRedirectOrigin`",
-        ),
-      );
     const outside = calls.filter(({ option }) => isOutside(app, option));
     return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
   },

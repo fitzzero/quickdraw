@@ -2,28 +2,28 @@
 // `qd.defineService(contract, { ... })`, and what stands in their `methods` and
 // `channels`, also what a kit or another file puts there.
 
-import { type CallExpression, Node } from "ts-morph";
+import { type CallExpression, Node, type ObjectLiteralExpression } from "ts-morph";
 import type { UpgradeApp } from "../app";
+import { laterOn } from "./changes";
 import { declarationOf } from "./names";
 import { callsNamed, callsOf, coreName } from "./quickdraw";
 import {
+  type Entered,
   type Option,
   optionOf,
   plain,
   propertyName,
-  resultOf,
-  setTo,
+  type Setting,
+  shownAs,
   textOf,
   valueOf,
   writtenValue,
 } from "./values";
 
-/** A property of an object, or of one that is spread into it. */
-export interface Member {
+/** A property of an object, or of one that is spread into it, and what it's set to. */
+export interface Member extends Setting {
   readonly name: string;
   readonly node: Node;
-  /** What it's set to, as it's written there. */
-  readonly value: Node | undefined;
 }
 
 /** A call of quickdraw's whose result is spread: `...crud.handlers(task, { ... })`. */
@@ -51,7 +51,12 @@ function without({ call, without: names }: SpreadCall, more: readonly string[]):
 }
 
 /** The rest of an object that a pattern took apart, `rest` in `const { get, ...rest } = kit`. */
-function restOf(app: UpgradeApp, object: Node, depth: number): Members | undefined {
+function restOf(
+  app: UpgradeApp,
+  object: Node,
+  from: Entered | undefined,
+  depth: number,
+): Members | undefined {
   const name = plain(object);
   const element = Node.isIdentifier(name) ? declarationOf(app, name) : undefined;
   if (!Node.isBindingElement(element) || element.getDotDotDotToken() === undefined) {
@@ -67,7 +72,7 @@ function restOf(app: UpgradeApp, object: Node, depth: number): Members | undefin
     .getElements()
     .filter((it) => it !== element)
     .map((it) => it.getPropertyNameNode()?.getText() ?? it.getName());
-  const { members, calls, hidden } = membersOf(app, whole, depth - 1);
+  const { members, calls, hidden } = membersOf(app, whole, from, depth - 1);
   return {
     members: members.filter((member) => !taken.includes(member.name)),
     calls: calls.map((it) => without(it, taken)),
@@ -75,25 +80,53 @@ function restOf(app: UpgradeApp, object: Node, depth: number): Members | undefin
   };
 }
 
-/** What `object` is made of, through what is spread into it. */
-export function membersOf(app: UpgradeApp, object: Node, depth = 6): Members {
+/** `made` with what the code sets later on the object that one of `nodes` stands for. */
+function withLater(
+  app: UpgradeApp,
+  { members, calls, hidden }: Members,
+  nodes: readonly (Node | undefined)[],
+): Members {
+  const later = [...new Set(nodes)].flatMap((node) => laterOn(app, node));
+  const names = later.flatMap(({ name }) => name ?? []);
+  return {
+    members: members.filter(({ name }) => !names.includes(name)),
+    calls: calls.map((it) => without(it, names)),
+    hidden: [...hidden, ...new Set(later.map(({ node }) => node))],
+  };
+}
+
+/** What `object` is made of, through what is spread into it. `from` is the call that led there. */
+export function membersOf(app: UpgradeApp, object: Node, from?: Entered, depth = 6): Members {
   // A function of the app's can make a part: ...methodsFor("task")
-  const value = depth > 0 ? resultOf(app, object) : undefined;
+  const made = depth > 0 ? shownAs(app, { value: object, from }) : undefined;
+  const value = made?.value;
   if (Node.isCallExpression(value) && coreName(app, value.getExpression()) !== undefined) {
-    return { ...NOTHING, calls: [{ call: value, without: new Set() }] };
+    const calls = [{ call: value, without: new Set<string>() }];
+    return withLater(app, { ...NOTHING, calls }, [object]);
   }
-  if (!Node.isObjectLiteralExpression(value)) {
-    const rest = depth > 0 ? restOf(app, object, depth) : undefined;
+  if (made === undefined || !Node.isObjectLiteralExpression(value)) {
+    const rest = depth > 0 ? restOf(app, object, from, depth) : undefined;
     return rest ?? { ...NOTHING, hidden: [object] };
   }
+  return withLater(app, partsOf(app, value, made.from, depth), [object, value]);
+}
+
+/** What stands in the literal `value`. */
+function partsOf(
+  app: UpgradeApp,
+  value: ObjectLiteralExpression,
+  from: Entered | undefined,
+  depth: number,
+): Members {
   const parts = value.getProperties().map((property): Members => {
     if (Node.isSpreadAssignment(property)) {
-      return membersOf(app, property.getExpression(), depth - 1);
+      return membersOf(app, property.getExpression(), from, depth - 1);
     }
     const member = {
       name: propertyName(property),
       node: property,
       value: writtenValue(property),
+      from,
     };
     return { ...NOTHING, members: [member] };
   });
@@ -176,9 +209,8 @@ export function aboutPolicy(app: UpgradeApp, { call }: Service): string | undefi
 /** What the definition has under `name`: `methods`, `channels`. */
 export function definedIn(app: UpgradeApp, call: CallExpression, name: string): Members {
   const option = definitionOf(app, call, name);
-  const value = setTo(option);
-  if (value !== undefined) {
-    return membersOf(app, value);
+  if (option.state === "there" && option.value !== undefined) {
+    return membersOf(app, option.value, option.from);
   }
   return { ...NOTHING, hidden: option.state === "hidden" ? [call] : [] };
 }

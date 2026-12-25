@@ -5,9 +5,19 @@
 
 import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
+import { laterSet } from "./changes";
 import { declarationOf, importedBy, wholeModule } from "./names";
 import { coreName } from "./quickdraw";
-import { madeBy, optionOf, plain, propertyName, returnOf, textsOf, valueOf } from "./values";
+import {
+  optionOf,
+  plain,
+  propertyName,
+  resultOf,
+  returnOf,
+  setTo,
+  textsOf,
+  valueOf,
+} from "./values";
 
 /** `hidden`: the schema is built in a way that this can't read. */
 export type Answer = "yes" | "no" | "hidden";
@@ -20,20 +30,23 @@ const OBJECTS = new Set(["object", "strictObject", "looseObject", "interface", "
 /** Builders of several schemas, with the arguments that hold them, one or a list of them each. */
 const PARTS = new Map([
   ["union", [0]],
+  ["xor", [0]],
   ["intersect", [0]],
   ["intersection", [0, 1]],
+  ["merge", [0, 1]],
   ["discriminatedUnion", [1]],
   ["variant", [1]],
 ]);
 /** Builders around the schema that they take: `v.optional(schema)`, `z.preprocess(fn, schema)`. */
 const AROUND = new Set([
-  "optional",
-  "nullable",
-  "nullish",
-  "readonly",
-  "pipe",
-  "preprocess",
-  "lazy",
+  ...["optional", "nonoptional", "nullable", "nullish", "readonly"],
+  ...["pipe", "preprocess", "codec", "lazy"],
+]);
+/** Builders of what has no keys of its own. */
+const KEYLESS = new Set([
+  ...["string", "number", "int", "bigint", "boolean", "date", "null", "undefined", "void"],
+  ...["any", "unknown", "never", "custom", "instanceof", "enum", "literal", "picklist"],
+  ...["array", "tuple", "record", "map", "set", "email", "url", "uuid", "cuid", "file"],
 ]);
 /** Methods that add keys to a schema's own. */
 const ADDS = new Set(["extend", "safeExtend", "augment", "merge", "and", "or"]);
@@ -47,6 +60,9 @@ function anyOf(answers: readonly Answer[]): Answer {
 /** Whether an object of keys, `{ id: z.string(), ...base.shape }`, has `key`. */
 function shapeHas(app: UpgradeApp, shape: Node | undefined, key: string, depth: number): Answer {
   const value = valueOf(app, shape);
+  if ([shape, value].some((it) => laterSet(app, it, key)?.isMaybe === false)) {
+    return "hidden";
+  }
   if (Node.isPropertyAccessExpression(plain(shape)) && !Node.isObjectLiteralExpression(value)) {
     const access = plain(shape)?.asKindOrThrow(SyntaxKind.PropertyAccessExpression);
     return access?.getName() === "shape"
@@ -142,19 +158,21 @@ export function hasKey(app: UpgradeApp, schema: Node | undefined, key: string, d
   if (coreName(app, callee) === "todoSchema") {
     // Without `keys` quickdraw can't see any either.
     const keys = optionOf(app, args[0], "keys");
-    const names = keys.state === "there" ? textsOf(app, keys.value) : [];
+    const names = keys.state === "missing" ? [] : textsOf(app, setTo(keys));
     return names === undefined ? "hidden" : names.includes(key) ? "yes" : "no";
   }
-  // A string, a list, a record and what else a library can build has no keys of its own.
-  // Another package's function can give anything.
+  // Another package's function can give anything, and so can a builder that isn't known here.
   const built = (declaration: Node | undefined, name: string): Answer =>
-    builtBy(app, name, args, key, depth - 1) ?? (isLibrary(declaration) ? "no" : "hidden");
+    builtBy(app, name, args, key, depth - 1) ??
+    (isLibrary(declaration) && KEYLESS.has(name) ? "no" : "hidden");
   if (Node.isIdentifier(callee)) {
     const declaration = declarationOf(app, callee);
     const source = importedBy(declaration);
-    return source === undefined
-      ? hasKey(app, madeBy(app, value), key, depth - 1)
-      : built(declaration, source.name);
+    if (source !== undefined) {
+      return built(declaration, source.name);
+    }
+    const made = resultOf(app, value);
+    return made === value ? "hidden" : hasKey(app, made, key, depth - 1);
   }
   if (!Node.isPropertyAccessExpression(callee)) {
     return "hidden";
