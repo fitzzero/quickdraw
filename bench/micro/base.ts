@@ -22,17 +22,23 @@ export interface Core {
   readonly contract: typeof import("../../packages/core/src/index");
   readonly server: typeof import("../../packages/core/src/server/index");
   readonly parser: typeof import("../../packages/core/src/protocol/parser");
+  readonly registry: typeof import("../../packages/core/src/server/registry");
+  readonly bind: typeof import("../../packages/core/src/server/collections/bind");
+  readonly moves: typeof import("../../packages/core/src/server/collections/moves");
 }
 
 async function coreFrom(sources: string): Promise<Core> {
   const load = async (path: string): Promise<unknown> =>
     await import(pathToFileURL(join(sources, path)).href);
-  const [contract, server, parser] = await Promise.all([
+  const [contract, server, parser, registry, bind, moves] = await Promise.all([
     load("index.ts"),
     load("server/index.ts"),
     load("protocol/parser.ts"),
+    load("server/registry.ts"),
+    load("server/collections/bind.ts"),
+    load("server/collections/moves.ts"),
   ]);
-  return { contract, server, parser } as Core;
+  return { contract, server, parser, registry, bind, moves } as Core;
 }
 
 /** Core as the checkout has it. */

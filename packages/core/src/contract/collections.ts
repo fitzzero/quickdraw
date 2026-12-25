@@ -1,6 +1,6 @@
 // Collection declarations for a contract (RFC 0003 section 7.1). A collection
 // is the rows of one service grouped by a scope value. Membership is declared
-// (a scope column or a junction table, plus an equality filter), never
+// (a scope column or a junction table, plus a filter on its columns), never
 // computed by a function, so the framework knows which writes can move a row.
 // This replaces 4.1's `defineCollection({ resolveScopeId, checkScopeAccess,
 // snapshot, toItem })`.
@@ -110,9 +110,38 @@ export interface Viewer {
  */
 export type ViewPredicate<Row> = (row: Row, who: Viewer) => boolean;
 
-/** The equality filter that decides membership, for example `{ archived: false }`. */
+/**
+ * A filter of several values: the rows whose column is any of them (`in`),
+ * or none of them (`notIn`). Neither holds a row whose column is null, as in
+ * SQL.
+ */
+export type CollectionFilter =
+  | { readonly in: readonly (string | number)[]; readonly notIn?: never }
+  | { readonly notIn: readonly (string | number)[]; readonly in?: never };
+
+/**
+ * The filter that decides membership: per column the value it equals, or a
+ * {@link CollectionFilter}. For example `{ archived: false }`, or
+ * `{ status: { notIn: ["done", "cancelled"] } }`.
+ */
 export interface CollectionWhere {
-  readonly [column: string]: string | number | boolean | null;
+  readonly [column: string]: string | number | boolean | null | CollectionFilter;
+}
+
+/**
+ * True when a row's `value` passes `expected`, one column of a `where`. The
+ * database reads the same `where`, so the two must agree: `in` and `notIn`
+ * are both false for null, as in SQL.
+ */
+export function matchesFilter(expected: CollectionWhere[string], value: unknown): boolean {
+  if (typeof expected !== "object" || expected === null) {
+    return value === expected;
+  }
+  if (value === null || value === undefined) {
+    return false;
+  }
+  const listed = (expected.in ?? expected.notIn) as readonly unknown[];
+  return listed.includes(value) === (expected.in !== undefined);
 }
 
 /** Any collection of any contract, as `defineContract` stores it. */
@@ -125,7 +154,7 @@ export interface CollectionDef {
   readonly item: string;
   /** Sort columns for the keyset cursor; the last one is `id`. */
   readonly order: OrderBy;
-  /** Equality filter that decides membership. */
+  /** Filter that decides membership: a value per column, or `in` or `notIn` a list. */
   readonly where?: CollectionWhere | undefined;
   /** Page size. Default {@link DEFAULT_COLLECTION_LIMIT}. */
   readonly limit?: number | undefined;

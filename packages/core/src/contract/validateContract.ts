@@ -292,14 +292,34 @@ function checkOrder(owner: string, order: unknown, fail: Fail): void {
   }
 }
 
+/** `{ in: [...] }` or `{ notIn: [...] }`: one of the two, alone, with values an SQL list compares. */
+function isFilter(value: unknown): boolean {
+  if (!isRecord(value)) {
+    return false;
+  }
+  const [[operator, list] = [], ...others] = Object.entries(value);
+  return (
+    others.length === 0 &&
+    (operator === "in" || operator === "notIn") &&
+    Array.isArray(list) &&
+    list.length > 0 &&
+    list.every((entry) => typeof entry === "string" || typeof entry === "number")
+  );
+}
+
 function checkWhere(owner: string, where: unknown, fail: Fail): void {
   if (where === undefined) {
     return;
   }
   const scalar = (value: unknown): boolean =>
     value === null || ["string", "number", "boolean"].includes(typeof value);
-  if (!isRecord(where) || !Object.values(where).every(scalar)) {
-    fail(`${owner}: where must map columns to strings, numbers, booleans or null`);
+  if (
+    !isRecord(where) ||
+    !Object.values(where).every((value) => scalar(value) || isFilter(value))
+  ) {
+    fail(
+      `${owner}: where must map columns to strings, numbers, booleans or null, or to { in: [...] } or { notIn: [...] } with at least one string or number`,
+    );
   }
 }
 

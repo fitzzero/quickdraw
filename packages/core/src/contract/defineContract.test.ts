@@ -464,6 +464,31 @@ describe("definition-time checks", () => {
     expect(withCollection({ access: "Owner" })).toThrow("access must be one of");
   });
 
+  it("accepts where filters of several values", () => {
+    const where = { status: { notIn: ["done", "cancelled"] }, ordinal: { in: [1, 2] } };
+    expect(withCollection({ where })().collections.c?.where).toEqual(where);
+  });
+
+  it("rejects a where filter that is not one of { in } and { notIn } with strings or numbers", () => {
+    for (const filter of [
+      {},
+      { in: [] },
+      { notIn: [] },
+      { in: "done" },
+      { in: ["done", null] },
+      { notIn: [true] },
+      { in: [["done"]] },
+      { in: ["todo"], notIn: ["done"] },
+      { in: ["todo"], mode: "insensitive" },
+      { not: "done" },
+      { notIn: undefined },
+    ]) {
+      expect(withCollection({ where: { status: filter } })).toThrow(
+        "or to { in: [...] } or { notIn: [...] } with at least one string or number",
+      );
+    }
+  });
+
   it("rejects values that are not Standard Schemas", () => {
     expect(() => define("s", { entity: { id: "string" } })).toThrow(
       "entity must be a Standard Schema",

@@ -611,6 +611,25 @@ describe("an added item", () => {
           order: [["id", "asc"]],
           where: { status: "done" },
         },
+        unfinished: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { status: { notIn: ["done", "cancelled"] } },
+        },
+        finished: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { status: { in: ["done", "cancelled"] } },
+        },
+        // The row's assignee is null, which neither operator holds.
+        notAda: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { assigneeId: { notIn: ["ada"] } },
+        },
         cards: { scope: "projectId", item: "card", order: [["id", "asc"]] },
         mine: { scope: "assigneeId", item: "entity", order: [["id", "asc"]] },
       },
@@ -628,9 +647,12 @@ describe("an added item", () => {
       where("byProject"),
       where("open"),
       where("done"),
+      where("unfinished"),
+      where("finished"),
+      where("notAda"),
       where("cards"),
       where("mine", ""),
-    ]).toEqual([1, 1, 0, 0, 0]);
+    ]).toEqual([1, 1, 0, 1, 0, 0, 0, 0]);
   });
 
   describe("tells the views once whenever it ends, though the scope's state is unchanged (finding F11.1)", () => {

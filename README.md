@@ -1299,8 +1299,18 @@ export const taskService = qd.defineService(task, {
 - `scope` is a string column, or `via({ model, entry, scope })` for scopes
   that come from a junction table (a chat in each member's list). `order`
   ends in `id`; `limit` (default 100) and `maxLimit` (default 500) size its
-  pages; `where` is an equality filter on membership; `access` is the level
-  needed on the anchor (default `Read`).
+  pages; `where` filters membership; `access` is the level needed on the
+  anchor (default `Read`).
+- `where` gives a column the value it must equal (`{ archived: false }`), any
+  of several (`{ status: { in: ["open", "doing"] } }`) or none of several
+  (`{ status: { notIn: ["done", "cancelled"] } }`). It is a constant of the
+  contract, and a write that changes such a column moves the row in or out of
+  the list live. A list holds strings and numbers of the column's type, at
+  least one. As in SQL, a row whose column is null is in neither an `in` nor a
+  `notIn` list; `{ assigneeId: null }` holds the rows without a value. In
+  Postgres an index on `(projectId, status)` serves both columns for `in`, but
+  only `projectId` for `notIn`: name the values to keep when the values left
+  out hold most of the rows.
 - A junction write adds or removes its entry in the one scope it links.
   Over the item service's own `members` table (a `members` read of the
   policy, alone or inside `anyOf`, whose `entry` is the via's `entry` and
