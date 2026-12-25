@@ -23,7 +23,7 @@ export type {
   AdminScreen,
   AdminServiceInfo,
   AdminWriteData,
-  AuthProviderInfo,
+  SignInProviderInfo,
   AuthRoutesTarget,
   BackoffKind,
   BackoffWindows,
