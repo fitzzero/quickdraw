@@ -72,7 +72,7 @@ case "$ci" in
   green) ;;
   none) no "$CI_FILE has no result for its commit. Runs that wait for an approval don't count." ;;
   unknown) no "GitHub did not say how its CI went." ;;
-  refused) no "A run of $CI_FILE that a person let through is not green: $result, $address" ;;
+  refused) no "The last run of $CI_FILE that a person let through was not green: $result, $address" ;;
   *) no "$CI_FILE is not green for its commit: $result, $address" ;;
 esac
 

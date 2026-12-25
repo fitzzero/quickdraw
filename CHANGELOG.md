@@ -77,10 +77,11 @@ places of that change in an app, or makes the edit.
   now calls `.github/workflows/upgrade-app.yml` of this repository once a day. It runs
   `quickdraw-codemod upgrade`, opens a pull request with what is left to do by hand,
   and starts the app's CI on it. With `merge-patches: true` a patch release with
-  nothing left and a green CI merges by itself a day later. With `candidate: true` it
-  runs the app's own checks with quickdraw's unreleased `dev` instead. Nothing happens
-  in an app that doesn't add it. The new `quickdraw-upgrade` skill has the installation
-  and says how to finish such a pull request.
+  nothing left and a green CI merges by itself on a later run, unless a person said no
+  to this version or to one before it. With `candidate: true` it runs the app's own
+  checks with quickdraw's unreleased `dev` instead. Nothing happens in an app that
+  doesn't add it. The new `quickdraw-upgrade` skill has the installation and says how to
+  finish such a pull request.
 - **The template is upgraded as an app is, before every change to the packages
   merges.** CI's `template` job installs the packages with the packed
   `quickdraw-codemod upgrade --from`, and its log says what the command did.

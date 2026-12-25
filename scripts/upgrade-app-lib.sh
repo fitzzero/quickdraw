@@ -200,7 +200,7 @@ pulls() {
   gh api --paginate -X GET "repos/$GH_REPO/pulls" -f per_page=100 "${fields[@]}" --jq '
     .[] | select(.head.repo.full_name == env.GH_REPO and (.head.ref | startswith("quickdraw/")))
     | [.number, (.head.ref | ltrimstr("quickdraw/")), (if .merged_at then "merged" else .state end),
-      .draft, .head.sha, .base.ref] | join(" ")'
+      .draft, .head.sha, .base.ref] | map(tostring) | join(" ")'
 }
 
 # closed_by <number>: who closed a pull request, the last time. By its events: the
@@ -235,11 +235,11 @@ critics() {
 # address of the newest run that a `workflow_dispatch` started. A `-` stands for what
 # isn't there. The state is the first of these that fits:
 #
-#   red      a run that a `workflow_dispatch` started failed
-#   refused  one that something else started failed. GitHub holds back the runs of a pull
-#            request that a workflow opened until a person approves them, so a person let
-#            it through, and only a person can again. That's why the newest of these
-#            counts also when it's of an earlier commit
+#   red      a run on this commit failed, whatever started it
+#   refused  the last run that a person let through failed, on an earlier commit. GitHub
+#            holds back the runs of a pull request that a workflow opened until a person
+#            approves them, and does so again on each new commit. Without this, a new
+#            commit would hide what such a run found
 #   running  a run isn't done yet
 #   none     there is no result: no run, or a cancelled one and no green one after it
 #   green    a run that a `workflow_dispatch` started is green
@@ -254,7 +254,7 @@ ci_of() {
       def state:
         if .status != "completed" then "running"
         elif .conclusion == "cancelled" then "none"
-        elif .conclusion != "success" then (if dispatched then "red" else "refused" end)
+        elif .conclusion != "success" then (if .head_sha == $sha then "red" else "refused" end)
         elif dispatched then "green"
         else "" end;
       map(.workflow_runs // [] | .[])

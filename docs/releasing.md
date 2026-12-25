@@ -322,8 +322,8 @@ repository is public, so a private app can call it too. The path of a change:
    version, it opens a pull request from `quickdraw/<version>`. The text is what the
    command did and what it leaves by hand.
 3. It starts the app's CI on that pull request.
-4. When the app asked for it, a patch release merges by itself on the next day's run.
-   Everything else waits for a person.
+4. When the app asked for it, a patch release merges by itself on a later run, and the
+   app's CI starts on the base branch. Everything else waits for a person.
 
 The caller, `.github/workflows/quickdraw-upgrade.yml` in the app:
 
@@ -358,23 +358,34 @@ goes through the installation and lists all inputs. An app has to know this firs
   request that a workflow opened until a person approves them. A run that is started
   with `workflow_dispatch` starts at once, so `open` starts the CI that way. **What
   the CI binds to `pull_request` is skipped there**, the template's check for new
-  security advisories for example.
-- **A merge by the workflow starts no `on: push` workflow** of the app.
+  security advisories for example, and what it keeps from pull requests runs.
+- **GitHub doesn't show that run on the pull request, and doesn't count it for required
+  checks.** The text of the pull request links to it and shows how it went. **So in an
+  app whose base branch requires checks nothing merges by itself**: a person has to
+  approve the waiting runs first. Where it has a merge queue, only a person can merge.
+- **A merge by the workflow starts no `on: push` workflow** of the app. `merge` starts
+  the CI on the base branch, because nothing else tests that state.
 
 What the jobs do is in `scripts/upgrade-app*.sh`, and
-`bash scripts/upgrade-app.test.sh` tests them. Three rules hold them together:
+`bash scripts/upgrade-app.test.sh` tests them. Four rules hold them together:
 
 - **The job that runs code of packages can only read, and the jobs that can write run
   none.** `upgrade` hands over a patch. `open` and `merge` use it with git alone, and
   refuse one that touches `.github/`.
 - **A merge goes by what the run finds itself**: the versions in the lockfiles, the
   commit that `open` made and nobody changed, that a merge gives exactly what the
-  upgrade gives today, and the CI run that `open` started on that commit. The title,
-  the text and labels decide nothing. What isn't certain isn't merged, and the log of
-  the job `merge` says why.
-- **A person's work and a person's decision stay.** A branch that somebody else pushed
-  to is left alone, and a pull request that somebody closed, or merged and reverted,
-  doesn't come back.
+  upgrade gives today and nothing but an upgrade, the runs of the CI, and what people did.
+  The title, the text and labels decide nothing. In every doubt it waits for a person,
+  and the notice of the job `merge` says why.
+- **A person's no stays until a person says yes.** Closing an upgrade pull request, a
+  draft, a review that asks for changes, a push to the branch and a revert are a no.
+  After one, a newer version still gets its pull request, but nothing merges by itself
+  until a person brought the base branch the refused version or a newer one. GitHub and
+  the history of `bun.lock` have all of it, so the workflow keeps no list. What the
+  workflow closed itself is nobody's no.
+- **`merge-patches` trusts the code that runs in `upgrade`.** Whether something is left
+  to do by hand comes from that job, and so does `bun.lock`. `merge` can't check either.
+  Any other file than those of an upgrade it leaves to a person.
 
 Apps call the workflow at `@main` on purpose: it's as trusted as the packages that it
 installs, and a fix to it reaches every app with the next release.

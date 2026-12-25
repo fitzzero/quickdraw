@@ -78,7 +78,14 @@ describe("the workflow that upgrades an app", () => {
     assert.match(workflow, /^on:\n {2}workflow_call:\n/m);
     assert.doesNotMatch(workflow, /pull_request_target|secrets/);
     assert.match(workflow, /^permissions: \{\}$/m);
-    assert.match(workflow, /^ {2}cancel-in-progress: false$/m);
+  });
+
+  it("works on an app's base branch once at a time, and never stops halfway", () => {
+    const [, group] = /^concurrency:\n {2}group: (.+)\n {2}cancel-in-progress: false$/m.exec(
+      workflow,
+    );
+    assert.match(group, /inputs\.base\b/);
+    assert.doesNotMatch(group, /github\./, "a second run is in the same group");
   });
 
   it("runs dependency code only where it can read, with no token at hand", () => {
@@ -108,7 +115,13 @@ describe("the workflow that upgrades an app", () => {
       ]);
       const runs = [...text.matchAll(/^ +(?:- )?run: (.+)$/gm)].map((run) => run[1]);
       assert.equal(runs.length, 1);
-      assert.match(runs[0], new RegExp(`^bash \\.\\./workflow/scripts/upgrade-app-${name}\\.sh `));
+      assert.match(
+        runs[0],
+        new RegExp(
+          `^bash \\.\\./workflow/scripts/upgrade-app-${name}\\.sh \\.\\./upgrade/upgrade\\.patch\\b`,
+        ),
+      );
+      assert.match(text, /^ {10}name: quickdraw-upgrade\n {10}path: upgrade$/m);
       assert.deepEqual(
         [...text.matchAll(/uses: ([^@]+)@/g)].map((use) => use[1]),
         ["actions/checkout", "actions/checkout", "actions/download-artifact"],

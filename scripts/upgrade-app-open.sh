@@ -4,8 +4,8 @@
 #
 # It can run again at any time and does only what is missing. It commits anew in two
 # cases: a merge of the pull request would give something else than today's upgrade, or
-# the CI that it started isn't green and the base branch has new commits, which may have
-# repaired what was broken there.
+# its CI isn't green and the base branch has new commits, which may have repaired what was
+# broken there.
 #
 # Usage, in a checkout of the app with its whole history:
 #   bash scripts/upgrade-app-open.sh <upgrade.patch> <notes.md>
@@ -69,16 +69,23 @@ fi
 
 # --- The commit and its branch -----------------------------------------------
 
+# look <commit>: how its CI went, in the four words of `ci_of`.
+look() {
+  local went
+  went="$(ci_of "$1" "$branch")" || fail "GitHub did not say how the CI of $branch went. Does the app have .github/workflows/$CI_FILE?"
+  read -r ci result address run <<< "$went"
+}
+
 head="$(head_of "$branch")"
-went="none"
+ci=none
+run=""
 if [ -n "$head" ]; then
   is_own "$head" "$version" || leave "somebody else pushed to $branch, so it is theirs now."
-  went="$(ci_of "$head" "$branch")" || fail "GitHub did not say how the CI of $branch went. Does the app have .github/workflows/$CI_FILE?"
+  look "$head"
 fi
-read -r ci result address run <<< "$went"
 
-# another_try: whether the CI that `open` started isn't green, and the base has commits
-# that it didn't see.
+# another_try: whether its CI has no green result, and the base has commits that it
+# didn't see.
 another_try() { [[ "$ci" == red || "$ci" == none ]] && [ "$(git rev-parse "$head^")" != "$BASE_SHA" ]; }
 
 fresh=false
@@ -88,12 +95,13 @@ if [ -z "$head" ] || ! gives "$BASE_SHA" "$head" "$tree" || another_try; then
       GIT_COMMITTER_NAME="$BOT_NAME" GIT_COMMITTER_EMAIL="$BOT_EMAIL" \
       git commit-tree "$tree" -p "$BASE_SHA" -m "$(commit_subject "$version")"
   )"
+  # Its own CI is still to come, but what a person's run found on the old one stays.
+  [ -z "$head" ] || look "$commit"
   # The lease: only while the branch is as it was at the fetch, or not there.
   git push --quiet --force-with-lease="refs/heads/$branch:$head" origin "$commit:refs/heads/$branch" \
     || fail "$branch was not pushed. The reason is above. If somebody pushed to it in this moment, it is as they left it."
   say "Pushed $commit to $branch."
   fresh=true
-  [ "$ci" = refused ] || ci=none
 fi
 
 # --- Its CI ------------------------------------------------------------------
@@ -127,11 +135,12 @@ body="$work/body.md"
     echo '> [!CAUTION]'
     echo "> $CI_FILE could not be started for this pull request, so nothing has tested it."
   else
-    if [[ "$ci" == red || "$ci" == refused ]]; then
-      echo '> [!CAUTION]'
-      echo "> The last run of $CI_FILE for this pull request was not green: [$result]($address)."
-      echo
-    fi
+    why=""
+    case "$ci" in
+      red) why="A run of $CI_FILE for this pull request was not green: [$result]($address)." ;;
+      refused) why="The last run of $CI_FILE that a person let through was not green: [$result]($address). \"Approve workflows to run\" below tries it on the new commit." ;;
+    esac
+    [ -z "$why" ] || printf '> [!CAUTION]\n> %s\n\n' "$why"
     echo "GitHub doesn't show the CI of this pull request among its checks, because a workflow started it. It is here: [![$CI_FILE]($badge)]($run)"
   fi
   echo

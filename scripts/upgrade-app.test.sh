@@ -137,12 +137,14 @@ command="$1 $2"
 all="$*"
 declare -A fields=()
 filter=.
+# A list comes in two pages, an array each, and without `--paginate` only the first one.
+pages='.[:1]'
 if [ "$1" = api ]; then
   path="" method=GET
   shift
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      --paginate) shift ;;
+      --paginate) pages='(.[:1], .[1:])'; shift ;;
       --jq) filter="$2"; shift 2 ;;
       -X) method="$2"; shift 2 ;;
       -f) fields["${2%%=*}"]="${2#*=}"; shift 2 ;;
@@ -159,8 +161,7 @@ name="${command#* */}"
 name="${name%%/*}"
 case "$command" in
   "GET pulls")
-    # As of now: a pull request's commit is its branch's. Two pages, one JSON array
-    # each, as `--paginate` prints them, the newest first.
+    # As of now: a pull request's commit is its branch's. The newest first.
     answer --arg state "${fields[state]:-open}" --arg base "${fields[base]:-}" --arg head "${fields[head]:-}" \
       --arg tips "$(git -C "$REMOTE" for-each-ref --format='%(refname:lstrip=2) %(objectname)' refs/heads)" '
       ($tips | split("\n") | map(split(" ") | { (.[0]): .[1] }) | add) as $tips
@@ -169,10 +170,11 @@ case "$command" in
       | map(select($base == "" or .base.ref == $base))
       | map(select($head == "" or (.head.user + ":" + .head.ref) == $head))
       | map(.head.sha //= $tips[.head.ref])
-      | (.[:1], .[1:])'
+      | '"$pages"
     ;;
   "POST pulls")
     ! fails create || refuse 403 "GitHub Actions is not permitted to create or approve pull requests."
+    ! fails validation || refuse 422 "Validation Failed"
     [ "${#fields[body]}" -le 65536 ] || refuse 422 "body is too long"
     log "create ${fields[head]} into ${fields[base]}: ${fields[title]}"
     change --arg title "${fields[title]}" --arg head "${fields[head]}" --arg base "${fields[base]}" --arg body "${fields[body]}" '
@@ -197,16 +199,18 @@ case "$command" in
     git -C "$REMOTE" update-ref "refs/heads/$base" "$(git -C "$REMOTE" commit-tree "$tree" -p "refs/heads/$base" -m "${fields[commit_title]}")"
     change --argjson number "$name" --arg by "${PERSON:-github-actions[bot]}" --arg sha "${fields[sha]}" \
       '(.pulls[] | select(.number == $number)) |= (.state = "closed" | .merged_at = "now" | .closers += [$by] | .head.sha = $sha)'
+    # What somebody does in this moment.
+    [ -z "${MEANWHILE:-}" ] || eval "$MEANWHILE" >&2
     echo '{"merged":true,"message":"Pull Request successfully merged"}'
     ;;
   "GET issues/$name/events")
     ! fails events || refuse 404 "Not Found"
     answer --argjson number "$name" '[{ event: "labeled", actor: { login: "somebody" } }]
-      + [.pulls[] | select(.number == $number).closers[] | { event: "closed", actor: (if . then { login: . } else null end) }]'
+      + [.pulls[] | select(.number == $number).closers[] | { event: "closed", actor: (if . then { login: . } else null end) }] | '"$pages"
     ;;
   "GET pulls/$name/reviews")
     ! fails reviews || refuse 404 "Not Found"
-    answer --argjson number "$name" '[.pulls[] | select(.number == $number).reviews[] | { user: { login: .[0] }, state: .[1] }]'
+    answer --argjson number "$name" '[.pulls[] | select(.number == $number).reviews[] | { user: { login: .[0] }, state: .[1] }] | '"$pages"
     ;;
   "GET collaborators/$name/permission")
     ! fails rights || refuse 403 "Resource not accessible by integration"
@@ -214,7 +218,7 @@ case "$command" in
     ;;
   "GET actions/workflows/ci.yml/runs")
     ! fails runs || refuse 404 "Not Found"
-    answer --arg branch "${fields[branch]}" '.runs | map(select(.head_branch == $branch)) | { workflow_runs: .[:1] }, { workflow_runs: .[1:] }'
+    answer --arg branch "${fields[branch]}" ".runs | map(select(.head_branch == \$branch)) | $pages | { workflow_runs: . }"
     ;;
   "workflow run")
     [ "$all" = "workflow run ci.yml --repo me/app --ref $7" ]
@@ -232,19 +236,20 @@ case "$command" in
     # What somebody does in this moment.
     [ -z "${MEANWHILE:-}" ] || eval "$MEANWHILE"
     log "close $3: $7"
-    change --argjson number "$3" '(.pulls[] | select(.number == $number)) |= (.state = "closed" | .closers += ["github-actions[bot]"])'
+    change --argjson number "$3" --arg sha "$(tip "$(answer --argjson number "$3" '.pulls[] | select(.number == $number).head.ref')")" \
+      '(.pulls[] | select(.number == $number)) |= (.state = "closed" | .closers += ["github-actions[bot]"] | .head.sha = $sha)'
     ;;
   *) echo "the stand-in for gh doesn't know: $command" >&2; exit 64 ;;
 esac
 SH
 
-# GitHub closes a pull request when its branch is deleted.
+# GitHub closes a pull request when its branch is deleted. A closed one keeps its commit.
 cat > "$tmp/bin/post-receive" << 'SH'
 #!/usr/bin/env bash
-while read -r _ new ref; do
+while read -r old new ref; do
   if [[ "$new" =~ [1-9a-f] ]]; then continue; fi
-  jq --arg ref "${ref#refs/heads/}" '(.pulls[] | select(.state == "open" and .head.user == "me" and .head.ref == $ref))
-    |= (.state = "closed" | .closers += ["github-actions[bot]"])' "$GH_STATE" > "$GH_STATE.new" && mv "$GH_STATE.new" "$GH_STATE"
+  jq --arg ref "${ref#refs/heads/}" --arg sha "$old" '(.pulls[] | select(.state == "open" and .head.user == "me" and .head.ref == $ref))
+    |= (.state = "closed" | .closers += ["github-actions[bot]"] | .head.sha = $sha)' "$GH_STATE" > "$GH_STATE.new" && mv "$GH_STATE.new" "$GH_STATE"
 done
 SH
 chmod +x "$tmp/bin"/*
@@ -342,8 +347,9 @@ state() { jq "$@" "$GH_STATE" > "$tmp/state" && mv "$tmp/state" "$GH_STATE"; }
 pull() { jq -r --argjson number "$1" ".pulls[] | select(.number == \$number) | $2" "$GH_STATE"; }
 set_pull() { state --argjson number "$1" "(.pulls[] | select(.number == \$number)) |= ($2)"; }
 pulls_open() { jq -r '[.pulls[] | select(.state == "open") | .number] | join(" ")' "$GH_STATE"; }
-closes() { set_pull "$1" '.state = "closed" | .closers += ["anna"]'; }
-reopens() { set_pull "$1" '.state = "open"'; }
+# closes <number> [<login>]
+closes() { set_pull "$1" ".state = \"closed\" | .closers += [\"${2:-anna}\"] | .head.sha //= \"$(tip "$(pull "$1" .head.ref)" || true)\""; }
+reopens() { set_pull "$1" '.state = "open" | .head.sha = null'; }
 # reviews <number> <login> <state>
 reviews() { set_pull "$1" ".reviews += [[\"$2\", \"$3\"]]"; }
 # merges <number>: a person presses the button.
@@ -516,6 +522,10 @@ set_pull 1 '.base.ref = "main"'
 before="$(tip quickdraw/5.1.6)"
 daily
 check "the branch of a pull request into another branch is left alone" equals "$(calls)$(tip quickdraw/5.1.6)" "$before"
+check "and it says why" notices "the branch of #1, which goes into another branch than dev"
+closes 1
+daily
+check "once somebody closed that one, dev gets its own" equals "$(pulls_open) $(pull 2 .base.ref)" "2 dev"
 
 opened two-bases
 export BASE=main LATEST=5.1.7
@@ -523,9 +533,11 @@ daily
 check "a run for main leaves the pull request into dev" equals "$(pulls_open) $(pull 2 .base.ref)" "1 2 main"
 
 app fork 5.1.5
-state '.pulls = [{ number: 1, state: "open", draft: false, head: { ref: "quickdraw/9.0.0", sha: "x", user: "other", repo: { full_name: "other/app" } }, base: { ref: "dev" } }]'
+state '.pulls = [
+  { number: 1, state: "open", draft: false, head: { ref: "quickdraw/9.0.0", sha: "x", user: "other", repo: { full_name: "other/app" } }, base: { ref: "dev" } },
+  { number: 2, state: "open", draft: false, head: { ref: "9.0.0", sha: "x", user: "me", repo: { full_name: "me/app" } }, base: { ref: "dev" } }]'
 daily
-check "a fork's branch counts for nothing" notices "Opened #2"
+check "a fork's branch counts for nothing, and one that only looks like a version" notices "Opened #3"
 
 app setting 5.1.5
 export GH_FAILS=create
@@ -535,6 +547,11 @@ check "is told which setting it needs" notices 'Allow GitHub Actions to create a
 export GH_FAILS=""
 daily
 check "and the next run opens it" equals "$(calls)" 'create quickdraw/5.1.6 into dev: chore(deps): quickdraw 5.1.6'
+
+app validation 5.1.5
+GH_FAILS=validation daily
+check "a pull request that GitHub refuses for another reason makes the run red" exits 1
+check "without the word on the setting" equals "$(grep -c 'Allow GitHub Actions' <<< "$err" || true) $(grep -c 'The pull request was not opened' <<< "$err")" "0 1"
 
 app no-dispatch 5.1.5
 export GH_FAILS=dispatch
@@ -606,6 +623,9 @@ closes 2
 daily
 check "the patch that this workflow closed comes back" equals "$(calls)" \
   $'ci quickdraw/5.1.6\ncreate quickdraw/5.1.6 into dev: chore(deps): quickdraw 5.1.6'
+green
+upgrade
+unmerged "a patch after a prerelease that somebody closed" "#2 (quickdraw 5.2.0-rc.1) was closed by anna"
 
 # npm takes a version back.
 opened withdrawn
@@ -618,6 +638,15 @@ check "a version comes back when a newer one is withdrawn" equals "$(pulls_open)
 closes 3
 daily
 check "but not once somebody closed it too" equals "$(calls)" ""
+
+# Another workflow of the app closed it, one for old pull requests for example.
+opened tidied
+green
+closes 1 "github-actions[bot]"
+daily
+check "a pull request that another workflow closed comes back" equals "$(pulls_open)" 2
+daily
+check "and merges by itself" equals "$merged $(sed -n 1p "$GH_LOG")" "merged=true merge 2: chore(deps): quickdraw 5.1.6 (#2)"
 
 fi
 
@@ -647,22 +676,43 @@ opened audited
 green
 another_run quickdraw/5.1.6 pull_request completed '"failure"'
 before="$(tip quickdraw/5.1.6)"
+daily
+check "a run that a person let through is red: on the same dev it stays as it is" equals \
+  "$(grep -v ^edit "$GH_LOG" || true)$(tip quickdraw/5.1.6)" "$before"
 on_dev b.ts 'export const two = 2;'
 daily
-check "a run that only a person can start again gets no other try" equals \
-  "$(grep -v ^edit "$GH_LOG" || true)$(tip quickdraw/5.1.6)" "$before"
+check "it gets another try too" equals "$(calls)" $'ci quickdraw/5.1.6\nedit 1'
+let_through='^> The last run of ci.yml that a person let through was not green: \[failure\](https://github.com/me/app/actions/runs/2). "Approve'
+check "and the text still says what that run found" grep -q "$let_through" <(pull 1 .body)
+green
+another_run quickdraw/5.1.6 pull_request completed '"action_required"'
+upgrade
+unmerged "a red run of an earlier commit" "The last run of ci.yml that a person let through was not green: failure, https://github.com/me/app/actions/runs/2"
+before="$(tip quickdraw/5.1.6)"
+on_dev c.ts 'export const three = 3;'
+daily
+check "that alone brings no new commit every day" equals "$merged $(calls)$(tip quickdraw/5.1.6)" "merged=false $before"
 in_the_way
 daily
 green
 another_run quickdraw/5.1.6 pull_request completed '"action_required"'
 daily
-check "it still counts when open had to commit anew" equals "$merged $(tip quickdraw/5.1.6 | grep -c "$before" || true)" "merged=false 0"
-check "and the text says so" grep -q '^> The last run of ci.yml for this pull request was not green: \[failure\](https://github.com/me/app/actions/runs/2)' <(pull 1 .body)
-upgrade
-unmerged "a red run of an earlier commit" "A run of ci.yml that a person let through is not green: failure, https://github.com/me/app/actions/runs/2"
+check "it also counts when open had to commit anew" equals "$merged $(tip quickdraw/5.1.6 | grep -c "$before" || true)" "merged=false 0"
+check "as the text says" grep -q "$let_through" <(pull 1 .body)
 state '(.runs[] | select(.conclusion == "action_required")).conclusion = "success"'
 daily
 check "until a person lets one through that is green" equals "$merged" merged=true
+
+# Nobody knows then whether it needs another try, or a caution in its text.
+opened silent-ci
+before="$(tip quickdraw/5.1.6)"
+on_dev b.ts 'export const two = 2;'
+upgrade
+: > "$GH_LOG"
+GH_FAILS=runs open
+check "a GitHub that doesn't say how the CI went makes the run red" exits 1
+check "and nothing is changed" equals "$(calls)$(tip quickdraw/5.1.6)" "$before"
+check "it names the file that it asked for" notices "Does the app have .github/workflows/ci.yml?"
 
 opened cancelled
 ci_ends cancelled
@@ -734,7 +784,7 @@ check "it says whose text it is" grep -q 'Write yours in a comment' <(body 1)
 ci_ends failure
 daily
 check "it says when the CI was not green" grep -qxF \
-  '> The last run of ci.yml for this pull request was not green: [failure](https://github.com/me/app/actions/runs/1).' <(body 1)
+  '> A run of ci.yml for this pull request was not green: [failure](https://github.com/me/app/actions/runs/1).' <(body 1)
 check "in a box of its own" grep -qxF '> [!CAUTION]' <(body 1)
 daily
 check "once" equals "$(calls)" ""
@@ -816,6 +866,16 @@ check "a CI that doesn't start on dev makes the run red" exits 1
 check "it says that nothing tests this state" notices "nothing else tests this state"
 check "and that it is merged" equals "$merged $(has_version dev)" "merged=true 5.1.6"
 
+# Somebody pushes to the branch right after the merge.
+opened pushed-after
+green
+p fetch -q origin
+p checkout -qB quickdraw/5.1.6 origin/quickdraw/5.1.6
+echo "by hand" > "$person/a.ts"
+save "one more thing"
+MEANWHILE='git -C "$person" push -q origin quickdraw/5.1.6' daily
+check "a commit that came after the merge is not deleted" equals "$merged $(tip quickdraw/5.1.6)" "merged=true $(p rev-parse HEAD)"
+
 # With a merge queue GitHub merges nothing itself.
 opened queue
 green
@@ -875,7 +935,7 @@ with() {
   another_run quickdraw/5.1.6 "$3" "$4" "$5"
   unmerged "$1" "$2"
 }
-with "a red run of the pull request's own" "that a person let through is not green: failure, https://github.com/me/app/actions/runs/2" pull_request completed '"failure"'
+with "a red run of the pull request's own" "not green for its commit: failure, https://github.com/me/app/actions/runs/2" pull_request completed '"failure"'
 with "one that still runs" "not green for its commit: in_progress" pull_request in_progress null
 with "a red run that somebody started" "not green for its commit: timed_out" workflow_dispatch completed '"timed_out"'
 with "a run that was cancelled after the green one" "has no result for its commit" workflow_dispatch completed '"cancelled"'
@@ -1049,8 +1109,14 @@ opened reopened
 green
 closes 1
 reopens 1
-upgrade
-merged_now "who reopens it took the no back"
+then_5_1_7
+merged_now "who reopened it took the no back, also when 5.1.7 replaces it then"
+
+# This workflow closed it, somebody opened it again, and then closed it.
+opened closed-again
+then_5_1_7
+closes 1
+unmerged "somebody closed it after this workflow did" "#1 (quickdraw 5.1.6) was closed by anna"
 
 opened replaced
 then_5_1_7
@@ -1120,7 +1186,7 @@ check "another package" equals "$(beyond 'sed -i "s/{ \"name\"/{ \"scripts\": {}
 check "a version of quickdraw that is an address" equals "$(beyond 'sed -i "s/^\(.*\)^5.1.5/\1https:\/\/example.com\/x.tgz/" package.json')" package.json
 check "a new package.json" equals "$(beyond 'mkdir x; echo {} > x/package.json')" x/package.json
 check "a lockfile somewhere else" equals "$(beyond 'echo {} > apps/bun.lock')" apps/bun.lock
-check "a file that can be run now" equals "$(beyond 'chmod +x package.json')" package.json
+check "a file that can be run now" equals "$(beyond 'sed -i s/5.1.5/5.1.6/ package.json; chmod +x package.json')" package.json
 check "a page that somebody wrote" equals "$(beyond 'echo more >> docs/api/guide.md')" docs/api/guide.md
 check "a page that only looks generated now" equals "$(beyond 'echo "$generated" > docs/api/guide.md')" docs/api/guide.md
 check "a generated page in another folder" equals "$(beyond 'echo "$generated" > CLAUDE.md')" CLAUDE.md
@@ -1169,6 +1235,10 @@ refused "a name with a line break" "update-index --add --cacheinfo '100644,$blob
 ::error::b'"
 check "and can't write a line of its own into the log" not grep -q '^::error::b' <<< "$err"
 p reset -q --hard 2> /dev/null
+p rm -rq .github
+p commit -qm "an app without a CI"
+refused "a new .github that is a link" "update-index --add --cacheinfo 120000,$target,.github"
+p reset -q --hard 2> /dev/null
 git update-index --add --cacheinfo "100644,$blob,docs/.github/x"
 git diff --cached --binary > "$tmp/patch"
 run upgraded_tree HEAD "$tmp/patch"
@@ -1186,11 +1256,74 @@ check "open refuses such a patch" exits 1
 check "and opens nothing" equals "$(calls)$(tip quickdraw/5.1.6 || true)" ""
 merge
 check "and merge leaves it too" equals "$out" merged=false
+check "and says why" notices "the upgrade's patch can't be used"
+
+app twice 5.1.5
+ALSO='sed -i "s/skills@5.1.6/skills@5.1.5/" bun.lock' upgrade
+check "an upgrade that leaves two versions of quickdraw makes the run red" exits 1
+check "and names them" notices "It has: 5.1.5 5.1.6"
+export LEFT=false
+open
+check "open refuses its patch too" exits 1
+check "and opens nothing with it" equals "$(calls)$(tip quickdraw/5.1.6 || true)" ""
+merge
+check "and merge leaves it" equals "$out" merged=false
+check "for that reason" notices "the upgrade's lockfile has no single version"
+
+# sized <version>...: how far it is to 5.1.6 for an app that has these versions.
+sized() {
+  local entries=""
+  [ "$#" -eq 0 ] || entries="$(printf '"x": ["@fitzzero/quickdraw-x@%s"],\n' "$@")"
+  (cd "$person" && size_from "$(printf '100644 blob %s\tbun.lock\n' "$(git hash-object -w --stdin <<< "$entries")" | git mktree)" 5.1.6)
+}
+check "how far it is to 5.1.6: a patch, a minor, a major" equals "$(sized 5.1.5) $(sized 5.0.9) $(sized 4.1.1)" "patch minor major"
+check "the largest step counts" equals "$(sized 5.1.5 5.0.9) $(sized 4.1.1 5.0.9)" "minor major"
+for versions in 5.1.6-rc.1 5.1.7 ./core.tgz "5.1.5 5.1.7" ""; do
+  # shellcheck disable=SC2086 # each version is a word
+  check "it can't tell from '$versions'" equals "$(sized $versions)" unsure
+done
+
+# made <author> <committer> <subject> <parent>...: whether `is_own` takes such a commit
+# for one of `open`.
+bot='github-actions[bot]'
+made() {
+  local author="$1" committer="$2" subject="$3" mail='41898282+github-actions[bot]@users.noreply.github.com' parent parents=()
+  shift 3
+  for parent in "$@"; do parents+=(-p "$parent"); done
+  (cd "$person" && is_own "$(GIT_AUTHOR_NAME="$author" GIT_AUTHOR_EMAIL="$mail" GIT_COMMITTER_NAME="$committer" GIT_COMMITTER_EMAIL="$mail" \
+    git commit-tree 'dev^{tree}' "${parents[@]}" -m "$subject")" 5.1.6)
+}
+beside="$(p commit-tree 'dev^{tree}' -p dev -m "never on dev")"
+check "a commit as open makes it is its own" made "$bot" "$bot" "chore(deps): quickdraw 5.1.6" dev
+check "not one by another author" not made anna "$bot" "chore(deps): quickdraw 5.1.6" dev
+check "not one that somebody else committed" not made "$bot" anna "chore(deps): quickdraw 5.1.6" dev
+check "not one of another version" not made "$bot" "$bot" "chore(deps): quickdraw 5.1.7" dev
+check "not a merge" not made "$bot" "$bot" "chore(deps): quickdraw 5.1.6" dev "$beside"
+check "not one on top of a commit that dev doesn't have" not made "$bot" "$bot" "chore(deps): quickdraw 5.1.6" "$beside"
 
 # order <version>...: the versions in the order that `sorted` gives them.
 order() { printf '%s\n' "$@" | sorted | paste -sd ' ' -; }
 check "a prerelease comes before its release" equals "$(order 5.2.0 5.1.10 5.2.0-rc.10 5.1.9 5.2.0-rc.2)" "5.1.9 5.1.10 5.2.0-rc.2 5.2.0-rc.10 5.2.0"
 check "no version is older than itself" not older 5.1.6 5.1.6
+
+# Somebody tried 5.2.0 on a branch and went back before it was merged: dev never had it.
+app tried-elsewhere 5.1.5
+p checkout -qb feature
+lockfile 5.2.0 > "$person/bun.lock"
+save "try 5.2.0"
+lockfile 5.1.5 > "$person/bun.lock"
+save "back to 5.1.5"
+p checkout -q dev
+p merge -q --no-ff -m "the feature" feature
+check "what a branch had before its merge doesn't count" equals "$(cd "$person" && newest_ever dev)" 5.1.5
+lockfile 5.1.6 > "$person/bun.lock"
+p checkout -q feature
+lockfile 5.1.6 > "$person/bun.lock"
+save "5.1.6"
+p checkout -q dev
+p merge -q --no-ff -m "the upgrade" feature
+p revert -m 1 --no-edit dev > /dev/null
+check "what a merge brought does" equals "$(cd "$person" && newest_ever dev)" 5.1.6
 
 app mixed 5.1.5
 on_dev bun.lock "$(lockfile 5.1.5 | sed 's/skills@5.1.5/skills@5.0.9/')"
@@ -1200,6 +1333,9 @@ check "an app with two versions is measured from the older one" equals "$(cd "$p
 # in merge-ci.
 app addresses 5.1.5
 daily
+state '.pulls[0].state = "closed" | .pulls[0].head.sha = null | .pulls[0].head.ref = "quickdraw/5.1.7"'
+check "a value that GitHub leaves out doesn't shift the others" equals "$(pulls state=all)" "1 5.1.7 closed false null dev"
+state '.pulls[0].state = "open" | .pulls[0].head.ref = "quickdraw/5.1.6"'
 runs=https://github.com/me/app/actions/runs
 check "the CI that runs, with its address" equals "$(ci_of "$(tip quickdraw/5.1.6)" quickdraw/5.1.6)" "running queued $runs/1 $runs/1"
 green
@@ -1207,7 +1343,8 @@ check "a green one" equals "$(ci_of "$(tip quickdraw/5.1.6)" quickdraw/5.1.6)" "
 another_run quickdraw/5.1.6 pull_request in_progress null
 another_run quickdraw/5.1.6 pull_request completed '"failure"'
 check "a red one is told before one that runs, beside the one that this workflow started" \
-  equals "$(ci_of "$(tip quickdraw/5.1.6)" quickdraw/5.1.6)" "refused failure $runs/3 $runs/1"
+  equals "$(ci_of "$(tip quickdraw/5.1.6)" quickdraw/5.1.6)" "red failure $runs/3 $runs/1"
+check "for another commit only the one that a person let through counts" equals "$(ci_of "$(tip dev)" quickdraw/5.1.6)" "refused failure $runs/3 -"
 check "none" equals "$(ci_of "$(tip dev)" dev)" "none - - -"
 state '.runs[2].path = ".github/workflows/other.yml" | .runs[1].path = ".github/workflows/other.yml"'
 check "another workflow's run is no matter" equals "$(ci_of "$(tip quickdraw/5.1.6)" quickdraw/5.1.6)" "green success $runs/1 $runs/1"
@@ -1273,7 +1410,8 @@ check "and doesn't count as one" equals "$out" run=true
 FAKE_RED=1 try
 check "a step that fails makes the run red" exits 3
 check "and says which" says "this fails here: check."
-check "with what it printed" says "a.ts: error"
+check "with what it printed, between markers that keep GitHub from following it" equals \
+  "$(grep -A 1 '^::stop-commands::' <<< "$out$err" | sed 's/::[0-9a-f-]*$/::/')" $'::stop-commands::\na.ts: error'
 changed
 check "it isn't tried again either" equals "$out" run=false
 check "but the run says that it failed" says "that one failed"
