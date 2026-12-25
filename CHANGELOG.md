@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Behavior changes
 
+- **`AuthProviderInfo` is `SignInProviderInfo` now**, in `./client`. An app that
+  imports the type changes its name.
 - **`quickdraw-skills link --check` reports one more link**,
   `.claude/hooks/no-bare-bun.mjs`, as missing until it is committed. Run
   `quickdraw-skills link` and commit it (Docs and skills:
