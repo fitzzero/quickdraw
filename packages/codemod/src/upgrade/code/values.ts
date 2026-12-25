@@ -6,6 +6,7 @@
 import {
   type CallExpression,
   Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
 } from "ts-morph";
@@ -154,6 +155,9 @@ export function placeOf({ node, value }: Setting & { readonly node: Node }): Nod
 }
 
 const MISSING: Option = { state: "missing" };
+
+/** The option is written there and holds `undefined`, which also takes an earlier value away. */
+const UNDEFINED: Option = { state: "missing" };
 
 function hidden(...by: readonly Node[]): Option {
   return { state: "hidden", by };
@@ -306,13 +310,35 @@ function setBy(
   const set = isGiven
     ? handedOn(app, value, from, depth)
     : { state: "there" as const, node: property, value, from };
-  return set.state === "there" ? { ...set, node: property } : set;
+  return set.state === "there"
+    ? { ...set, node: property }
+    : set.state === "missing"
+      ? UNDEFINED
+      : set;
 }
 
 /** The name of a property, `undefined` for one in brackets that the code doesn't show: `[name]: value`. */
 export function nameIn(app: UpgradeApp, property: Named): string | undefined {
   const name = bracketed(property);
   return name === undefined ? propertyName(property) : textOf(app, name);
+}
+
+/** What one property of a literal says about the option `name`. */
+function inProperty(
+  app: UpgradeApp,
+  property: ObjectLiteralElementLike,
+  name: string,
+  from: Entered | undefined,
+  depth: number,
+): Option {
+  if (Node.isSpreadAssignment(property)) {
+    return optionOf(app, property.getExpression(), name, from, depth - 1);
+  }
+  const key = nameIn(app, property);
+  if (key === undefined) {
+    return hidden(bracketed(property) ?? property);
+  }
+  return key === name ? setBy(app, property, writtenValue(property), from, depth) : MISSING;
 }
 
 function inLiteral(
@@ -322,26 +348,22 @@ function inLiteral(
   from: Entered | undefined,
   depth: number,
 ): Option {
-  const others: Option[] = [];
+  const options: Option[] = [];
   // From the last one, which wins.
   for (const property of object.getProperties().toReversed()) {
-    if (Node.isSpreadAssignment(property)) {
-      const spread = optionOf(app, property.getExpression(), name, from, depth - 1);
-      if (spread.state === "there") {
-        return spread;
-      }
-      others.push(spread);
-      continue;
+    const option = inProperty(app, property, name, from, depth);
+    if (option.state === "there") {
+      return option;
     }
-    const key = nameIn(app, property);
-    if (key === name) {
-      return setBy(app, property, writtenValue(property), from, depth);
-    }
-    if (key === undefined) {
-      others.push(hidden(bracketed(property) ?? property));
+    options.push(option);
+    const isItself = !Node.isSpreadAssignment(property) && nameIn(app, property) === name;
+    if (isItself || option === UNDEFINED) {
+      // What stands before it doesn't count any more.
+      const all = anyOf(options);
+      return all.state === "missing" ? UNDEFINED : all;
     }
   }
-  return anyOf(others);
+  return anyOf(options);
 }
 
 /** What a call of the app's own function gives, when that is one expression in the function. */
@@ -417,11 +439,12 @@ export function shownOption(
     return within(app, held, name, depth - 1);
   }
   const value = valueOf(app, object, depth);
+  if (value !== undefined && value !== plain(object)) {
+    // It stands elsewhere, and what holds it there can be changed too.
+    return optionOf(app, value, name, from, depth - 1);
+  }
   if (Node.isObjectLiteralExpression(value)) {
-    // Asked again when it stands elsewhere, because more can be set on it there.
-    return value === plain(object)
-      ? inLiteral(app, value, name, from, depth)
-      : optionOf(app, value, name, from, depth);
+    return inLiteral(app, value, name, from, depth);
   }
   if (Node.isCallExpression(value)) {
     const made = enter(app, value, from, depth - 1);

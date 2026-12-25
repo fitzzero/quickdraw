@@ -24,6 +24,7 @@ import {
   propertyName,
   wholeOf,
   type Written,
+  writtenValue,
 } from "./syntax";
 
 /** The names that lead from an object to a part of it. `undefined` is one that the code doesn't show. */
@@ -113,6 +114,15 @@ function reach(use: Node): { readonly top: Node; readonly path: Path } {
   return { top, path };
 }
 
+/** Whether `parent` can come to `node` itself: `node ?? {}`, `isOn ? node : other`. */
+function isChoice(parent: Node | undefined, node: Node): parent is Node {
+  return (
+    (Node.isConditionalExpression(parent) && parent.getCondition() !== node) ||
+    (Node.isBinaryExpression(parent) &&
+      /^(?:&&|\|\||\?\?|,)$/u.test(parent.getOperatorToken().getText()))
+  );
+}
+
 /** The literal that has `node` in it, `{ redis: { options } }`, and the names that lead from there to `node`. */
 function boxOf(node: Node): { readonly box: Node; readonly keys: readonly string[] } {
   const keys: string[] = [];
@@ -120,7 +130,11 @@ function boxOf(node: Node): { readonly box: Node; readonly keys: readonly string
   for (let parent = box.getParent(); parent !== undefined; parent = box.getParent()) {
     if (Node.isPropertyAssignment(parent) || Node.isShorthandPropertyAssignment(parent)) {
       keys.unshift(propertyName(parent));
-    } else if (!Node.isObjectLiteralExpression(parent) && !isAround(parent)) {
+    } else if (
+      !Node.isObjectLiteralExpression(parent) &&
+      !isAround(parent) &&
+      !isChoice(parent, box)
+    ) {
       break;
     }
     box = parent;
@@ -153,10 +167,7 @@ function nameOf(variable: Node): Identifier | undefined {
 /** The names that `Object.assign` takes from `source`. */
 function namesIn(app: UpgradeApp, source: Node): (string | undefined)[] {
   const name = plain(source);
-  const declaration = Node.isIdentifier(name) ? declarationOf(app, name) : undefined;
-  const value = Node.isVariableDeclaration(declaration)
-    ? plain(declaration.getInitializer())
-    : name;
+  const value = Node.isIdentifier(name) ? named(app, name) : name;
   if (!Node.isObjectLiteralExpression(value)) {
     return [undefined];
   }
@@ -201,28 +212,37 @@ function isForEffect(call: Node): boolean {
     isAround(parent) ||
     Node.isAwaitExpression(parent) ||
     Node.isVoidExpression(parent) ||
-    Node.isConditionalExpression(parent) ||
-    (Node.isBinaryExpression(parent) &&
-      /^(?:&&|\|\||\?\?|,)$/u.test(parent.getOperatorToken().getText()));
+    isChoice(parent, call);
   return Node.isExpressionStatement(parent) || (isPassedOn && isForEffect(parent));
 }
 
-/** The function of the app's own that is called, `harden` or `helpers.harden` of a module, with its body. */
-function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefined {
-  let declaration: Node | undefined;
-  if (Node.isIdentifier(callee)) {
-    declaration = declarationOf(app, callee);
-  } else if (Node.isPropertyAccessExpression(callee)) {
-    const owner = plain(callee.getExpression());
-    const from = Node.isIdentifier(owner) ? wholeModule(bindingOf(owner)) : undefined;
-    declaration =
-      from === undefined
-        ? undefined
-        : exportedFrom(app, callee.getSourceFile(), from, callee.getName());
-  }
-  const fn = Node.isVariableDeclaration(declaration)
+/** The function that `declaration` is, or what a `const` holds. */
+function heldBy(declaration: Node | undefined): Node | undefined {
+  return Node.isVariableDeclaration(declaration)
     ? plain(declaration.getInitializer())
     : declaration;
+}
+
+/** What `node` stands for when it's a name. */
+function named(app: UpgradeApp, node: Node | undefined): Node | undefined {
+  return Node.isIdentifier(node) ? heldBy(declarationOf(app, node)) : undefined;
+}
+
+/** The function of the app's own that is called, with its body: `harden`, or `helpers.harden` of a module or an object. */
+function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefined {
+  let fn = named(app, callee);
+  if (Node.isPropertyAccessExpression(callee)) {
+    const [owner, name] = [plain(callee.getExpression()), callee.getName()];
+    const from = Node.isIdentifier(owner) ? wholeModule(bindingOf(owner)) : undefined;
+    const object = named(app, owner);
+    if (from !== undefined) {
+      fn = heldBy(exportedFrom(app, callee.getSourceFile(), from, name));
+    } else if (Node.isObjectLiteralExpression(object)) {
+      const property = object.getProperty(name);
+      const value = property === undefined ? undefined : plain(writtenValue(property));
+      fn = named(app, value) ?? value;
+    }
+  }
   return isFunction(fn) && fn.getBody() !== undefined ? fn : undefined;
 }
 
@@ -289,6 +309,17 @@ function isGivenBack(node: Node): boolean {
   return Node.isReturnStatement(parent) || Node.isArrowFunction(parent);
 }
 
+/** Whether something else has `node` from now on, which can change it: `all = [node]`, `this.options = node`. */
+function isHeld(node: Node): boolean {
+  const parent = node.getParent();
+  return (
+    Node.isArrayLiteralExpression(parent) ||
+    Node.isPropertyDeclaration(parent) ||
+    (Node.isBinaryExpression(parent) &&
+      parent.getOperatorToken().getKind() === SyntaxKind.EqualsToken)
+  );
+}
+
 /** The changes that one use of a variable makes to what it holds. */
 function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   const { top, path } = reach(use);
@@ -297,6 +328,7 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   }
   const { box, keys } = boxOf(top);
   const parent = box.getParentOrThrow();
+  const any = { node: parent, path: [...path, undefined] };
   const inside = (changes: readonly Change[]): Change[] =>
     changes.map((it) => ({ ...it, path: [...path, ...it.path] }));
   if (Node.isVariableDeclaration(parent)) {
@@ -313,9 +345,13 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
       ? [{ node: parent, path: [...path.slice(0, -1), undefined], isMaybe: false }]
       : [];
   }
-  // What a function makes can be changed through anything else that holds it: `all = [options]`.
-  const isHeld = path.length === 0 && !Node.isSpreadAssignment(parent) && !isGivenBack(top);
-  return isMade && isHeld ? [{ node: parent, path: [undefined], isMaybe: false }] : [];
+  // What a function makes counts as shown only when each use of it is known to change nothing.
+  const isKnown = path.length > 0 || Node.isSpreadAssignment(parent) || isGivenBack(top);
+  return isMade && !isKnown
+    ? [{ ...any, isMaybe: false }]
+    : isHeld(box)
+      ? [{ ...any, isMaybe: true }]
+      : [];
 }
 
 /** Where `file` names something `name`. */
@@ -416,9 +452,7 @@ function sourceOf(app: UpgradeApp, variable: Node, depth: number): Place[] {
   }
   // const socket = options.socket
   const from = Node.isVariableDeclaration(variable) ? plain(variable.getInitializer()) : undefined;
-  return Node.isIdentifier(from) || Node.isPropertyAccessExpression(from)
-    ? placesOf(app, from, depth)
-    : [];
+  return Node.isPropertyAccessExpression(from) ? placesOf(app, from, depth) : [];
 }
 
 /** The variables through which the code can change the object that `node` stands for. */

@@ -271,10 +271,14 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
         (name) => `Reflect.${name}(options, "keyPrefix", value);`,
       ),
       'const same = options;\nsame.keyPrefix = "app";',
+      'const same = options ?? {};\nsame.keyPrefix = "app";',
+      'const same = isCluster ? options : {};\nsame.keyPrefix = "app";',
       "harden(options);",
       'helpers.named("app", options);',
       "helpers.both(options);",
       "helpers.harden(options);",
+      'const own = { tune(given) { given.keyPrefix = "app"; } };\nown.tune(options);',
+      "const own = { tune: harden };\nown.tune(options);",
       // Functions that the code doesn't show, called for what they do
       "applyDefaults(options);",
       "if (isCluster) { await applyDefaults(options); }",
@@ -290,6 +294,10 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
       'const context = { options };\ncontext.options.keyPrefix = "app";',
       "applyDefaults({ redis: { options } });",
       "const context = { options };\napplyDefaults(context);",
+      // Something else has it too
+      'const all = [options];\nall[0].keyPrefix = "app";',
+      'cache.redis = options;\ncache.redis.keyPrefix = "app";',
+      'class Node { options = options; }\nnew Node().options.keyPrefix = "app";',
     ]) {
       expectPlaces(redisKeyPrefix, app(change, HIDDEN));
     }
@@ -313,10 +321,12 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
       "options.tags = {};\nhelpers.label(options);",
       "helpers.other(options);",
       "helpers.none(options);",
+      "const own = { look(given) { log(given.url); } };\nown.look(options);",
+      'const isThere = options ? { keyPrefix: "app" } : {};\nisThere.keyPrefix = "app";',
       'helpers.start({ options, keyPrefix: "app" });',
       'const context = { options };\ncontext.options = {};\ncontext.keyPrefix = "app";',
       "Object.assign({ options }, { keyPrefix });",
-      "const all = [options];",
+      "const all = [options.url];\nlast = { ...options };",
       "helpers.many(options);",
       "core.validateRedirectOrigin(options);",
       "console.log(options, options.keyPrefix);",
@@ -437,6 +447,7 @@ export const App = () => <QuickdrawProvider socketOptions={options} />;${mark}
       "options.retries = 3;",
       "options.retries++;",
       "++options.retries;",
+      "const own = { tune: (given) => { given.retries = 3; } };\nown.tune(options);",
       "validate(options);\noptions.retries = 3;",
       "delete options.retries;",
       "Object.assign(options, limits);",
@@ -649,6 +660,28 @@ const withDefault = (url, keyPrefix = "app") => ({ url, keyPrefix });`;
         '{ keyPrefix: "app" }',
       ),
     );
+  });
+
+  it("isn't there when something later sets it to `undefined`", () => {
+    const helper = `const defaults = { url, keyPrefix: "app" };
+const optionsOf = ({ url, keyPrefix }) => ({ url, keyPrefix });`;
+    for (const [use, mark] of [
+      ["{ ...defaults, keyPrefix: undefined }", SURE],
+      ["{ ...defaults, ...{ keyPrefix: undefined } }", SURE],
+      ["{ ...defaults, ...{ ...{ keyPrefix: undefined }, url } }", SURE],
+      // The parameter that nobody gives takes the default away
+      ["{ ...defaults, ...optionsOf({ url }) }", SURE],
+      ['{ ...defaults, ...optionsOf({ url, keyPrefix: "b" }) }', ""],
+      ["{ ...optionsOf({ url }), ...defaults }", ""],
+      ["{ ...defaults, ...(isProd ? { keyPrefix: undefined } : {}) }", ""],
+      ["{ ...defaults, ...{ url } }", ""],
+      ["{ keyPrefix: undefined, ...shared }", HIDDEN],
+      ["{ ...{ keyPrefix: undefined }, ...shared }", HIDDEN],
+      ["{ ...defaults, keyPrefix: undefined, ...shared }", HIDDEN],
+      ["{ ...defaults, keyPrefix: shared.keyPrefix }", ""],
+    ] as const) {
+      expectPlaces(redisKeyPrefix, redis(helper, use, mark));
+    }
   });
 
   it("is no trouble where the option itself is one and the call doesn't give it", () => {
