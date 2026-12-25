@@ -39,14 +39,35 @@ function write(app: OpenApp, rangeOf: (entry: Entry) => string | undefined): voi
   }
 }
 
+/**
+ * What bun says when npm has only a part of `version` so far, or `undefined`. npm
+ * names a version some minutes before it has the files, and the packages of a
+ * release come one after another.
+ */
+function missingOnNpm(lines: readonly string[], version: string): string | undefined {
+  return lines.find(
+    (line) =>
+      line.includes("quickdraw-") &&
+      (line.endsWith(`-${version}.tgz - 404`) ||
+        (line.includes(`No version matching "${version}"`) &&
+          line.endsWith("(but package exists)"))),
+  );
+}
+
 /** Installs what the manifests ask for, and returns bun's warnings. */
-function bunInstall(app: OpenApp): string[] {
+function bunInstall(app: OpenApp, version: string): string[] {
   // --ignore-scripts, so that an upgrade in CI runs no third-party script.
   const { status, output } = call("bun", ["install", "--ignore-scripts"], app.root);
+  const lines = output.split("\n").map((line) => line.trimEnd());
   if (status !== 0) {
-    throw new Error(`bun install failed (exit code ${String(status)})\n${output}`);
+    const missing = missingOnNpm(lines, version);
+    throw new Error(
+      missing === undefined
+        ? `bun install failed (exit code ${String(status)})\n${output}`
+        : `npm is still putting ${version} up: it names the version and doesn't have all of its files yet. Try again in a few minutes.\n${missing}`,
+    );
   }
-  return output.split("\n").filter((line) => line.startsWith("warn"));
+  return lines.filter((line) => line.startsWith("warn"));
 }
 
 /** Fails when bun gave a workspace something else than the target. */
@@ -82,10 +103,10 @@ export function install(app: OpenApp, target: Target): string[] {
     // install 5.1.6. The version itself goes in first, and once it's locked, bun
     // keeps it for the range.
     write(app, (entry) => (pointsElsewhere(entry) ? undefined : target.exactly(entry.name)));
-    const warnings = bunInstall(app);
+    const warnings = bunInstall(app, target.version);
     if (target.folder === undefined) {
       write(app, (entry) => rangeAfter(target, entry));
-      warnings.push(...bunInstall(app));
+      warnings.push(...bunInstall(app, target.version));
     }
     verify(app, target);
     return [...new Set(warnings)];

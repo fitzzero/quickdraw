@@ -385,6 +385,43 @@ describe("when something fails", () => {
     expect(runUpgrade(root).code).toBe(0);
   });
 
+  it("says that npm is still putting the version up, when that is why", () => {
+    const root = upgradeApp("fail-gap");
+    const before = appTree(root);
+    const install = (says: string) =>
+      runUpgrade(root, [], NO_NOTES, { FAKE_FAILS: "install --ignore-scripts", FAKE_SAYS: says });
+    // bun's own words, 1.3.10's and 1.4.4's alike: a file that isn't there yet, and
+    // a package that isn't.
+    const gaps = [
+      "error: GET https://registry.npmjs.org/@fitzzero/quickdraw-core/-/quickdraw-core-5.1.6.tgz - 404",
+      'error: No version matching "5.1.6" found for specifier "@fitzzero/quickdraw-lint" (but package exists)',
+    ];
+    for (const line of gaps) {
+      const { code, err } = install(`Resolving dependencies\n${line}\nerror: failed to resolve`);
+      expect(code).toBe(1);
+      expect(err).toBe(
+        [
+          "quickdraw-codemod: bun install, for quickdraw 5.1.6",
+          "quickdraw-codemod: npm is still putting 5.1.6 up: it names the version and doesn't have all of its files yet. Try again in a few minutes.",
+          line,
+          "The manifests and bun.lock are as they were.",
+          "",
+        ].join("\n"),
+      );
+      expect(appTree(root)).toEqual(before);
+    }
+    // Not these, which a few minutes don't change.
+    const others = [
+      'error: No version matching "5.1.6" found for specifier "@fitzzero/quickdraw-lint" (blocked by minimum-release-age: 259200 seconds)',
+      "error: GET https://registry.npmjs.org/left-pad/-/left-pad-1.0.0.tgz - 404",
+    ];
+    for (const line of others) {
+      const { code, err } = install(line);
+      expect(code).toBe(1);
+      expect(err).toContain(`bun install failed (exit code 1)\n${line}\n`);
+    }
+  });
+
   it("puts them back too when bun installs another version, and names the entry", () => {
     const root = upgradeApp("fail-range", (app) => {
       rewrite(app, "apps/api/package.json", (text) =>

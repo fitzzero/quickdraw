@@ -3,7 +3,7 @@
 // entry of the manifests in bun.lock what bun does: the version that is locked
 // already when the range allows it, else the newest one of $FAKE_VERSIONS that it
 // allows, and a tarball as it is. `bun run <script>` runs the app's script. Either
-// one fails when $FAKE_FAILS names it.
+// one fails when $FAKE_FAILS names it, and says $FAKE_SAYS.
 import { spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
@@ -75,7 +75,7 @@ function install() {
 }
 
 if (failing) {
-  console.error(`the fake bun fails on purpose: ${args.join(" ")}`);
+  console.error(process.env.FAKE_SAYS ?? `the fake bun fails on purpose: ${args.join(" ")}`);
   process.exitCode = 1;
 } else if (args[0] === "install") {
   process.exitCode = install();
