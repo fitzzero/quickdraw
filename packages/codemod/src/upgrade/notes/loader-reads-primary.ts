@@ -111,7 +111,7 @@ function loaderOf(
 export const loaderReadsPrimary: UpgradeNote = {
   id: "loader-reads-primary",
   title: "Each node of a cluster loads a user's grants itself",
-  todo: `If the app runs on several nodes, pass \`auth.${LOADER}\` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node there is nothing to do.`,
+  todo: `If the app runs on several nodes, pass \`auth.${LOADER}\` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node, only a loader that answers from a cache has to change: there, too, it can give such a grant back.`,
   detect: (app) => {
     const servers = serversOf(app);
     if (servers.length === 0) {

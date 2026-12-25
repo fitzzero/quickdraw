@@ -55,7 +55,7 @@ Declare in the contract what a sender must hold (`requires`). If any user may se
 
 ### Each node of a cluster loads a user's grants itself (`loader-reads-primary`, 5.1.6)
 
-If the app runs on several nodes, pass `auth.loadServiceAccess` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node there is nothing to do.
+If the app runs on several nodes, pass `auth.loadServiceAccess` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node, only a loader that answers from a cache has to change: there, too, it can give such a grant back.
 
 - [ ] `apps/api/src/admin.ts:13` `loadServiceAccess`: look at what it reads
 

@@ -33,7 +33,9 @@ places of that change in an app, or makes the edit.
   fails, that node logs an error, and the user's sockets there lose what was
   taken away and get nothing new until the grants are reloaded or they
   reconnect. A socket that connects while its user's grants change calls it
-  once more too, on a single server as well. (note: loader-reads-primary)
+  once more too, on a single server as well, so a loader mustn't answer from a
+  cache there either: it can give a grant back that was just taken away. (note:
+  loader-reads-primary)
 
 ### Fixed
 

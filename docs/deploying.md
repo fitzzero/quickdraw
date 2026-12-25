@@ -180,9 +180,10 @@ until it is replaced.
   arrive in. Pass `auth.loadServiceAccess` on every node. It must read the
   database that takes the writes: no copy of it that can lag (a read
   replica), no cache, and no answer shared with a query that was already on
-  its way. When it fails on a node, that node logs an error, and its sockets
-  of the user get no new grant until the grants are reloaded or the sockets
-  reconnect.
+  its way. On a single server, too, it mustn't answer from a cache, which can
+  give a grant back that was just taken away. When it fails on a node, that
+  node logs an error, and its sockets of the user get no new grant until the
+  grants are reloaded or the sockets reconnect.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a
