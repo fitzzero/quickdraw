@@ -34,8 +34,10 @@ import {
   disconnectUser,
   listenForDisconnects,
   listenForGrants,
+  nodeGrants,
   refreshGrants,
   regrantsOf,
+  rereadAfterHandshake,
   registerBinary,
   registerClusterDeployment,
   registerClusterTimeout,
@@ -182,8 +184,15 @@ export function createSocketServer(
   const probe = adapterProbe(io, settings.socket?.adapter !== undefined);
   const broadcasts = serveBroadcasts(io, settings.logger, settings.cluster?.timeoutMs);
   settings.live?.attach(io, probe, settings.cluster, broadcasts);
-  listenForGrants(io, settings.live, settings.logger);
+  const grants = nodeGrants({
+    io,
+    load: settings.loadServiceAccess,
+    live: settings.live,
+    logger: settings.logger,
+  });
+  listenForGrants(grants);
   listenForDisconnects(io, settings.logger);
+  rereadAfterHandshake(grants);
   io.use(protocolMiddleware(settings.legacyWire !== undefined, context));
   io.use(authMiddleware(settings.resolvePrincipal, context));
   // Before the connection handler: the limiter's `socket.use` middleware must
@@ -209,17 +218,7 @@ export function createSocketServer(
   return {
     io,
     rotate: (withinMs) => rotate(io, withinMs),
-    refresh: (userId) =>
-      refreshGrants(
-        {
-          io,
-          load: settings.loadServiceAccess,
-          live: settings.live,
-          probe,
-          broadcasts,
-        },
-        userId,
-      ),
+    refresh: (userId) => refreshGrants({ ...grants, probe, broadcasts }, userId),
     regrants: () => regrantsOf(io),
     disconnectUser: (userId, options) =>
       disconnectUser(io, probe, settings.logger, userId, options),

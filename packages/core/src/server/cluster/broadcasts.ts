@@ -28,7 +28,10 @@
 //   not wait;
 // - with more, the broadcast does go out, but the answers come over the
 //   subscription that is away: it times out once, and the node is degraded
-//   until its subscription is back and every node answers a probe.
+//   until its subscription is back and every node answers a probe. When the
+//   subscription comes back before the answers do, the wait ends one answer
+//   early, without a log line, and the slowest node may still be applying
+//   the change while the flush's frames go out.
 //
 // Right after a start the same count is short until the node's subscription
 // reached Valkey, so the first broadcasts wait for that, at most `timeoutMs`

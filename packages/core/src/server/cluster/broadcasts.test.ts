@@ -3,8 +3,9 @@
 // node answers, never while the publishing client is not connected, and
 // after one broadcast went unanswered not until a probe is answered again
 // (one error, one info). One the adapter counted no node for goes out again,
-// unanswered, and the first ones wait for the node's own subscription. Their run against a real Valkey is the cluster
-// project's (`test/cluster/broadcasts.test.ts`).
+// unanswered, and the first ones wait for the node's own subscription. Their
+// run against a real Valkey is the cluster project's
+// (`test/cluster/broadcasts.test.ts`).
 
 import { afterEach, describe, expect, it } from "vitest";
 import { beforeAnyTimer, captureLogger, deferred, tick } from "../__tests__/fixtures";
@@ -174,6 +175,23 @@ describe("a node's answered broadcasts", () => {
     // Not connected is not a node that failed to answer: nothing is degraded or logged.
     expect(broadcasts.degraded()).toBe(false);
     expect(logger.entries).toEqual([]);
+  });
+
+  it("do not wait for the node's own subscription either while the publishing client is not connected", async () => {
+    let pings = 0;
+    const { io, state, sent } = fakeServer({
+      ping: () => {
+        pings += 1;
+        return never();
+      },
+    });
+    state.ready = false;
+    const { broadcasts } = broadcastsOf(io);
+    expect(await beforeAnyTimer(broadcasts.broadcast("quickdraw:access-changed", {}))).toBe(
+      undefined,
+    );
+    expect(sent).toEqual([{ event: "quickdraw:access-changed", answered: false }]);
+    expect(pings).toBe(0);
   });
 
   it("stop waiting after one went unanswered, until every node answers a probe", async () => {

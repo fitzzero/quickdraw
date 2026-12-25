@@ -1,7 +1,8 @@
 // A TCP proxy in front of the cluster projects' Valkey that a test can cut
 // and restore: Valkey "stops" for the nodes behind it, and for no other test
 // running on the same Valkey at the same time. It can also be a slow line:
-// what a node sends then reaches Valkey later, in the order it was sent.
+// what a node sends then reaches Valkey later, in the order it was sent. And
+// it can hold everything for a while: Valkey hangs for the nodes behind it.
 
 import net from "node:net";
 import { VALKEY_URL } from "./valkey";
@@ -14,6 +15,10 @@ export interface ValkeyProxy {
   cut(): Promise<void>;
   /** Accepts connections again, on the same port. */
   restore(): Promise<void>;
+  /** Keeps what clients send from Valkey, connections open, until `release`. */
+  hold(): void;
+  /** Hands Valkey what was held, in the order it was sent. */
+  release(): void;
   close(): Promise<void>;
 }
 
@@ -37,6 +42,7 @@ export async function startValkeyProxy(
   const { delayMs = 0 } = options;
   const target = new URL(VALKEY_URL);
   const sockets = new Set<net.Socket>();
+  let held: (() => void)[] | undefined;
   const pipe = (client: net.Socket): void => {
     const upstream = net.connect(Number(target.port || 6379), target.hostname);
     for (const socket of [client, upstream]) {
@@ -48,15 +54,18 @@ export async function startValkeyProxy(
         upstream.destroy();
       });
     }
-    if (delayMs === 0) {
-      client.pipe(upstream);
-    } else {
-      client.on("data", (chunk) => {
-        setTimeout(() => {
-          upstream.write(chunk);
-        }, delayMs);
-      });
-    }
+    client.on("data", (chunk) => {
+      const send = (): void => {
+        upstream.write(chunk);
+      };
+      if (held !== undefined) {
+        held.push(send);
+      } else if (delayMs === 0) {
+        send();
+      } else {
+        setTimeout(send, delayMs);
+      }
+    });
     upstream.pipe(client);
   };
   let server = net.createServer(pipe);
@@ -77,6 +86,16 @@ export async function startValkeyProxy(
     async restore() {
       server = net.createServer(pipe);
       await listen(server, port);
+    },
+    hold() {
+      held ??= [];
+    },
+    release() {
+      const waiting = held ?? [];
+      held = undefined;
+      for (const send of waiting) {
+        send();
+      }
     },
     close: drop,
   };

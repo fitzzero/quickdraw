@@ -102,7 +102,11 @@ export interface ServerAuth<P extends Principal = Principal> {
   /**
    * Loads a user's service grants (for example `User.serviceAccess`) when
    * the principal `authenticate` returned has none. `access.refresh(userId)`
-   * calls it again.
+   * calls it again, and behind a cluster adapter so does every other node
+   * with a socket of that user, so pass it on every node. It must read the
+   * stored grants, not a cache that only one node empties. When it fails for
+   * another node's refresh, the user's sockets on this node lose what that
+   * refresh took away and get nothing new.
    */
   readonly loadServiceAccess?: (userId: string) => MaybePromise<ServiceGrants | null | undefined>;
   /**

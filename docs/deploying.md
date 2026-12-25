@@ -172,6 +172,15 @@ until it is replaced.
   deleted row's subscribers on any node get its removal, and a row created
   again with a deleted row's id is authorized again before its first frame.
   The wait is bounded and fails open: see "When a node stops answering".
+- **Each node reads a user's grants itself.** When a node reloads a user's
+  grants (`access.refresh`, a tracked write to `auth.serviceAccessSource`),
+  every other node with a socket of that user takes away at once what the
+  reloaded grants lack, and calls `auth.loadServiceAccess` for the rest. So
+  each node ends with the newest stored grants, whatever order the messages
+  arrive in. Pass `auth.loadServiceAccess` on every node, and have it read
+  the stored grants, not a cache that only the writing node empties. When it
+  fails on a node, that node logs an error, and its sockets of the user get
+  no new grant until the grants are reloaded or the sockets reconnect.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a
@@ -281,6 +290,8 @@ statements and bytes) and the split end-to-end suite:
   round trips and the slowest node's re-resolution, at most
   `cluster.timeoutMs`. The wait is in line with the node's flushes, which run
   one after another: every flush behind it waits too;
+- reloaded grants cost one `auth.loadServiceAccess` more on each node that
+  has a socket of the user;
 - a collection resume (`qd:col:sub` with `since`) always reads a page, and
   "not modified" comes from `versionColumn` only: a process's change log and
   delta buffer see its own flushes;
@@ -300,7 +311,10 @@ statements and bytes) and the split end-to-end suite:
 - the first presence read, count and access change after a node's start wait
   until the node's own subscription reached Valkey, usually one round trip and
   at most `cluster.timeoutMs`: the Redis adapter counts the nodes it waits for
-  there, and would miss one before that. With a cluster client (ioredis's
+  there, and would miss one before that. With three nodes or more the first
+  access change can wait twice, for its own subscription and then for the
+  other nodes' answers, each at most `cluster.timeoutMs`. With a cluster
+  client (ioredis's
   `Cluster`, node-redis's `createCluster`) or another adapter nothing is
   waited for, so a count right after the start can miss a node;
 - a node that runs alone behind the adapter pays one more publish for each
@@ -413,8 +427,12 @@ users on those nodes are missing from presence until they are replaced.
   answers come over the connection that is away. The node then logs "A node
   did not answer a broadcast in time; ..." and stops waiting ("When a node
   stops answering") until its subscription is back and every node answers.
-  Sent without waiting, a change can still be overtaken by an update sent in
-  the same moment, as above. Until the subscription is back, presence reads
+  If the subscription comes back meanwhile, the wait can end one answer
+  early, and a slower node passes updates on until it has applied the change.
+  Sent without waiting, a change does not keep back the updates sent with it:
+  an update written in the same call does reach a person that call removed,
+  and what is sent while Valkey hangs arrives together with the change. Later
+  updates do not reach them. Until the subscription is back, presence reads
   and counts on that node hold its own users and sockets only.
 
 ## Cloud Run
