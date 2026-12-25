@@ -481,8 +481,9 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/try-template.sh" template tarballs $RED | tee lines || status=$?
           [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || exit "$status"
 
-      - name: Keep what the red steps printed
-        if: ${{ !cancelled() && steps.change.outputs.red != '' }}
+      # Also when nothing is red: a step that failed once left its output there.
+      - name: Keep what the steps printed
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7
         with:
           name: template-logs

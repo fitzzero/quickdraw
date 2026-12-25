@@ -185,7 +185,8 @@ would, installs them in a clone of the template (the public
 `knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`, and
 a change that ships nothing skips it.
 
-A step that is red runs once more in a second clone, with the packages of the
+A step is red when it fails twice in a row, so a test that fails by chance does
+not count. A red step then runs in a second clone, with the packages of the
 commit the change goes on. That tells whether this change did it:
 
 | With the change | With its base | An entry for apps | The job                                                                                     |
@@ -201,9 +202,8 @@ version is a minor, and nothing would ever fail.
 
 **When it fails, the change needs work in an app.** Change it so it doesn't, or
 put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
-is in the job's log, and in its artifact `template-logs` together with what the
-same steps printed with the base. When that has nothing to do with the change, a
-test that fails now and then for example, run the job again.
+is in the job's log. The job's artifact `template-logs` has what every step
+printed, with the base too.
 
 Two things pass it:
 
@@ -224,7 +224,8 @@ bash scripts/try-template.sh "$work/template" "$work/tarballs"
 It prints a line for each step, such as `check ok 63` (seconds), and what the steps
 print goes to `$work/tarballs/logs`. After another change, run the last two lines
 again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
-that step alone.
+that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
+two at once.
 
 ## Bringing the release back to `dev`
 
