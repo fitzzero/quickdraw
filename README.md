@@ -4032,8 +4032,10 @@ nothing is cached:
   `exchangeOAuthCode` takes for a failed exchange (it refuses any token
   response without an `access_token`).
 - Each request a sign-in makes to Google, Discord or GitHub ends after 10
-  seconds, its body included: the sign-in lands with `?error=failed`, and the
-  log says which provider did not answer. `exchangeOAuthCode` and
+  seconds at the latest, its body included: the sign-in lands with
+  `?error=failed`, and the log says which provider did not answer. A sign-in
+  makes two requests, with GitHub three, so a person waits on the provider
+  for 20 seconds at most, 30 with GitHub. `exchangeOAuthCode` and
   `fetchGitHubEmails` keep the same limit; an app's own provider whose
   `profile` calls `fetch` itself sets its own.
 - A guest's `createUser` may return `{ userId, name }` when the name it gave

@@ -4,6 +4,7 @@
 // provider's endpoints answered by a stubbed `fetch`.
 
 import type { RequestListener } from "node:http";
+import { runInNewContext } from "node:vm";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fetchGitHubEmails } from "../github";
@@ -391,33 +392,59 @@ describe("exchangeOAuthCode", () => {
 describe("a provider that does not answer", () => {
   const credentials = { clientId: "c", clientSecret: "s" };
 
-  const token: RequestListener = (_req, res) => {
-    res.end(JSON.stringify({ access_token: "at", token_type: "Bearer" }));
+  /** How a listener answers one request, and whether it leaves the request hanging. */
+  interface Answer {
+    readonly respond: RequestListener;
+    readonly hangs: boolean;
+  }
+
+  const token: Answer = {
+    respond: (_req, res) => {
+      res.end(JSON.stringify({ access_token: "at", token_type: "Bearer" }));
+    },
+    hangs: false,
   };
   /** Accepts the request and never answers. */
-  const silent: RequestListener = () => undefined;
+  const silent: Answer = { respond: () => undefined, hangs: true };
   /** Sends the headers and the start of a body, then nothing more. */
-  const stalls =
-    (status: number): RequestListener =>
-    (_req, res) => {
+  const stalls = (status: number): Answer => ({
+    respond: (_req, res) => {
       res.writeHead(status, { "content-type": "application/json" });
       res.write('{"access_token":');
-    };
+    },
+    hangs: true,
+  });
+
+  /**
+   * Shortens the limit of each request `hangs` says hangs (fake timers do not
+   * reach `AbortSignal.timeout`); the others keep theirs, which a slow runner
+   * does not miss. Records the limits asked for.
+   */
+  function stubLimits(...hangs: boolean[]): number[] {
+    const limits: number[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      limits.push(ms);
+      return timeout(hangs[limits.length - 1] === true ? 200 : ms);
+    });
+    return limits;
+  }
 
   /**
    * Sends every request for a provider's host to a real listener, which
-   * answers them in turn, and shortens the limit (fake timers do not reach
-   * `AbortSignal.timeout`). Records the limits asked for and the paths.
+   * answers them in turn, with the limits of `stubLimits`. Records the
+   * limits asked for and the paths.
    */
-  async function stubListener(...answers: RequestListener[]): Promise<{
+  async function stubListener(...answers: Answer[]): Promise<{
     readonly limits: number[];
     readonly paths: string[];
   }> {
+    const limits = stubLimits(...answers.map((answer) => answer.hangs));
     const paths: string[] = [];
     const app = express();
     app.use((req, res) => {
       paths.push(req.path);
-      (answers.shift() ?? silent)(req, res);
+      (answers.shift() ?? silent).respond(req, res);
     });
     const listener = await listen(app);
     harness.servers.push(listener.server);
@@ -425,12 +452,6 @@ describe("a provider that does not answer", () => {
     vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
       const { protocol, pathname } = new URL(input);
       return network(protocol === "https:" ? `${listener.url}${pathname}` : input, init);
-    });
-    const limits: number[] = [];
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
-      limits.push(ms);
-      return timeout(200);
     });
     return { limits, paths };
   }
@@ -505,10 +526,48 @@ describe("a provider that does not answer", () => {
     ).rejects.toThrow("acme-id did not answer within 10 s");
   });
 
+  /** A replaced `fetch` that rejects with `reason` once its signal aborts. */
+  function stubAbortedFetch(reason: unknown): void {
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(reason);
+          });
+        }),
+    );
+  }
+
+  it.each([
+    {
+      what: "an error of another realm",
+      reason: runInNewContext(
+        `Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })`,
+      ) as unknown,
+    },
+    {
+      what: "an AbortError of its own",
+      reason: new DOMException("The user aborted a request.", "AbortError"),
+    },
+  ])("names the provider when fetch rejects with $what at the limit", async ({ reason }) => {
+    stubLimits(true);
+    stubAbortedFetch(reason);
+    await expect(google(credentials).profile("code", REDIRECT)).rejects.toThrow(
+      "Google did not answer within 10 s",
+    );
+  });
+
+  it("leaves an app's own, shorter limit its own error", async () => {
+    const own = new DOMException("The app's limit of 3 s", "TimeoutError");
+    vi.stubGlobal("fetch", () => Promise.reject(own));
+    await expect(google(credentials).profile("code", REDIRECT)).rejects.toBe(own);
+  });
+
   it("leaves a broken answer and a dropped connection their own errors", async () => {
     await stubListener(
-      (_req, res) => res.end("<html>"),
-      (req) => req.socket.destroy(),
+      { respond: (_req, res) => res.end("<html>"), hangs: false },
+      { respond: (req) => req.socket.destroy(), hangs: false },
     );
     const { profile } = google(credentials);
     await expect(profile("code", REDIRECT)).rejects.toThrow("is not valid JSON");

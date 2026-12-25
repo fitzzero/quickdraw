@@ -81,7 +81,7 @@ function tokenErrorOf(body: unknown): string {
 }
 
 /** How long one request to a provider may take, its whole body included. */
-export const PROVIDER_TIMEOUT_MS = 10_000;
+const PROVIDER_TIMEOUT_MS = 10_000;
 
 /** The hosted providers' names as people write them; another provider goes by its `name`. */
 const PROVIDER_LABELS: ReadonlyMap<string, string> = new Map([
@@ -93,7 +93,10 @@ const PROVIDER_LABELS: ReadonlyMap<string, string> = new Map([
 /**
  * One request to a provider: what `read` makes of its response. Rejects when
  * the headers and the body `read` takes are not there within
- * `PROVIDER_TIMEOUT_MS`, with an error that names the provider.
+ * `PROVIDER_TIMEOUT_MS`, with an error that names the provider. The signal
+ * says whether that limit ended the request, not the error: a replaced `fetch`
+ * may reject with one of its own, or of another realm, and an app's shorter
+ * limit rejects with a `TimeoutError` too.
  */
 export async function requestProvider<T>(
   providerName: string,
@@ -101,14 +104,11 @@ export async function requestProvider<T>(
   init: RequestInit,
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
+  const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
   try {
-    const response = await fetch(url, {
-      ...init,
-      signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-    });
-    return await read(response);
+    return await read(await fetch(url, { ...init, signal }));
   } catch (error) {
-    if (error instanceof Error && error.name === "TimeoutError") {
+    if (signal.aborted) {
       const label = PROVIDER_LABELS.get(providerName) ?? providerName;
       throw new Error(`${label} did not answer within ${PROVIDER_TIMEOUT_MS / 1000} s`, {
         cause: error,
