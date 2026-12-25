@@ -263,20 +263,27 @@ A step is red when it fails twice in a row, so a test that fails by chance does
 not count. A red step then runs in a second clone, with the packages of the
 commit the change goes on. That tells whether this change did it:
 
-| With the change | With its base | An entry for apps | The job                                                                                     |
-| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
-| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
-| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
-| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+| With the change | With its base | An entry for apps | `upgrade` lists it | The job                                                                                                    |
+| --------------- | ------------- | ----------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | –                  | Passes with a warning: it was red before                                                                   |
+| Red             | Green         | Yes               | Yes                | Passes with a warning that has the entry and the places: the template needs work when it takes the release |
+| Red             | Green         | Yes               | No                 | **Fails**: an app that upgrades hears that nothing is left, and is broken                                  |
+| Red             | Green         | No                | –                  | **Fails**: the change breaks an app and doesn't say so                                                     |
 
 An entry for apps is one that the change adds, or adds to, under
 `### Behavior changes` or `### Breaking changes`. The size of the next version
 wouldn't do: as soon as one behaviour change waits for its release, the next
 version is a minor, and nothing would ever fail.
 
-**When it fails, the change needs work in an app.** Change it so it doesn't, or
-put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
-is in the job's log. The job's artifact `template-logs` has what every step
+`upgrade` lists it when [an upgrade note](#an-upgrade-note) names a file of the
+template that it doesn't name with the packages of the base, or one more place in the
+same file. A place that only moved isn't new. Neither is a command that failed, which
+stands in the same list.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't. Or put
+it under `### Behavior changes` in `CHANGELOG.md`, with an upgrade note that finds the
+place. A note can name any file of the app, so also one that isn't code. What the red
+steps printed is in the job's log. The job's artifact `template-logs` has what every step
 printed, with the base too.
 
 Two things pass it:

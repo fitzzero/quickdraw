@@ -413,7 +413,8 @@ jobs:
   # packed `quickdraw-codemod upgrade`, and the template's own checks on them: a
   # change that breaks an app shows here, and not in an app after the release. The
   # log has what `upgrade` said. A check that is red runs once more with the
-  # packages of the base commit, which tells whether this change did it.
+  # packages of the base commit, which tells whether this change did it, and whether
+  # `upgrade` lists the work that it makes.
   # scripts/template-verdict.sh has the table, and docs/releasing.md says what to
   # do about a red one.
   template:
@@ -504,4 +505,6 @@ jobs:
           version="$(jq -r .version packages/core/package.json)"
           node scripts/changelog.mjs declares "$version" "$BASE" > "$RUNNER_TEMP/entries"
           touch "$RUNNER_TEMP/base/lines"
-          bash scripts/template-verdict.sh "$RUNNER_TEMP/change/lines" "$RUNNER_TEMP/base/lines" "$RUNNER_TEMP/entries"
+          bash scripts/template-verdict.sh \
+            "$RUNNER_TEMP/change/lines" "$RUNNER_TEMP/base/lines" "$RUNNER_TEMP/entries" \
+            "$RUNNER_TEMP"/{change,base}/tarballs/logs/upgrade.md
