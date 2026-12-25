@@ -17,8 +17,7 @@ const AROUND = ["Array", "ReadonlyArray", "Promise"];
 function typed(type: Node): Node[] {
   const parent = type.getParent();
   // CallRecord[], readonly CallRecord[], Array<CallRecord>, Promise<CallRecord>
-  const isAround =
-    Node.isTypeReference(parent) && AROUND.includes(parent.getTypeName().getText());
+  const isAround = Node.isTypeReference(parent) && AROUND.includes(parent.getTypeName().getText());
   if (Node.isArrayTypeNode(parent) || Node.isTypeOperatorTypeNode(parent) || isAround) {
     return typed(parent);
   }

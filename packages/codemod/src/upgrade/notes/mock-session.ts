@@ -67,16 +67,15 @@ export const mockSession: UpgradeNote = {
     const known = sessions(app);
     return propertiesCalled(app, "isKnown").flatMap((property): Finding[] => {
       const object: ObjectLiteralExpression = property.getParent();
-      const isSure = known.has(object);
       const unknown = isUnknown(app, property);
-      // An app's own code has `isKnown` too, for a session that nobody mocks.
-      if (unknown === false || !(isSure || (unknown === true && canBeSession(object)))) {
-        return [];
+      if (known.has(object)) {
+        const doubt = "when it's `false`: the code doesn't show that";
+        return unknown === false ? [] : [app.at(property, unknown ? undefined : doubt)];
       }
-      const doubt = isSure
-        ? "when it's `false`: the code doesn't show that"
-        : "the code doesn't show whether a mock client gets this session";
-      return [app.at(property, isSure && unknown === true ? undefined : doubt)];
+      // An app's own code has `isKnown` too, for a session that nobody mocks.
+      return unknown === true && canBeSession(object)
+        ? [app.at(property, "the code doesn't show whether a mock client gets this session")]
+        : [];
     });
   },
 };
