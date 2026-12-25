@@ -612,6 +612,18 @@ describe("a node's record of handshakes", () => {
     expect(handshakes.connected(socket)).toBe(false);
     expect(conn.listenerCount("close")).toBe(0);
   });
+
+  it("keeps nothing of a connection that ended while it was set up", async () => {
+    const handshakes = createHandshakes();
+    const conn = Object.assign(new EventEmitter(), { readyState: "closed" });
+    const socket = { conn };
+    const request = { transport: "socket", auth: {}, headers: {}, socket } as never;
+    const following = handshakes.following(() => Promise.resolve({ userId: "u1" }));
+    expect(await following(request)).toEqual({ userId: "u1" });
+    handshakes.applied("u1");
+    expect(handshakes.connected(socket)).toBe(false);
+    expect(conn.listenerCount("close")).toBe(0);
+  });
 });
 
 describe("the order of a user's reads", () => {

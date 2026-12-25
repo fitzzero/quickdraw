@@ -54,6 +54,10 @@ export function createHandshakes(): Handshakes {
           return await resolve(request);
         }
         const { socket } = request;
+        // A connection that ended while it was set up is forgotten.
+        if (socket.conn.readyState === "closed") {
+          return await resolve(request);
+        }
         const end = (): void => {
           underWay.delete(socket);
           socket.conn.off("close", end);
