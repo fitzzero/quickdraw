@@ -198,9 +198,10 @@ describe("quickdraw-stats", () => {
     const day = [heldUp, ...Array.from({ length: 11 }, () => quiet)];
     const footnote = `
 * May lack minutes: a server logs a line for each of a minute's busiest names,
-  and one for the rest together (_others). What a marked row has are its busy
-  minutes, so its times may look worse than they were. A minute had up to
-  60 names here: createServer({ callStats: { top: 60 } }) logs a line for each.
+  and one for the rest together (_others). A marked row has only some of its
+  minutes, so its times may look better or worse than they were. A minute had
+  up to 60 names here: createServer({ callStats: { top: 60 } }) logs a line
+  for each.
 `;
 
     it("when a minute had more names than lines, and says what helps", async () => {

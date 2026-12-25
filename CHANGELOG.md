@@ -31,6 +31,13 @@ All notable changes to this project will be documented in this file.
   `onCollectionReadStart` and `onCollectionRead` threw was logged and
   ignored, but nobody heard what their promise rejected with. That is logged
   and ignored too now, as it is for `onFlush`.
+- **A hook that returns a Prisma query now runs it,** in an app that turns
+  nothing new on too. To hear a rejection, the server calls `then` on what a
+  hook returns, and a Prisma query does nothing until somebody does. So
+  `onCall: () => db.task.create(...)` wrote nothing before and writes a row
+  for each call now. `onCollectionReadStart` and `onCollectionRead` do the
+  same for each read. A hook that is not meant to write must not return the
+  query.
 - **`createServer({ callStats: true })` logs the busiest methods' p50 and p95
   once a minute.** Slow calls were logged and fast ones were not, so no app
   knew the p95 of any of its methods. The server now counts every call, every
@@ -40,19 +47,20 @@ All notable changes to this project will be documented in this file.
   `p95`, the slowest, the p95 of the wait, of the access check and of the
   reply's size, and the total time. A batch's times are its own, without its
   wait for the batches before it. The other names of the minute share one
-  line, `_others`, so a method that is only busy at times has lines of those
-  minutes alone. `{ everyMs, top }` change the minute and the 40. It is off
-  by default, leaves the app's own `onCall`, `onCollectionRead` and `onFlush`
-  in place, and logs no user id, no input and no scope.
+  line, `_others`, so a method that is not always among the 40 has lines of
+  some minutes only. `{ everyMs, top }` change the minute and the 40. It is
+  off by default, leaves the app's own `onCall`, `onCollectionRead` and
+  `onFlush` in place, and logs no user id, no input and no scope.
 - **`quickdraw-stats`, a new command, adds those lines up.** It reads a log
   of any length on stdin and prints each method's calls, p50, p95, p99,
-  slowest call, size and total time over every minute and server in it,
-  within 5%. A row that may lack minutes, because its method was not among
-  the busiest in some, is marked, and the command says which `top` gives
-  every method its line. It reads Cloud Logging's JSON, pm2's and Docker's
-  files and plain JSON lines, so the server's logger has to write its fields
-  as JSON. An entry that was cut off is skipped and counted, and costs no
-  other one.
+  slowest call, size and total time over every minute and server in it. The
+  times are within 5% of the exact ones, the sizes and the waits of live
+  updates within about 10%. A row that may lack minutes, because its method
+  was not among the busiest in some, is marked, and the command says which
+  `top` gives every method its line. It reads Cloud Logging's JSON, pm2's and
+  Docker's files and plain JSON lines, so the server's logger has to write
+  its fields as JSON. An entry that was cut off is skipped and counted, and
+  costs no other one.
 - **`createServer({ tracing: otelTracing({ tracer }) })` shows a call together
   with its queries.** `otelOnCall({ tracer })` draws a call's span once the
   call is over, so nothing can be inside it. With `tracing`, each call and

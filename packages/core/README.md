@@ -4838,10 +4838,10 @@ each of the 40 busiest methods and starts again:
 
 The lines are logged at `info`, for the 40 names of each kind with the most
 total time in that minute. The rest share one line, `_others`. So in an app
-with more than 40 methods, one that is only busy at times has lines of its
-busy minutes, and they do not add up to its day. `callStats: { top }` changes
-the 40: above the number of methods the app has, each of them gets its line.
-`{ everyMs }` changes the minute (at least 1 s).
+with more than 40 methods, one that is not always among them has lines of
+some minutes only, and they do not add up to its day. `callStats: { top }`
+changes the 40: above the number of methods the app has, each of them gets
+its line. `{ everyMs }` changes the minute (at least 1 s).
 
 A line carries no user id, no input and no scope. A call to a method that
 does not exist counts as `_unknown`, so no client can add a name, and the
@@ -4852,8 +4852,10 @@ a day.
 
 Percentiles of two minutes, or of two servers, cannot be averaged, but
 histograms can be added. The `quickdraw-stats` command does that: it reads a
-log of any length on stdin and prints each name's percentiles over all of it,
-within 5% (from 0.1 ms up):
+log of any length on stdin and prints each name's percentiles over all of it.
+The times (`p50 ms`, `p95 ms`, `p99 ms`) are within 5% of the exact ones, from
+0.1 ms up. `size p95` and `wait p95 ms` are within about 10%, because their
+scale is coarser.
 
 ```bash
 # Cloud Logging: the last day of every instance
@@ -4871,9 +4873,10 @@ messageService.postMessage  38,410    4.18    11.6    17.2        54.9   1.05 KB
 searchService.search *       1,096    94.9     354     549         843   19.3 KB      139
 
 * May lack minutes: a server logs a line for each of a minute's busiest names,
-  and one for the rest together (_others). What a marked row has are its busy
-  minutes, so its times may look worse than they were. A minute had up to
-  47 names here: createServer({ callStats: { top: 47 } }) logs a line for each.
+  and one for the rest together (_others). A marked row has only some of its
+  minutes, so its times may look better or worse than they were. A minute had
+  up to 47 names here: createServer({ callStats: { top: 47 } }) logs a line
+  for each.
 ```
 
 - A row marked `*` may lack minutes in which its name was not among the
@@ -5030,13 +5033,18 @@ because there are too many of them, one warning says that.
 
 The hook may write to the database, in `qd.run` like any job. What it writes
 is a batch too: it leaves in its turn, counts in the statistics, and gets the
-warning when it is slow.
-But the hook is not called for it, so one that writes a row a batch writes one
-for each batch of the app, and no more. Rows that it hands to a timer or a
-queue started elsewhere count as the app's own, and it hears of them again:
-start those in the hook too. What the hook throws, or its promise rejects
-with, is logged and ignored.
-`otelOnFlush({ meter })` records both times:
+warning when it is slow. But the hook is not called for it, so one that writes
+a row a batch writes one for each batch of the app. There is one exception.
+When a handler awaits `qd.run(fn, { detached: true })` and writes nothing else,
+the hook runs twice for that one batch: its first write leaves as the
+handler's. A hook that writes in `qd.run(fn, { detached: true })` too has no
+exception.
+
+Rows that the hook hands to a timer or a queue started elsewhere count as the
+app's own, and it hears of them again. Start the timer or the queue in the
+hook, and let nothing else use it: the hook hears of nothing that goes through
+it, the app's own rows included. What the hook throws, or its promise rejects
+with, is logged and ignored. `otelOnFlush({ meter })` records both times:
 
 | Instrument             | Kind      | Unit |
 | ---------------------- | --------- | ---- |

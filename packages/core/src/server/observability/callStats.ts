@@ -9,9 +9,10 @@
 // series per method, outcome and bucket, and a large app has thousands. A
 // minute's lines are at most `top` per kind, the busiest by total time, and
 // one more, `_others`, for the rest together. So a name that is among the
-// busiest in some minutes only has lines of those minutes, which are its bad
-// ones as a rule: every line of a minute with more names than lines says so
-// (`names`), and the command marks the names that may lack minutes.
+// busiest in some minutes only has lines of those minutes alone, and they may
+// look better or worse than its day: every line of a minute with more names
+// than lines says so (`names`), and the command marks the names that may lack
+// minutes.
 //
 // Percentiles of two minutes, or of two servers, cannot be averaged, so each
 // line carries its histogram, and the `quickdraw-stats` command adds them.

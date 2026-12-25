@@ -154,11 +154,16 @@ export interface PipelineOptions extends TrackingOptions {
    * sent: how many rows it was about, how long it waited for the batches
    * before it, and how long it took. Live updates leave after the reply, one
    * batch at a time for the whole server, so no call's record holds their
-   * time. It may write to the database: what it writes leaves in its turn,
-   * and it is not called for that. Rows it hands to a timer or a queue
-   * started elsewhere count as the app's own, and it hears of them again:
-   * start those in the hook too. What it throws, or its promise rejects
-   * with, is logged and ignored.
+   * time.
+   *
+   * It may write to the database: what it writes leaves in its turn, and it
+   * is not called for that. One exception: when a handler awaits
+   * `run(fn, { detached: true })` and writes nothing else, it runs twice for
+   * that batch, unless it writes in such a run itself. Rows it hands to a
+   * timer or a queue started elsewhere count as the app's own, and it hears
+   * of them again: start those in the hook, and let nothing else use them,
+   * since it hears of nothing that goes through them. What it throws, or its
+   * promise rejects with, is logged and ignored.
    */
   readonly onFlush?: (record: FlushRecord) => void;
   /**

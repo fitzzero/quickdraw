@@ -2,14 +2,16 @@
 // with `createServer({ callStats })` (`../server/observability/statsLine.ts`)
 // and prints each name's percentiles over all of them. Percentiles of
 // different minutes and servers cannot be averaged, so it adds the lines'
-// histograms, and the result is as exact as one line is: within 5%, from
-// 0.1 ms up. `logEntries.ts` finds the lines in what a log system made of
+// histograms, and the result is as exact as one line is: the times within
+// 5%, from 0.1 ms up, the sizes and the waits, whose scale is coarser, within
+// about 10%. `logEntries.ts` finds the lines in what a log system made of
 // them, in memory that does not grow with the log.
 //
 // A server logs a line for the busiest names of a minute only, and the rest
 // of them together. Such a minute's lines say so, and a name without one in
-// it is marked: what it did then, if anything, is in no line of its own, and
-// the rest of its lines are its busy minutes, which look worse than its day.
+// it is marked: what it did then, if anything, is in no line of its own, so
+// its row has only some of its minutes, and may look better or worse than it
+// was.
 
 import {
   createHistogram,
@@ -205,9 +207,10 @@ function footnoteOf({ of, mostNames }: Sums): string {
   }
   return `
 * May lack minutes: a server logs a line for each of a minute's busiest names,
-  and one for the rest together (${OTHERS}). What a marked row has are its busy
-  minutes, so its times may look worse than they were. A minute had up to
-  ${mostNames} names here: createServer({ callStats: { top: ${mostNames} } }) logs a line for each.
+  and one for the rest together (${OTHERS}). A marked row has only some of its
+  minutes, so its times may look better or worse than they were. A minute had
+  up to ${mostNames} names here: createServer({ callStats: { top: ${mostNames} } }) logs a line
+  for each.
 `;
 }
 
