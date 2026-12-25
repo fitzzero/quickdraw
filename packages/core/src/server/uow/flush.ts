@@ -8,11 +8,18 @@
 // A dispatcher runs its flushes one after another, in revision order
 // (`inRevisionOrder`): a flush's sinks run once every flush with a lower
 // revision has finished its own, so frames leave in revision order and a
-// client that merges a patch only "when rev is newer" never drops one.
+// client that merges a patch only "when rev is newer" never drops one. A
+// slow flush therefore holds up every flush behind it: each one's record
+// (`FlushRecord`) tells that wait from the flush's own time.
+//
+// The app's `onFlush` hears of every flush, and may write to the database
+// itself. What it writes flushes in its turn like any other write, and is
+// known for its own (`inObserver`), or it would hear of that flush too, write
+// again, and never stop.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "../../contract/logger";
-import { describeError } from "../pipeline/metrics";
+import { describeError, type FlushRecord } from "../pipeline/metrics";
 import { nextRev } from "../rev";
 import { noFlushSink, type FlushInfo, type FlushSink } from "./flushSink";
 import { mergeRecords } from "./records";
@@ -117,6 +124,24 @@ export interface FlushRevisions {
 }
 
 /**
+ * Told of each flush once it ended, whether it failed or not. `own` is true
+ * for one that holds only what an observer wrote ({@link inObserver}).
+ */
+export type FlushObserver = (record: FlushRecord, own: boolean) => void;
+
+const observers = new AsyncLocalStorage<boolean>();
+
+/** True in whatever an observer of flushes started, on any server of the process. */
+export function inObserver(): boolean {
+  return observers.getStore() === true;
+}
+
+/** Runs `fn` as no observer's work: writes that others made too are not its own. */
+export function outsideObserver<T>(fn: () => T): T {
+  return observers.run(false, fn);
+}
+
+/**
  * A sink that runs the flushes it receives one at a time, in the order they
  * arrive, which is revision order: `flushWrites` takes a flush's revision
  * and hands the batch over in one synchronous step. A flush waits until the
@@ -129,21 +154,45 @@ export interface FlushRevisions {
  * flush asks for its revision when it arrives, and its sinks run with it
  * once its turn comes and the answer is in: still in arrival order, which
  * the revisions keep increasing.
+ *
+ * `observe` is told how long each flush waited for its turn and how long it
+ * then took, the wait for a shared revision included: the flushes behind it
+ * wait for that too. One started inside another waited for nothing. It is
+ * told outside the run, so what it writes itself waits for its turn.
  */
-export function inRevisionOrder(sink: FlushSink, revisions?: FlushRevisions): FlushSink {
-  const running = new AsyncLocalStorage<true>();
+export function inRevisionOrder(
+  sink: FlushSink,
+  revisions?: FlushRevisions,
+  observe?: FlushObserver,
+): FlushSink {
+  const running = new AsyncLocalStorage<boolean>();
   let last: Promise<void> = Promise.resolve();
+  const tell = (record: FlushRecord): void => {
+    const own = inObserver();
+    running.run(false, () => observers.run(true, () => observe?.(record, own)));
+  };
   return Object.freeze({
     flush(writes: readonly WriteRecord[], info: FlushInfo): Promise<void> {
+      const arrivedAt = performance.now();
       const shared = revisions?.forFlush();
-      const flushOne =
-        shared === undefined
-          ? () => sink.flush(writes, info)
-          : async () => await sink.flush(writes, { ...info, rev: await shared() });
+      const flushFrom = async (startedAt: number): Promise<void> => {
+        try {
+          await sink.flush(writes, shared === undefined ? info : { ...info, rev: await shared() });
+        } finally {
+          tell({
+            requestId: info.requestId,
+            service: info.service,
+            method: info.method,
+            rows: writes.length,
+            waitMs: startedAt - arrivedAt,
+            runMs: performance.now() - startedAt,
+          });
+        }
+      };
       if (running.getStore() === true) {
-        return flushOne();
+        return flushFrom(arrivedAt);
       }
-      const run = last.then(() => running.run(true, flushOne));
+      const run = last.then(() => running.run(true, () => flushFrom(performance.now())));
       last = run.catch(() => undefined);
       return run;
     },

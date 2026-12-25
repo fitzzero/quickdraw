@@ -8,8 +8,10 @@
 // text is written once for all of them: a transport that writes JSON sends
 // the same text to each. Encoded per caller instead, a board query shared by
 // twenty viewers is encoded twenty times back to back, holding the event loop
-// for the whole stretch (the 5.0 benchmark, `bench/reports/5.0.0.md`).
+// for the whole stretch (the 5.0 benchmark, `bench/reports/5.0.0.md`). The
+// text's size, which every caller's record reports, is counted once too.
 
+import { utf8ByteLength } from "../../protocol/utf8";
 import { serviceGrant } from "../access/levels";
 import type { RowLevels } from "../access/policy";
 import { readerView, wholeView, type ReaderView } from "../emit/projection";
@@ -26,20 +28,23 @@ export interface CallerReply {
   readonly shared: SharedData | undefined;
 }
 
-/** A group's copy of a run's result; its JSON text is written on first use. */
+/** A group's copy of a run's result; its JSON text is written, and measured, on first use. */
 function variant(data: unknown): SharedData {
   let written = false;
   let text: string | undefined;
+  let size: number | undefined;
+  const json = (): string | undefined => {
+    if (!written) {
+      // `JSON.stringify` returns `undefined` for `undefined` and functions, whatever its type says.
+      text = JSON.stringify(data) as string | undefined;
+      written = true;
+    }
+    return text;
+  };
   return {
     data,
-    json() {
-      if (!written) {
-        // `JSON.stringify` returns `undefined` for `undefined` and functions, whatever its type says.
-        text = JSON.stringify(data) as string | undefined;
-        written = true;
-      }
-      return text;
-    },
+    json,
+    bytes: () => (size ??= utf8ByteLength(json() ?? "")),
   };
 }
 

@@ -10,8 +10,8 @@ import {
   type LoopWatch,
 } from "../devWarnings";
 import { createLive, type ChangeLogOptions, type Live } from "../emit/live";
+import { guardTracing, type ServerTracing, type Tracing } from "../observability/tracing";
 import type { Registry } from "../registry";
-import type { FlushSink } from "../uow/flushSink";
 import {
   resolveAccess,
   type AccessEngine,
@@ -21,14 +21,24 @@ import {
 import { warnDefinitions } from "./definitionWarnings";
 import {
   createCollectionReadRecorder,
+  createFlushRecorder,
   createRecorder,
+  describeError,
   type CallRecord,
   type CollectionReadRecord,
   type CollectionReadStart,
+  type FlushRecord,
   type RecordDetails,
+  type RecordListener,
 } from "./metrics";
 import type { VersionSource } from "./notModified";
-import { resolveTracking, storageFor, type Tracking, type TrackingOptions } from "./tracking";
+import {
+  resolveTracking,
+  storageFor,
+  type FlushSink,
+  type Tracking,
+  type TrackingOptions,
+} from "./tracking";
 
 // The dispatcher's logs write errors with it, through this module, within its import budget.
 export { errorText } from "../../contract/logger";
@@ -117,7 +127,11 @@ export interface PipelineOptions extends TrackingOptions {
    */
   readonly changeLog?: ChangeLogOptions | false;
   readonly limits?: LimitsOptions;
-  /** Calls slower than this are logged at `warn`, in milliseconds. Default 1,000. */
+  /**
+   * Calls slower than this are logged at `warn`, naming the stage they were
+   * in longest, in milliseconds. So is a batch of live updates that itself
+   * took longer; the batches it held up are not. Default 1,000.
+   */
   readonly slowMs?: number;
   /**
    * Replies larger than this are logged at `warn`, in bytes, and raise the
@@ -136,6 +150,23 @@ export interface PipelineOptions extends TrackingOptions {
   /** Receives every call's completion record. An error it throws is logged and ignored. */
   readonly onCall?: (record: CallRecord) => void;
   /**
+   * Receives a record of each batch of live updates once its frames were
+   * sent: how many rows it was about, how long it waited for the batches
+   * before it, and how long it took. Live updates leave after the reply, one
+   * batch at a time for the whole server, so no call's record holds their
+   * time.
+   *
+   * It may write to the database: what it writes leaves in its turn, and it
+   * is not called for that. One exception: when a handler awaits
+   * `run(fn, { detached: true })` and writes nothing else, it runs twice for
+   * that batch, unless it writes in such a run itself. Rows it hands to a
+   * timer or a queue started elsewhere count as the app's own, and it hears
+   * of them again: start those in the hook, and let nothing else use them,
+   * since it hears of nothing that goes through them. What it throws, or its
+   * promise rejects with, is logged and ignored.
+   */
+  readonly onFlush?: (record: FlushRecord) => void;
+  /**
    * Receives each collection read (`qd:col:sub` and `qd:col:items`) as it
    * arrives, before it waits for a slot in its socket's lane: pair it with
    * `onCollectionRead` by `requestId` to count reads in flight. An error it
@@ -149,6 +180,18 @@ export interface PipelineOptions extends TrackingOptions {
    * logged and ignored.
    */
   readonly onCollectionRead?: (record: CollectionReadRecord) => void;
+  /**
+   * Runs each call, and each read of a live list, inside a span of the app's
+   * tracer, so that whatever draws spans meanwhile (its queries, with
+   * `@prisma/instrumentation`), its log lines and its live updates land
+   * inside it: `otelTracing({ tracer })` from
+   * `@fitzzero/quickdraw-core/server/otel`, or a tracer of the app's own.
+   * A call's log entry then carries `trace_id` and `span_id`, and in
+   * `trace_sampled` whether the trace was recorded. Streams and channels get
+   * no span. What it throws is logged, and never reaches the call. Default:
+   * none, which costs nothing.
+   */
+  readonly tracing?: ServerTracing;
 }
 
 /** Everything the pipeline stages read, resolved from the dispatcher's options. */
@@ -170,6 +213,8 @@ export interface PipelineSettings extends Tracking {
   /** Counts each connection's calls and refusals, and warns when they look like a client loop (`../devWarnings.ts`). */
   readonly loops: LoopWatch;
   readonly record: (record: CallRecord, details: RecordDetails) => void;
+  /** What each call runs inside, when the app traces. */
+  readonly tracing: Tracing | undefined;
   /** The dispatcher's `serviceAccessSource`: the admin kit's grants column on its model. */
   readonly grantsSource: { readonly model: string; readonly column: string } | undefined;
 }
@@ -213,22 +258,29 @@ function resolveLimits(limits: LimitsOptions = {}): DispatcherLimits {
   return Object.freeze(merged);
 }
 
-/**
- * Applies the defaults to the dispatcher's options. `parts`:
- * `accessSinks`, which `createServer` adds, run right after the access sink,
- * before any frame of a flush is sent, and `grantsSource` is the checked
- * `serviceAccessSource`.
- */
+/** What a dispatcher is made with beside the app's options. */
+export interface PipelineParts {
+  /**
+   * Sinks to run right after the access sink, before any frame of a flush
+   * is sent: `createServer`'s grants refresh, so a flush that lowers a
+   * user's grants revokes what they held before that flush's frames reach
+   * them.
+   */
+  readonly accessSinks: readonly FlushSink[];
+  /** Hears of every record before the app's hooks do: `createServer`'s statistics. */
+  readonly listener?: RecordListener;
+  /** The `serviceAccessSource` option, checked. */
+  readonly grantsSource: PipelineSettings["grantsSource"];
+}
+
+/** Applies the defaults to the dispatcher's options. */
 export function resolveSettings(
   options: PipelineOptions,
   registry: Registry,
   db: unknown,
-  parts: {
-    readonly accessSinks: readonly FlushSink[];
-    readonly grantsSource: PipelineSettings["grantsSource"];
-  } = { accessSinks: [], grantsSource: undefined },
+  parts: PipelineParts = { accessSinks: [], grantsSource: undefined },
 ): PipelineSettings {
-  const { accessSinks } = parts;
+  const { accessSinks, listener } = parts;
   const development = process.env.NODE_ENV !== "production";
   const logger = options.logger ?? consoleLogger;
   const warnings = createDevWarnings({ logger, development, strict: strictWarningsOf(options) });
@@ -239,6 +291,13 @@ export function resolveSettings(
     warnings,
   });
   const outputValidation = options.outputValidation ?? development;
+  const slowMs = options.slowMs ?? 1_000;
+  const tracing = guardTracing(options.tracing, (error) => {
+    logger.error("tracing threw; what it traced was not affected", {
+      category: "quickdraw.tracing",
+      error: describeError(error),
+    });
+  });
   const live = createLive({
     registry,
     storage,
@@ -251,6 +310,8 @@ export function resolveSettings(
       logger,
       onCollectionReadStart: options.onCollectionReadStart,
       onCollectionRead: options.onCollectionRead,
+      listener,
+      tracing,
     }),
   });
   return Object.freeze({
@@ -265,7 +326,10 @@ export function resolveSettings(
       db,
       logger,
       [live.intake, policies.sink, ...accessSinks, live.emit, live.collections, live.topics],
-      live.revisions,
+      {
+        revisions: live.revisions,
+        observe: createFlushRecorder({ logger, onFlush: options.onFlush, listener, slowMs }),
+      },
     ),
     versions: options.versions ?? live.versions,
     live,
@@ -277,10 +341,13 @@ export function resolveSettings(
     record: createRecorder({
       logger,
       onCall: options.onCall,
-      slowMs: options.slowMs ?? 1_000,
+      listener,
+      slowMs,
       maxResponseBytes: options.maxResponseBytes ?? 1_048_576,
       warnings,
+      tracing,
     }),
+    tracing,
     grantsSource: parts.grantsSource,
   });
 }

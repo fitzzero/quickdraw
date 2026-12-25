@@ -54,8 +54,9 @@
 //   tool and serves a call through its stdio server, and `./server` carries
 //   none of the bridge's code;
 // - the built OpenTelemetry bridge (`./server/otel`) records a completion
-//   record's metrics and span, ships in that entry only, and no other entry
-//   imports `@opentelemetry/api`;
+//   record's metrics and span, runs a built dispatcher's call inside its span
+//   (`tracing`), ships in that entry only, and no other entry imports
+//   `@opentelemetry/api`;
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
@@ -74,7 +75,9 @@
 //   consent, callback), answers `me`, authenticates a socket by the session
 //   cookie through the built `socketAuth`, and after logout refuses both;
 // - the built `quickdraw-docs` bin (package.json `bin`) is executable, writes
-//   the pages of a contracts module it loads, and passes its own `--check`.
+//   the pages of a contracts module it loads, and passes its own `--check`;
+// - the built `quickdraw-stats` bin is executable, and adds up the lines the
+//   built server logged with `callStats`, from a log file.
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -240,7 +243,7 @@ const expectations = {
     client: false,
   },
   "./server/otel": {
-    symbols: ["otelOnCall", "otelOnCollectionRead", "UNKNOWN_METHOD"],
+    symbols: ["otelOnCall", "otelOnCollectionRead", "otelOnFlush", "otelTracing", "UNKNOWN_METHOD"],
     client: false,
   },
   "./client": {
@@ -1334,8 +1337,29 @@ assert.deepEqual(points, [
   ["quickdraw.call.sql_statements", 2, echoAttributes],
 ]);
 assert.deepEqual(spans, [["echoService.echo", 250, 1]]);
+const drawn = [];
+const tracedDispatcher = server.createDispatcher({
+  services: [echoService],
+  logger: quiet,
+  tracing: otel.otelTracing({
+    tracer: {
+      startActiveSpan: (name, _options, work) =>
+        work({
+          isRecording: () => true,
+          setAttributes: () => undefined,
+          setAttribute: () => undefined,
+          setStatus: () => undefined,
+          addEvent: (event) => drawn.push(event),
+          end: () => drawn.push(name),
+        }),
+    },
+  }),
+});
+assert.equal(await tracedDispatcher.caller(null).echoService.say("hi"), "HI");
+assert.equal(drawn.at(-1), "echoService.say");
+assert.ok(drawn.includes("quickdraw.handler"));
 console.log(
-  `ok ${pkg.name}/server/otel records a call's metrics and span, and no other entry imports @opentelemetry/api`,
+  `ok ${pkg.name}/server/otel records a call's metrics and span, runs one inside its span, and no other entry imports @opentelemetry/api`,
 );
 
 // The built tracked-writes adapter: its own entry, with no import of Prisma
@@ -1601,19 +1625,27 @@ console.log(
   `ok ${pkg.name}/server/auth imports express-rate-limit lazily, signs in through the mock provider, authenticates a socket by its cookie, and refuses it after logout`,
 );
 
+const { spawnSync } = await import("node:child_process");
+const { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } =
+  await import("node:fs");
+const { tmpdir } = await import("node:os");
+const { pathToFileURL } = await import("node:url");
+
+/** The path of a bin a shell can run: it has its shebang and its executable bit. */
+function binOf(name) {
+  const path = join(packageDir, pkg.bin[name]);
+  assert.ok(
+    readFileSync(path, "utf8").startsWith("#!/usr/bin/env node\n"),
+    `the ${name} bin needs its shebang`,
+  );
+  assert.ok((statSync(path).mode & 0o111) !== 0, `the ${name} bin must be executable`);
+  return path;
+}
+
 // The `quickdraw-docs` bin, as a consumer's shell runs it: a contracts module
 // (plain JavaScript importing the built root by path) documented into a
 // temporary directory, then checked.
-const { spawnSync } = await import("node:child_process");
-const { mkdtempSync, rmSync, statSync, writeFileSync } = await import("node:fs");
-const { tmpdir } = await import("node:os");
-const { pathToFileURL } = await import("node:url");
-const binPath = join(packageDir, pkg.bin["quickdraw-docs"]);
-assert.ok(
-  readFileSync(binPath, "utf8").startsWith("#!/usr/bin/env node\n"),
-  "the bin needs its shebang",
-);
-assert.ok((statSync(binPath).mode & 0o111) !== 0, "the bin must be executable");
+const binPath = binOf("quickdraw-docs");
 const docsDir = mkdtempSync(join(tmpdir(), "quickdraw-docs-smoke-"));
 try {
   writeFileSync(
@@ -1641,6 +1673,44 @@ export const contracts = { echo: defineContract("echoService", { methods: { echo
 console.log(
   `ok ${pkg.name}'s quickdraw-docs bin documents a contracts module and passes its own --check`,
 );
+
+// The `quickdraw-stats` bin, reading the log of a built server that counts
+// its calls: one JSON line per entry behind a timestamp, as pm2 writes them.
+const logged = [];
+const jsonLogger = {
+  ...quiet,
+  info: (message, meta) =>
+    logged.push(`2026-12-24T12:00:00: ${JSON.stringify({ message, ...meta })}`),
+  child: () => jsonLogger,
+};
+const countingServer = server.createServer({
+  services: [echoService],
+  logger: jsonLogger,
+  callStats: true,
+});
+await countingServer.dispatcher.caller(null).echoService.say("hi");
+await countingServer.dispatcher.caller(null).echoService.say("again");
+await countingServer.close();
+const statsDir = mkdtempSync(join(tmpdir(), "quickdraw-stats-smoke-"));
+try {
+  const logFile = join(statsDir, "api.log");
+  writeFileSync(logFile, `${logged.join("\n")}\n`);
+  const log = openSync(logFile, "r");
+  const printed = spawnSync(binOf("quickdraw-stats"), [], {
+    stdio: [log, "pipe", "pipe"],
+    encoding: "utf8",
+  });
+  closeSync(log);
+  assert.equal(printed.status, 0, printed.stderr);
+  assert.match(
+    printed.stdout,
+    /^Calls +count +p50 ms +p95 ms +p99 ms +slowest ms +size p95 +total s\n/,
+  );
+  assert.match(printed.stdout, /^echoService\.say +2 /m);
+} finally {
+  rmSync(statsDir, { recursive: true, force: true });
+}
+console.log(`ok ${pkg.name}'s quickdraw-stats bin adds up what a built server logged`);
 
 // ./client/core at run time, where React and TanStack Query cannot load: its
 // own process, since the module hook that refuses them stays for good.

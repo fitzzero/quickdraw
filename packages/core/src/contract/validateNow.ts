@@ -13,7 +13,8 @@ export type SyncValidation =
   | { readonly issues: readonly ValidationIssue[] }
   | "async";
 
-function isThenable(value: unknown): value is PromiseLike<unknown> {
+/** True for a promise, and for what can be awaited like one. */
+export function isThenable(value: unknown): value is PromiseLike<unknown> {
   return (
     (typeof value === "object" || typeof value === "function") &&
     value !== null &&

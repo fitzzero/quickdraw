@@ -361,6 +361,13 @@ describe("step 9: the completion record, logging and respond", () => {
         outcome: "ok",
         durationMs: expect.any(Number),
         queueMs: 0,
+        stages: {
+          input: expect.any(Number),
+          access: expect.any(Number),
+          version: expect.any(Number),
+          handler: expect.any(Number),
+          output: expect.any(Number),
+        },
         bytes: 321,
         shared: false,
         sqlStatements: undefined,

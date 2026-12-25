@@ -551,8 +551,22 @@ set `createServer({ rateLimit: { exemptKinds: ["agent", "runner"] } })`
 with the principal's `kind`s, rather than wrapping Socket.IO with a limiter
 of your own; `keyBy: "principal"` makes a user's tabs share one budget,
 and `skip(eventName, args, socket)` passes anything else uncounted.
-Measure before tuning: `createServer({ onCall })` reports every method call
-(its duration, size and SQL), and `onCollectionRead` every collection read
-(a `qd:col:sub` snapshot, a resume, a `qd:col:items` page); `otelOnCall`
-and `otelOnCollectionRead` from `@fitzzero/quickdraw-core/server/otel`
-record them as OpenTelemetry metrics and spans.
+Measure before tuning: `createServer({ callStats: true })` logs the p50, p95
+and total time of the 40 busiest methods, live lists and writers of live
+updates once a minute (`category: "quickdraw.stats"`), and the
+`quickdraw-stats` command adds a log's lines up. A row it marks `*` may lack
+minutes: set `callStats: { top }` above the number of methods the app has.
+`createServer({ onCall })` reports every method call
+(its duration, size and SQL, and in `stages` where the time went: `input`,
+`access`, `version`, `handler`, `output`), and `onCollectionRead` every
+collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).
+Live updates leave after the reply, one batch at a time for the whole
+server: `onFlush` reports each batch's wait (`waitMs`), which is another
+batch's doing, and its own time (`runMs`); it may write to the database, and
+is not called for what it writes. `otelOnCall`, `otelOnCollectionRead` and
+`otelOnFlush` from `@fitzzero/quickdraw-core/server/otel` record them with
+OpenTelemetry, and `createServer({ tracing: otelTracing({ tracer }) })` runs
+each call inside a span, with its queries in it once the app registers
+`@prisma/instrumentation` (never give `otelOnCall` a `tracer` beside it:
+every call would be drawn twice). In the logs, a call slower than `slowMs`
+names the stage it was in longest.

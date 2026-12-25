@@ -4,6 +4,87 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Server
+
+- **A call's record says where its time went.** `CallRecord.stages` holds the
+  milliseconds a call was in each stage: `input`, `access`, `version`,
+  `handler` and `output`. With `queueMs` they add up to `durationMs`. A call
+  slower than `slowMs` names the longest in its log message:
+  `cardService.list ok in 1240 ms (handler 1190 ms)`. A call that joined an
+  identical run shows its wait under `handler`, and one the time limit
+  stopped shows the stage it was in until its answer. A query cancelled while
+  it waited for a slot now has that wait in `queueMs`, which said 0, and so
+  has a collection read whose socket left. `CallStages` is exported from
+  `./server`. An app's test that builds a `CallRecord` by hand adds the
+  field.
+- **`onFlush` reports each batch of live updates.** They leave after the
+  reply, one batch at a time for the whole server, and nothing measured them.
+  `createServer` and `createDispatcher` now hand each batch's `FlushRecord` to
+  `onFlush`: the call that wrote, its rows, how long the batch waited for the
+  ones before it (`waitMs`) and how long it took (`runMs`). A batch whose own
+  time passes `slowMs` logs one warning (`category: "quickdraw.flush"`),
+  without the hook too, and the batches it held up log none. The hook may
+  write to the database: what it writes leaves in its turn, and the hook is
+  not called for it. `otelOnFlush({ meter })`, on `./server/otel`, records
+  the two times as `quickdraw.flush.wait` and `quickdraw.flush.run`.
+- **An async hook that rejects no longer ends the process.** What `onCall`,
+  `onCollectionReadStart` and `onCollectionRead` threw was logged and
+  ignored, but nobody heard what their promise rejected with. That is logged
+  and ignored too now, as it is for `onFlush`.
+- **A hook that returns a Prisma query now runs it,** in an app that turns
+  nothing new on too. To hear a rejection, the server calls `then` on what a
+  hook returns, and a Prisma query does nothing until somebody does. So
+  `onCall: () => db.task.create(...)` wrote nothing before and writes a row
+  for each call now. `onCollectionReadStart` and `onCollectionRead` do the
+  same for each read. A hook that is not meant to write must not return the
+  query.
+- **`createServer({ callStats: true })` logs the busiest methods' p50 and p95
+  once a minute.** Slow calls were logged and fast ones were not, so no app
+  knew the p95 of any of its methods. The server now counts every call, every
+  read of a live list and every batch of live updates in memory, and each
+  minute it logs a line for each of the 40 busiest names of each kind, at
+  `info` (`category: "quickdraw.stats"`): how many, how many failed, `p50`,
+  `p95`, the slowest, the p95 of the wait, of the access check and of the
+  reply's size, and the total time. A batch's times are its own, without its
+  wait for the batches before it. The other names of the minute share one
+  line, `_others`, so a method that is not always among the 40 has lines of
+  some minutes only. `{ everyMs, top }` change the minute and the 40. It is
+  off by default, leaves the app's own `onCall`, `onCollectionRead` and
+  `onFlush` in place, and logs no user id, no input and no scope.
+- **`quickdraw-stats`, a new command, adds those lines up.** It reads a log
+  of any length on stdin and prints each method's calls, p50, p95, p99,
+  slowest call, size and total time over every minute and server in it. The
+  times are within 5% of the exact ones, the sizes and the waits of live
+  updates within about 10%. A row that may lack minutes, because its method
+  was not among the busiest in some, is marked, and the command says which
+  `top` gives every method its line. It reads Cloud Logging's JSON, pm2's and
+  Docker's files and plain JSON lines, so the server's logger has to write
+  its fields as JSON. An entry that was cut off is skipped and counted, and
+  costs no other one.
+- **`createServer({ tracing: otelTracing({ tracer }) })` shows a call together
+  with its queries.** `otelOnCall({ tracer })` draws a call's span once the
+  call is over, so nothing can be inside it. With `tracing`, each call and
+  each read of a live list runs inside its span, and whatever happens
+  meanwhile lands there: its queries, once the app registers
+  `@prisma/instrumentation`, instrumented requests, the app's own spans,
+  calls through `ctx.services` and the live updates of its writes. The span
+  has the call's record as attributes and an event for each stage. The call's
+  log entry names it (`trace_id`, `span_id`) and says whether the sampler
+  recorded it (`trace_sampled`).
+  quickdraw starts no SDK and picks no sampler, and draws no span for streams
+  and channels. Without the option nothing changes. An app that gave
+  `otelOnCall` a tracer moves it here, since both draw every call twice.
+  `ServerTracing`, from `./server`, takes a tracer that is not
+  OpenTelemetry's.
+- **A reply that many callers share is measured once, not once per caller.**
+  When many people ask for the same list at once, its text was written once
+  but its bytes were counted for each of them, for the size in the call's
+  record. The text's size is now kept beside it, and only the small envelope
+  is counted per caller. `CallRecord.bytes` is the same number as before.
+  Counting took 2.8 of the server's 18.9 busy seconds in the release
+  benchmark of 5.0.0. `SharedData`, which a transport's `respond` receives,
+  gets `bytes()`.
+
 ### Docs and skills
 
 - **`@fitzzero/quickdraw-skills` ships a hook, `no-bare-bun.mjs`,** which
