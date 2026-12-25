@@ -319,12 +319,19 @@ check "no template" says "there is no folder '$tmp/nowhere'"
 # --- template-verdict.sh -----------------------------------------------------
 
 entry='CHANGELOG.md:9: - **A call differs,** within 5% of it'
-# verdict <with the change> <with its base> <entries>: each as printf's %b.
+# What `upgrade` prints about an app with a place of each note, which its own tests
+# hold to the real thing, and the same without one note. Neither file has to exist.
+report="$here/../packages/codemod/test/fixtures/v5-app.notes.md"
+without="$tmp/without.md"
+awk '/^### /{ skip = /`rowless-methods`/ } !skip' "$report" > "$without"
+# verdict <with the change> <with its base> <entries> [<notes> <base notes>]: the
+# first three are the text of a file, as printf's %b, and the last two are files.
 verdict() {
   printf '%b' "$1" > "$tmp/change"
   printf '%b' "$2" > "$tmp/base"
   printf '%s' "$3" > "$tmp/entries"
-  run bash "$here/template-verdict.sh" "$tmp/change" "$tmp/base" "$tmp/entries"
+  run bash "$here/template-verdict.sh" \
+    "$tmp/change" "$tmp/base" "$tmp/entries" "${4:-$tmp/none.md}" "${5:-$tmp/none.md}"
 }
 setup='install ok 9\ngenerate ok 20\n'
 
@@ -339,10 +346,33 @@ check "red by this change fails" exits 1
 check "it is an error" says "::error title=This change breaks an app and doesn't say so::"
 check "that names the step" says "red with this change: check."
 check "and says what to do" says "put it under '### Behavior changes' in CHANGELOG.md"
-verdict "${setup}check failed 60\n" "${setup}check ok 50\n" "$entry"$'\n''CHANGELOG.md:12: - another'
-check "red by a change that says so passes" exits 0
+red_by_change() { verdict "${setup}check failed 60\n" "${setup}check ok 50\n" "$@"; }
+red_by_change "$entry"$'\n''CHANGELOG.md:12: - another' "$report" "$without"
+check "red by a change that says so and lists where passes" exits 0
 check "with a warning, and the entries in one line" says \
-  "so an app hears of it:%0ACHANGELOG.md:9: - **A call differs,** within 5%25 of it%0ACHANGELOG.md:12: - another"
+  "so an app hears of it:%0ACHANGELOG.md:9: - **A call differs,** within 5%25 of it%0ACHANGELOG.md:12: - another%0A"
+check "and the place that upgrade lists only with the change" says \
+  "lists where:%0A\`rowless-methods\` in \`apps/api/src/services/message.ts\`"
+check "and no other" equals "$(grep -o '` in `' <<< "$out" | wc -l | tr -d ' ')" 1
+red_by_change "$entry" "$report"
+check "with a base whose codemod said nothing, every place is new" exits 0
+red_by_change "$entry" "$report" "$report"
+check "red by a change that says so and lists nothing new fails" exits 1
+check "it is an error of its own" says "::error title=An app that upgrades hears nothing of this change::"
+check "that says what to write" says 'Write the upgrade note that finds it (docs/releasing.md, "An upgrade note")'
+red_by_change "$entry"
+check "and so does one that says nothing at all" exits 1
+red_by_change "" "$report" "$without"
+check "a place in the list doesn't stand in for the entry" says "This change breaks an app and doesn't say so"
+sed -E 's/^(- \[ \] `[^`]*):[0-9]+`/\1:999`/' "$report" > "$tmp/moved.md"
+red_by_change "$entry" "$tmp/moved.md" "$report"
+check "a place that only moved is not new" exits 1
+{ cat "$without"; printf '%s\n' '### `bun run docs:generate` failed' '' '- [ ] `a.ts:1` nothing of a note'; } > "$tmp/failed.md"
+red_by_change "$entry" "$tmp/failed.md" "$without"
+check "nor is a command that failed" exits 1
+awk '{ print } /`socketOptions`|quickdraw\.ts:/ && /^- / { sub(/:[0-9]+/, ":70"); print }' "$report" > "$tmp/second.md"
+red_by_change "$entry" "$tmp/second.md" "$report"
+check "a second place in the same file is" says "%0A\`socket-retries\` in \`apps/web/src/quickdraw.ts\`"
 verdict "${setup}check failed 60\nknip failed 5\nbuild failed 9\n" "${setup}check ok 50\nknip failed 5\nbuild ok 70\n" ""
 check "a step that was red before excuses no other" exits 1
 check "the error names those of this change" says "red with this change: check, build."
@@ -357,11 +387,12 @@ verdict "${setup}check failed 60\n" "$setup" ""
 check "nor is one with the base that broke off" exits 2
 check "and names the step" says "has no line for 'check'"
 export GITHUB_STEP_SUMMARY="$tmp/summary"
-verdict "${setup}check failed 60\nknip ok 5\n" "${setup}check ok 50\n" "$entry"
+verdict "${setup}check failed 60\nknip ok 5\n" "${setup}check ok 50\n" "$entry" "$report" "$without"
 unset GITHUB_STEP_SUMMARY
 check "the summary has the two runs side by side" grep -qxF '| `check` | failed (60 s) | ok (50 s) |' "$tmp/summary"
 check "and the steps that ran once" grep -qxF '| `knip` | ok (5 s) | not run |' "$tmp/summary"
 check "and the entries as they are" grep -qF "$entry" "$tmp/summary"
+check "and the places" grep -qF '`rowless-methods` in `apps/api/src/services/message.ts`' "$tmp/summary"
 
 # --- changelog.mjs declares --------------------------------------------------
 

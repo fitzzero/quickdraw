@@ -83,6 +83,11 @@ export function openApp(folder: string): OpenApp {
       `quickdraw-codemod: ${root} is not in a git repository, where you could see what the upgrade changed and take it back.\n${listed.output}`,
     );
   }
+  if (!existsSync(join(root, "package.json"))) {
+    throw new Error(
+      `quickdraw-codemod: there is no package.json in ${root}. Name the root of the app's repository.`,
+    );
+  }
   const files = [...new Set(listed.stdout.split("\0").filter((file) => file !== ""))];
   const manifests = findManifests(root);
   const sourceFiles = sourceFilesOf(root, files, manifests);

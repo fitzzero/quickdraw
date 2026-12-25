@@ -70,7 +70,7 @@ export interface RedisAdapterOptions {
   /**
    * The adapter's key, which names its pub/sub channels. Default: the
    * server's `cluster.keyPrefix` ("quickdraw" without one), so deployments
-   * with their own prefixes use their own channels. 5.1.0 and earlier used
+   * with their own prefixes use their own channels. 5.1.1 and earlier used
    * "socket.io": pass `keyPrefix: "socket.io"` for the deploy that moves a
    * cluster from such nodes, so old and new nodes keep hearing each other.
    */

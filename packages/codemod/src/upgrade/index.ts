@@ -19,8 +19,6 @@ export interface UpgradeResult {
   readonly version: string;
   /** The folder the packages came from, when not from npm. */
   readonly folder: string | undefined;
-  /** Whether the command knows upgrade notes at all. Without any it can't say that nothing is left. */
-  readonly known: boolean;
   /** Why there is nothing to do. Everything below is empty then. */
   readonly nothing?: string;
   /** The manifests it changed. */
@@ -84,7 +82,6 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
     had: oldest,
     version: target.version,
     folder: target.folder,
-    known: options.book.notes.length > 0,
     manifests,
   };
   const nothing = nothingToDo(options, plan, manifests.length);
@@ -94,7 +91,7 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
   const hits = detect(app, notes);
   if (mode !== "run") {
     const ran = [...linkSkills(app), ...generateDocs(app)].map(({ command }) => command);
-    return { ...result, ran, ...previewEdits(app, hits), failures: [] };
+    return { ...result, ran, ...previewEdits(app, hits, progress), failures: [] };
   }
 
   const ran: string[] = [];
@@ -111,7 +108,7 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
   progress(`bun install, for quickdraw ${target.version}`);
   install(app, target).forEach(progress);
   linkSkills(app).forEach(follow);
-  const edited = applyEdits(app, hits);
+  const edited = applyEdits(app, hits, progress);
   failures.push(...edited.failures);
   // After the edits, because the pages are made from the code they change.
   generateDocs(app).forEach(follow);

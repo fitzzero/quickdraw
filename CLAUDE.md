@@ -39,8 +39,11 @@ packages/
 │                #   `quickdraw-skills link` bin (bin/cli.mjs)
 └── codemod/     # @fitzzero/quickdraw-codemod — the `quickdraw-codemod` bin (ts-morph, src/
                  #   built by tsup → dist/): `upgrade` moves an app between 5.x versions
-                 #   (src/upgrade; its tests run it on test/fixtures/v5-app with the fake npm
-                 #   and bun of test/fakes) and `v5` a 4.x app to 5.0; that one's tests run it
+                 #   (src/upgrade, with one file for each upgrade note in src/upgrade/notes;
+                 #   its tests run it on test/fixtures/v5-app, and on the same app with the
+                 #   work done, v5-app.done, with the fake npm and bun of test/fakes;
+                 #   scripts/try-history.mjs runs the notes on the template's past)
+                 #   and `v5` a 4.x app to 5.0; that one's tests run it
                  #   on a 4.1 fixture app (test/fixtures/v4-app, snapshot in v4-app.expected)
                  #   and typecheck the guide's 4.x examples (test/guide-v4) against 4.1.0
 examples/godot/  # the GDScript reference client for protocol v5 (private workspace, never
@@ -155,7 +158,8 @@ of `fitzzero/quickdraw-chat` (its `dev`), with the packed `quickdraw-codemod
 upgrade`, and runs the template's own checks. It
 fails when one of them passes with the base commit and not with the change,
 unless the change adds an entry under `### Behavior changes` or
-`### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").
+`### Breaking changes`, and `upgrade` lists a place in the template that it doesn't
+list with the base (`docs/releasing.md`, "Trying a change on the template").
 
 ## Linting
 
@@ -223,7 +227,10 @@ version instead), and the heading decides the version: an entry under
 `### Behavior changes` makes the release a minor, anything else a patch. A patch
 changes nothing for an app: when the same app with the same input gets another
 reply, refusal, type error, lint report or default, the entry goes under
-`### Behavior changes`, a security fix's too. The words "behavior change" and
+`### Behavior changes`, a security fix's too. Such an entry ends with
+`(note: <id>)`, an upgrade note that finds the places in an app's code
+(`packages/codemod/src/upgrade/notes`; `docs/releasing.md`, "An upgrade note"), or
+with `(note: none, <reason>)`: a test fails without one. The words "behavior change" and
 "breaking" anywhere else stop the release (`scripts/changelog.mjs`), and so do
 the headings `### Changed`, `### Removed`, `### Deprecated`, `### Migration`
 and `### Upgrading`. An entry under `### Breaking changes` needs a major, which

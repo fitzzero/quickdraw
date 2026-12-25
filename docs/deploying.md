@@ -83,7 +83,7 @@ Give each deployment (production, staging, a preview) its own Valkey, or its
 own `cluster.keyPrefix` and adapter key. Valkey's pub/sub is shared across
 its databases, so `db` separates nothing: two deployments on one Valkey whose
 adapters share channels hear each other's server-to-server events.
-Up to 5.1.0 every node applied them, whoever sent them: another deployment's
+Up to 5.1.1 every node applied them, whoever sent them: another deployment's
 reloaded grants reached this deployment's sockets (a user made `Admin` on
 staging was `Admin` in production until their socket reconnected), and its
 disconnects, stream items, room removals and access changes acted here too.
@@ -115,7 +115,7 @@ everywhere, presence). Pass `keyPrefix: "socket.io"` to `setupRedisAdapter`
 for that deploy, and move to the new key in a deploy that replaces every
 node at once. The counter key `{keyPrefix}:rev` does not change, so
 revisions stay one order across the deploy. A node of a version before
-5.1.1 never answers a presence request: while one is up, a presence read
+5.1.2 never answers a presence request: while one is up, a presence read
 across nodes waits for its deadline and counts the other nodes' answers, so
 that node's users are missing from presence until it is replaced ("When a
 node stops answering"). Behind an adapter that has no request timeout to
@@ -377,10 +377,10 @@ that skips idle work counts again on its next round, and the sockets of a
 node that stopped answering get nothing on time anyway.
 
 Presence no longer reads every node's sockets (`fetchSockets`) after a
-request goes unanswered, as 5.1.1 to 5.1.3 did for 30 s at a time: that
+request goes unanswered, as 5.1.2 and 5.1.3 did for 30 s at a time: that
 read waited for every node too, so while a node stayed frozen every
 presence read threw after the adapter's timeout. During a rolling deploy
-from 5.1.0 or earlier, whose nodes never answer a presence request, the
+from 5.1.1 or earlier, whose nodes never answer a presence request, the
 users on those nodes are missing from presence until they are replaced.
 
 ## When Valkey stops answering
