@@ -41,12 +41,15 @@ function readsOf(app: UpgradeApp, file: SourceFile): { known: Node[]; readsStatu
     readsStatus ||=
       (taken || isKnown !== undefined) && elements.some((element) => nameOf(element) === "status");
   }
-  for (const access of file.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression)) {
-    if (access.getName() === "isKnown") {
-      known.push(access);
-    }
-    readsStatus ||= access.getName() === "status" && isSession(app, access.getExpression());
-  }
+  const accesses = file.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression);
+  const asked = accesses.filter((access) => access.getName() === "isKnown");
+  known.push(...asked);
+  // A component can get the session as a prop. What `isKnown` is read from is one.
+  const owners = new Set(asked.map((access) => access.getExpression().getText()));
+  readsStatus ||= accesses
+    .filter((access) => access.getName() === "status")
+    .map((access) => access.getExpression())
+    .some((owner) => owners.has(owner.getText()) || isSession(app, owner));
   return { known, readsStatus };
 }
 

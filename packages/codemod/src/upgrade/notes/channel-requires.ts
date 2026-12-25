@@ -10,7 +10,7 @@ import {
   type Service,
   servicesOf,
 } from "../code/services";
-import { optionOf, setTo, textOf } from "../code/values";
+import { type Option, optionOf, setTo, textOf } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 /** Whether the contract says what a sender must hold, or that no server takes the message. */
@@ -20,19 +20,38 @@ function isGuarded(app: UpgradeApp, { value }: Member): boolean {
 }
 
 /** Whether `service` names an `access` for the channel, which says that this is on purpose. */
-function isAccepted(app: UpgradeApp, service: Service, channel: string): boolean {
-  const own = definedIn(app, service.call, "channels").members.find(({ name }) => name === channel);
-  return own !== undefined && optionOf(app, own.value, "access").state === "there";
+function acceptedBy(app: UpgradeApp, service: Service, channel: string): Option["state"] {
+  const { members, hidden } = definedIn(app, service.call, "channels");
+  const own = members.find(({ name }) => name === channel);
+  return own === undefined
+    ? hidden.length > 0
+      ? "hidden"
+      : "missing"
+    : optionOf(app, own.value, "access").state;
 }
 
-function detailOf(app: UpgradeApp, contract: string, { name, value }: Member, known: boolean) {
-  const channel = `\`${name}\` of ${contract}`;
-  if (optionOf(app, value, "requires").state === "hidden") {
-    return `${channel} is built somewhere else: look whether it has a \`requires\``;
+/** What is left to do for a channel of `contract`, `undefined` when it says who may send. */
+function detailOf(
+  app: UpgradeApp,
+  contract: string,
+  channel: Member,
+  services: readonly Service[],
+): string | undefined {
+  const accepted = services.map((service) => acceptedBy(app, service, channel.name));
+  const isAccepted = services.length > 0 && accepted.every((it) => it === "there");
+  if (isGuarded(app, channel) || isAccepted) {
+    return undefined;
   }
-  return known
-    ? `${channel} has no \`requires\`, and its service no \`access\` for it`
-    : `${channel} has no \`requires\`; no service of this contract was found, so look whether it has an \`access\` for it`;
+  const name = `\`${channel.name}\` of ${contract}`;
+  if (optionOf(app, channel.value, "requires").state === "hidden") {
+    return `${name} is built somewhere else: look whether it has a \`requires\``;
+  }
+  if (services.length === 0) {
+    return `${name} has no \`requires\`; no service of this contract was found, so look whether it has an \`access\` for it`;
+  }
+  return accepted.includes("missing")
+    ? `${name} has no \`requires\`, and its service no \`access\` for it`
+    : `${name} has no \`requires\`, and the code doesn't show whether its service has an \`access\` for it`;
 }
 
 export const channelRequires: UpgradeNote = {
@@ -46,10 +65,10 @@ export const channelRequires: UpgradeNote = {
       const own = services.filter((service) => service.contract === contract);
       const { members, hidden } = definedIn(app, contract, "channels");
       return [
-        ...members
-          .filter((channel) => !isGuarded(app, channel))
-          .filter((it) => own.length === 0 || !own.every((one) => isAccepted(app, one, it.name)))
-          .map((channel) => app.at(channel.node, detailOf(app, name, channel, own.length > 0))),
+        ...members.flatMap((channel) => {
+          const detail = detailOf(app, name, channel, own);
+          return detail === undefined ? [] : [app.at(channel.node, detail)];
+        }),
         ...hidden.map((node) =>
           app.at(
             node,

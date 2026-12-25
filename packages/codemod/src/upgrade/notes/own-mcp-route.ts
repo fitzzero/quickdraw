@@ -3,11 +3,18 @@
 import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { callsOf, filesWith } from "../code/quickdraw";
-import { isFunction, optionOf, plain, textOf, valueOf } from "../code/values";
+import { isFunction, optionOf, plain, resultOf, textOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The methods of Express that give a path to a handler. */
 const ROUTES = new Set(["post", "get", "delete", "all", "use"]);
+
+/** A path of the app, or of quickdraw's router. */
+interface Path {
+  /** `/mcp`, or what stands for it where the code doesn't show more: `env.MCP_PATH`. */
+  readonly text: string;
+  readonly isShown: boolean;
+}
 
 /** `/mcp` for `mcp/`, as the router reads its own path. */
 function normal(...paths: readonly string[]): string {
@@ -15,55 +22,88 @@ function normal(...paths: readonly string[]): string {
   return `/${parts.join("/")}`;
 }
 
+function pathOf(app: UpgradeApp, node: Node): Path {
+  const text = textOf(app, node);
+  return text === undefined
+    ? { text: node.getText(), isShown: false }
+    : { text: normal(text), isShown: true };
+}
+
 /** The method and the path of `app.post("/mcp", ...)`, with the call. */
 interface Route {
   readonly call: CallExpression;
   readonly method: string;
-  readonly path: string;
+  readonly path: Path;
+}
+
+/** Whether `use` gets a path first, and not a handler: `limiter`, `cors()`. */
+function isPath(app: UpgradeApp, first: Node): boolean {
+  const value = valueOf(app, first) ?? plain(first);
+  return (
+    textOf(app, first) !== undefined ||
+    Node.isPropertyAccessExpression(value) ||
+    Node.isBinaryExpression(value) ||
+    Node.isTemplateExpression(value)
+  );
 }
 
 function routeOf(app: UpgradeApp, call: CallExpression): Route | undefined {
   const callee = plain(call.getExpression());
-  if (!Node.isPropertyAccessExpression(callee) || !ROUTES.has(callee.getName())) {
+  const [first, ...handlers] = call.getArguments();
+  if (!Node.isPropertyAccessExpression(callee) || first === undefined || handlers.length === 0) {
     return undefined;
   }
-  const path = textOf(app, call.getArguments()[0]);
-  return path === undefined ? undefined : { call, method: callee.getName(), path: normal(path) };
+  const method = callee.getName();
+  return ROUTES.has(method) && (method !== "use" || isPath(app, first))
+    ? { call, method, path: pathOf(app, first) }
+    : undefined;
 }
 
-/** Where a router of quickdraw's answers. `path` is `undefined` when the code doesn't show it. */
+/** A router of quickdraw's, and where it answers. */
 interface Router {
   readonly call: CallExpression;
-  readonly path: string | undefined;
+  readonly path: Path;
 }
 
 function routersOf(app: UpgradeApp): Router[] {
   return callsOf(app, "createMcpHttpRouter").map((call) => {
-    const own = optionOf(app, call.getArguments()[0], "path");
-    const path = own.state === "there" ? textOf(app, own.value) : "/mcp";
+    const option = optionOf(app, call.getArguments()[0], "path");
+    const own =
+      option.state === "missing"
+        ? { text: "/mcp", isShown: true }
+        : option.state === "there" && option.value !== undefined
+          ? pathOf(app, option.value)
+          : { text: "", isShown: false };
     // app.use("/api", createMcpHttpRouter({ ... }))
     const user = call.getParentIfKind(SyntaxKind.CallExpression);
-    const mounted = user === undefined ? undefined : routeOf(app, user);
-    return { call, path: path === undefined ? undefined : normal(mounted?.path ?? "", path) };
+    const mount = user === undefined ? undefined : routeOf(app, user)?.path;
+    const path =
+      mount === undefined
+        ? own
+        : { text: normal(mount.text, own.text), isShown: mount.isShown && own.isShown };
+    return { call, path };
   });
 }
 
 /**
- * Whether `route` answers. A rate limiter or a sign-in check, which `use` takes for
- * the same path, passes on to the next one: only a function written with fewer than
- * three parameters can't.
+ * Whether `route` answers. A rate limiter or a sign-in check, which `use` takes for the
+ * same path, passes on to the next one. A router of the app's doesn't, nor does a function
+ * that is written with fewer than three parameters.
  */
 function answers(app: UpgradeApp, { call, method }: Route): boolean {
   if (method !== "use") {
     return true;
   }
-  const handler = valueOf(app, call.getArguments().at(-1));
-  return isFunction(handler) && handler.getParameters().length < 3;
+  const handler = resultOf(app, call.getArguments().at(-1));
+  return Node.isCallExpression(handler)
+    ? /(?:^|\.)Router$/u.test(handler.getExpression().getText())
+    : isFunction(handler) && handler.getParameters().length < 3;
 }
 
-/** Whether `route` can have the router's path. */
-function isSamePath(route: Route, { path }: Router): boolean {
-  return path === undefined ? /mcp/iu.test(route.path) : path === route.path;
+/** Whether the two paths can be the same. They surely are with the same text, or the same name for one. */
+function canBeSame(route: Path, router: Path): boolean {
+  const isShown = route.isShown && router.isShown;
+  return route.text === router.text || (!isShown && /mcp/iu.test(route.text));
 }
 
 /** A route before the router in the same file still gets its requests. */
@@ -83,23 +123,27 @@ export const ownMcpRoute: UpgradeNote = {
     if (routers.length === 0) {
       return [];
     }
-    return filesWith(app, "mcp", ...routers.flatMap(({ path }) => path ?? []))
+    const paths = routers.map(({ path }) => path.text).filter((path) => path !== "");
+    return filesWith(app, "mcp", "Mcp", "MCP", ...paths)
       .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
       .flatMap((call): Finding[] => {
         const route = routeOf(app, call);
         if (route === undefined || !answers(app, route)) {
           return [];
         }
-        const router = routers.find((it) => isSamePath(route, it) && !comesFirst(route, it));
+        const router = routers.find(
+          (it) => canBeSame(route.path, it.path) && !comesFirst(route, it),
+        );
         if (router === undefined) {
           return [];
         }
         const isSameFile = router.call.getSourceFile() === call.getSourceFile();
+        const path = route.path.isShown ? `"${route.path.text}"` : route.path.text;
         const detail = [
-          `\`${route.method}("${route.path}")\``,
-          ...(router.path === undefined
-            ? ["if the router has this `path`, which isn't shown"]
-            : []),
+          `\`${route.method}(${path})\``,
+          ...(route.path.text === router.path.text
+            ? []
+            : ["if the router has this `path`, which isn't shown"]),
           ...(isSameFile ? [] : ["unless it's mounted before the router: that is in another file"]),
         ];
         return [app.at(call, detail.join(", "))];

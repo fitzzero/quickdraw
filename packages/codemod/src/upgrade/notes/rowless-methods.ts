@@ -1,162 +1,112 @@
 // Methods that take a row's `id` and whose access form checks something else: another
 // row, or no row. `defineService` refuses them, one at each start, so this finds all of
-// them at once. It repeats the rule of quickdraw's `server/access/rowless.ts`, without
-// the forms that were refused before too (`"public"`, `"authenticated"`, `{ service }`).
-// Where the code doesn't show a method's access or its `rowless`, the finding says so.
+// them at once. Where the code doesn't show a method, its form or its `rowless`, the
+// finding says so.
 
-import { type CallExpression, Node } from "ts-morph";
+import { Node } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { kitMethodIn } from "../code/kits";
-import { coreName } from "../code/quickdraw";
+import { checksOther } from "../code/accessForms";
+import { type Kit, type KitMethod, kitMethodIn, kitMethodOf, kitOf } from "../code/kits";
 import { type Answer, hasKey } from "../code/schemas";
 import {
-  contractName,
-  contractOf,
+  aboutPolicy,
   definedIn,
-  definitionOf,
   type Member,
+  type Members,
+  membersOf,
   type Service,
+  serviceName,
   servicesOf,
 } from "../code/services";
-import { isFunction, optionOf, resultOf, setTo, textOf, textsOf, valueOf } from "../code/values";
+import { optionOf, setTo, textsOf, valueOf, within } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
-/** The kits' methods whose input has `id` and that leave the check of that row to their form. */
-const KITS: ReadonlyMap<string, readonly string[]> = new Map([
-  ["crud", ["get"]],
-  ["sharing", ["share", "shareByName", "unshare", "setLevel", "listShares"]],
-  ["admin", ["adminGet", "adminUpdate", "adminDelete", "adminSubscribers", "adminReemit"]],
-]);
-
-const UNSEEN = "stands where the code doesn't show it: look which row it checks";
-
-/** What `{ scope, of, id }` checks, `undefined` for the row that `id` names. */
-function scoped(app: UpgradeApp, form: Node, { contract }: Service): string | undefined {
-  const of = setTo(optionOf(app, form, "of"));
-  const isOwn = contract !== undefined && contractOf(app, of) === contract;
-  return isOwn && textOf(app, setTo(optionOf(app, form, "id"))) === "id"
-    ? undefined
-    : `checks a row of \`${of?.getText() ?? "another contract"}\``;
-}
-
-/** What `{ entry, id }` checks, `undefined` for the row that `id` names. */
-function keyed(app: UpgradeApp, form: Node): string | undefined {
-  const option = optionOf(app, form, "id");
-  const key = setTo(option);
-  // A function names the row in code, which quickdraw takes as it is.
-  if (key === undefined || isFunction(valueOf(app, key))) {
-    return option.state === "hidden" ? UNSEEN : undefined;
-  }
-  const name = textOf(app, key);
-  return name === "id" ? undefined : `checks the row that \`${name ?? key.getText()}\` names`;
-}
-
-/** What an access form checks when it isn't the row that `id` names. */
-function checksOther(
-  app: UpgradeApp,
-  form: Node | undefined,
-  service: Service,
-): string | undefined {
-  const value = valueOf(app, form);
-  if (Node.isStringLiteral(value)) {
-    return undefined;
-  }
-  if (Node.isCallExpression(value) && coreName(app, value.getExpression()) === "custom") {
-    return "is `custom(...)`, which checks no row";
-  }
-  if (!Node.isObjectLiteralExpression(value)) {
-    return `is \`${form?.getText().split("\n")[0] ?? ""}\`, which the code doesn't show here`;
-  }
-  const [scope, entry] = [optionOf(app, value, "scope"), optionOf(app, value, "entry")];
-  if (scope.state === "there") {
-    return scoped(app, value, service);
-  }
-  if (entry.state === "there") {
-    return keyed(app, value);
-  }
-  return scope.state === "hidden" || entry.state === "hidden" ? UNSEEN : undefined;
-}
-
-/** A method, where its access form stands, and what that checks. */
-interface Method {
-  readonly name: string;
+/** Methods that need a look, most often one: where their access form stands, and what it does. */
+interface Look {
+  readonly names: readonly string[];
   readonly at: Node;
   readonly access: string;
 }
 
-/** What a form checks, with a word of doubt when a `rowless` that allows it may be out of sight. */
+const UNSEEN = "stands where the code doesn't show it: look which row it checks";
+
+/** What a form is found by, with a word of doubt when a `rowless` may be out of sight. */
 function unlessRowless(other: string, isHidden: boolean): string {
   return isHidden ? `${other}, unless a \`rowless\` that the code doesn't show allows it` : other;
 }
 
+/** A kit's `crud.handlers(contract, { ... })`. */
+type Handlers = Pick<KitMethod, "call" | "kit">;
+
+/** The methods whose check a kit leaves to their form, also those that the contract calls something else. */
+function asksOf(app: UpgradeApp, { kit, call }: Handlers): string[] {
+  const forms = setTo(optionOf(app, call.getArguments()[1], "access"));
+  // The search kit has one form, and no method with an `id`.
+  const names =
+    forms === undefined || kit.asks.length === 0
+      ? []
+      : membersOf(app, forms).members.map(({ name }) => name);
+  return [...kit.asks, ...names.filter((name) => ![...kit.asks, ...kit.rest].includes(name))];
+}
+
 /** Whether the contract can have the method `name` of `kit`, as far as it shows that. */
-function isInContract(app: UpgradeApp, { contract }: Service, kit: string, name: string): boolean {
+function isInContract(app: UpgradeApp, { contract }: Service, kit: Kit, name: string): boolean {
   const calls = contract === undefined ? [] : definedIn(app, contract, "methods").calls;
-  const own = calls.filter(({ call }) => coreName(app, call.getExpression()) === `${kit}.contract`);
-  const canHave = (options: Node | undefined): boolean => {
-    if (kit === "crud") {
-      return optionOf(app, options, name).state !== "missing";
-    }
-    const listed = textsOf(
-      app,
-      setTo(optionOf(app, options, kit === "admin" ? "expose" : "methods")),
-    );
-    const isMembers = textOf(app, setTo(optionOf(app, options, "mode"))) === "members";
-    return !isMembers && listed?.includes(name) !== false;
-  };
-  return own.length === 0 || own.some(({ call }) => canHave(call.getArguments()[0]));
+  const own = calls.filter(({ call }) => kitOf(app, call, "contract") === kit);
+  return own.length === 0 || own.some(({ call }) => kit.has(app, call.getArguments()[0], name));
 }
 
 /**
- * A kit's methods, those of them that `isAsked` picks. Their forms are in the kit's
- * `access`, and their opt-out is in its `rowless`.
+ * Those of a kit's methods `names` whose form doesn't check the row, or can't be seen. The
+ * forms are in the kit's `access`, and its `rowless` lists the methods that are meant so.
  */
 function made(
   app: UpgradeApp,
   service: Service,
-  call: CallExpression,
-  isAsked: (name: string) => boolean,
-): Method[] {
-  const [kit = ""] = coreName(app, call.getExpression())?.split(".") ?? [];
+  { kit, call }: Handlers,
+  names: readonly string[],
+): Look[] {
   const [, options] = call.getArguments();
   const access = optionOf(app, options, "access");
   const optOut = optionOf(app, options, "rowless");
   // `undefined` when there may be a list that the code doesn't show
   const rowless = optOut.state === "missing" ? [] : textsOf(app, setTo(optOut));
-  return (KITS.get(kit) ?? [])
-    .filter((name) => isAsked(name) && rowless?.includes(name) !== true)
-    .flatMap((name): Method[] => {
-      const form = access.state === "there" ? optionOf(app, access.value, name) : access;
-      if (form.state === "hidden") {
-        const at = access.state === "there" ? access.node : call;
-        return isInContract(app, service, kit, name) ? [{ name, at, access: UNSEEN }] : [];
-      }
-      const other = form.state === "there" ? checksOther(app, form.value, service) : undefined;
-      return form.state === "there" && other !== undefined
-        ? [{ name, at: form.node, access: unlessRowless(other, rowless === undefined) }]
-        : [];
-    });
+  const forms = names
+    .filter((name) => rowless?.includes(name) !== true)
+    .map((name) => ({ name, form: within(app, access, name) }));
+  const looks = forms.flatMap(({ name, form }): Look[] => {
+    const other = form.state === "there" ? checksOther(app, form.value, service) : undefined;
+    return form.state === "there" && other !== undefined
+      ? [{ names: [name], at: form.node, access: unlessRowless(other, rowless === undefined) }]
+      : [];
+  });
+  const unseen = forms
+    .filter(({ name, form }) => form.state === "hidden" && isInContract(app, service, kit, name))
+    .map(({ name }) => name);
+  const at = access.state === "there" ? access.node : call;
+  return [...looks, ...(unseen.length > 0 ? [{ names: unseen, at, access: UNSEEN }] : [])];
 }
 
-/** A method that the service names itself: `{ access, handler }`, or one that it takes from a kit. */
-function written(app: UpgradeApp, service: Service, { name, node, value }: Member): Method[] {
-  // What isn't shown is asked for by its node, which `optionOf` calls hidden.
-  const entry = resultOf(app, value) ?? value;
-  const access = optionOf(app, entry, "access");
-  const { state: rowless } = optionOf(app, entry, "rowless");
-  if (rowless === "there" || access.state === "missing") {
+/** A method that the service names itself: written out, made by a function, or taken from a kit. */
+function named(app: UpgradeApp, service: Service, { name, node, value }: Member): Look[] {
+  const optOut = optionOf(app, value, "rowless");
+  if (optOut.state === "there") {
     return [];
   }
+  const access = optionOf(app, value, "access");
   if (access.state === "there") {
     const other = checksOther(app, access.value, service);
+    const isHidden = optOut.state === "hidden";
     return other === undefined
       ? []
-      : [{ name, at: access.node, access: unlessRowless(other, rowless === "hidden") }];
+      : [{ names: [name], at: access.node, access: unlessRowless(other, isHidden) }];
   }
-  const taken = kitMethodIn(app, entry);
-  return taken === undefined
-    ? [{ name, at: node, access: UNSEEN }]
-    : made(app, service, taken.call, (it) => it === taken.name);
+  const taken = kitMethodIn(app, value);
+  if (taken !== undefined) {
+    const names = [taken.name].filter((it) => !taken.kit.rest.includes(it));
+    return made(app, service, taken, names).map((look) => ({ ...look, names: [name] }));
+  }
+  return access.state === "hidden" ? [{ names: [name], at: node, access: UNSEEN }] : [];
 }
 
 /** Whether the input of the contract's method `name` has `id`. */
@@ -166,10 +116,18 @@ function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
   }
   const { members, hidden } = definedIn(app, contract, "methods");
   const method = members.find((it) => it.name === name);
-  const value = valueOf(app, method?.value);
+  if (method === undefined) {
+    // Of the kits' methods only those are asked about that have it.
+    return hidden.length === 0 ? "yes" : "hidden";
+  }
+  // fetch: crud.contract({ get: true }).get
+  const kits = kitMethodOf(app, method.value, "contract");
+  if (kits !== undefined) {
+    return kits.kit.asks.includes(kits.name) ? "yes" : "no";
+  }
+  const value = valueOf(app, method.value);
   if (!Node.isCallExpression(value)) {
-    // Of the kits' methods only those in KITS are asked about, and they all have it.
-    return method === undefined && hidden.length === 0 ? "yes" : "hidden";
+    return "hidden";
   }
   const input = optionOf(app, value.getArguments()[0], "input");
   return input.state === "there"
@@ -179,24 +137,66 @@ function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
       : "no";
 }
 
+/**
+ * The contract's methods that the service doesn't show and that its form has to check,
+ * `undefined` when the contract doesn't show them all either.
+ */
+function unseenIn(
+  app: UpgradeApp,
+  { contract }: Service,
+  { members, calls }: Members,
+): string[] | undefined {
+  const declared = contract && definedIn(app, contract, "methods");
+  if (declared === undefined || declared.hidden.length > 0) {
+    return undefined;
+  }
+  const shown = calls.map(({ call }) => kitOf(app, call, "handlers"));
+  const ofKits = declared.calls.flatMap(({ call }) => {
+    const kit = kitOf(app, call, "contract");
+    const [options] = call.getArguments();
+    return kit === undefined || shown.includes(kit)
+      ? []
+      : kit.asks.filter((name) => kit.has(app, options, name));
+  });
+  return [...declared.members.map(({ name }) => name), ...ofKits].filter(
+    (name) => !members.some((it) => it.name === name),
+  );
+}
+
 function findingsOf(app: UpgradeApp, service: Service): Finding[] {
-  // Without a policy there are no rows to check, and nothing was ever refused.
-  if (definitionOf(app, service.call, "access").state === "missing") {
+  const policy = aboutPolicy(app, service);
+  // Without one there are no rows to check, and nothing was ever refused.
+  if (policy === undefined) {
     return [];
   }
-  const owner = service.contract === undefined ? service.named?.getText() : undefined;
-  const of = `of \`${owner ?? (service.contract && contractName(app, service.contract)) ?? ""}\``;
-  const { members, calls, hidden } = definedIn(app, service.call, "methods");
-  const found = [
-    ...members.flatMap((member) => written(app, service, member)),
-    ...calls.flatMap(({ call, replaced }) => made(app, service, call, (it) => !replaced.has(it))),
-  ].flatMap(({ name, at, access }) => {
-    const id = takesId(app, service, name);
-    const input = id === "yes" ? "takes an `id`" : "may take an `id`: its input can't be read here";
-    return id === "no" ? [] : [app.at(at, `\`${name}\` ${of} ${input}, and its access ${access}`)];
+  const of = `of \`${serviceName(app, service)}\``;
+  const methods = definedIn(app, service.call, "methods");
+  const unseen = unseenIn(app, service, methods);
+  const looks = [
+    ...methods.members.flatMap((member) => named(app, service, member)),
+    ...methods.calls.flatMap(({ call, without }) => {
+      const kit = kitOf(app, call, "handlers");
+      const names = kit === undefined ? [] : asksOf(app, { kit, call });
+      const own = names.filter((name) => !without.has(name));
+      return kit === undefined ? [] : made(app, service, { kit, call }, own);
+    }),
+    ...methods.hidden.map((at) => ({ names: unseen ?? [], at, access: UNSEEN })),
+  ];
+  const found = looks.flatMap(({ names, at, access }) => {
+    const answers = names.map((name) => ({ name, id: takesId(app, service, name) }));
+    const asked = answers.filter(({ id }) => id !== "no");
+    const [is, its] = asked.length > 1 ? ["take", "their"] : ["takes", "its"];
+    const input = asked.every(({ id }) => id === "yes")
+      ? `${is} an \`id\``
+      : `may take an \`id\`: ${its} input can't be read here`;
+    const text = `${asked.map(({ name }) => `\`${name}\``).join(", ")} ${of} ${input}`;
+    return asked.length === 0 ? [] : [app.at(at, `${text}, and ${its} access ${access}${policy}`)];
   });
-  const unseen = `the code doesn't show which methods ${of} are here: look for one that takes an \`id\``;
-  return [...found, ...hidden.map((node) => app.at(node, unseen))];
+  const rest = `the code doesn't show which methods ${of} are here: look for one that takes an \`id\``;
+  return [
+    ...found,
+    ...(unseen === undefined ? methods.hidden.map((node) => app.at(node, rest)) : []),
+  ];
 }
 
 export const rowlessMethods: UpgradeNote = {

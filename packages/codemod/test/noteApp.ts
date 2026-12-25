@@ -8,6 +8,12 @@ import { expect } from "vitest";
 import type { UpgradeApp } from "../src/upgrade/app";
 import type { UpgradeNote } from "../src/upgrade/notes";
 
+/** What they depend on: the app's own package, and others that a case can import something from. */
+const OTHERS = [
+  ...["@project/shared", "@acme/shared"],
+  ...["arktype", "graphql-helpers", "socket.io", "valibot", "zod"],
+];
+
 /** The packages of a test's app. All of them depend on quickdraw. */
 const MANIFESTS = Object.fromEntries(
   [
@@ -16,7 +22,12 @@ const MANIFESTS = Object.fromEntries(
     ["apps/web/", "@project/web"],
     ["packages/shared/", "@project/shared"],
     ["packages/db/", "@project/db"],
-  ].map(([folder, name]) => [`${folder ?? ""}package.json`, JSON.stringify({ name })]),
+  ].map(([folder, name]) => {
+    const dependencies = Object.fromEntries(
+      ["@fitzzero/quickdraw-core", ...OTHERS].map((it) => [it, "1.0.0"]),
+    );
+    return [`${folder ?? ""}package.json`, JSON.stringify({ name, dependencies })];
+  }),
 );
 
 /** The files of a case by their paths, or the code of one file of the API. */
