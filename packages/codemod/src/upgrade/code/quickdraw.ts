@@ -250,17 +250,24 @@ export function serviceCalls(app: UpgradeApp): CallExpression[] {
   return callsTo(app, ["defineService"]).map(({ call }) => call);
 }
 
+/** Packages without quickdraw whose servers have nothing to do with its own, as Node's haven't. */
+const STRANGERS = new Set(["socket.io", "vite"]);
+
 /**
  * Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which take
- * the same options. Other packages have functions of these names too: Node's never count,
- * and another one's doesn't without `services`, which quickdraw's need.
+ * the same options. Other packages have functions of these names too, and Node's never count.
+ * A company's package can hand on what it gets, and add the `services` itself. So its
+ * function counts with `services`, with one of the options `asked` for, and when the code
+ * doesn't show what it gets.
  */
-export function serverCalls(app: UpgradeApp): CallExpression[] {
+export function serverCalls(app: UpgradeApp, asked: readonly string[] = []): CallExpression[] {
   return callsTo(app, ["createServer", "createDispatcher", "createTestApp"])
     .filter(({ call, origin }) => {
       const from = exporterOf(app, origin);
-      const services = (): Option => optionOf(app, call.getArguments()[0], "services");
-      return from === undefined || (!isBuiltin(from) && services().state !== "missing");
+      const [options] = call.getArguments();
+      const isGiven = (name: string): boolean => optionOf(app, options, name).state !== "missing";
+      const isStranger = (module: string): boolean => isBuiltin(module) || STRANGERS.has(module);
+      return from === undefined || (!isStranger(from) && ["services", ...asked].some(isGiven));
     })
     .map(({ call }) => call);
 }

@@ -929,6 +929,52 @@ export const boardContract = defineContract("boardService", {
     }
   });
 
+  it("counts when a company's package makes it, which can add the services itself", () => {
+    const files = (text: string): Files => ({
+      "apps/api/src/barrel.ts":
+        'export { createDispatcher, createServer, createTestApp } from "@acme/shared";\n',
+      [API]: text,
+    });
+    for (const head of [
+      'import * as platform from "@acme/shared";',
+      'import * as platform from "@acme/shared/server";',
+      'import platform from "@acme/shared";',
+      'const platform = await import("@acme/shared");',
+      'import * as platform from "./barrel";',
+    ]) {
+      const query = "(record) => db.call.create(record)";
+      expectPlaces(
+        hookReturnsQuery,
+        files(`${head}
+platform.createServer({ modules, onCall: ${query} }); // here: the code can't show
+platform.createDispatcher({ onCollectionReadStart: ${query} }); // here: the code can't show
+platform.createTestApp({ modules, onCollectionRead: ${query} }); // here: the code can't show
+platform.createServer({ modules, port });
+`),
+      );
+      expectPlaces(
+        trackedType,
+        files(`import type { PrismaClient } from "@prisma/client";
+${head}
+export const db: PrismaClient = makeDb(); // here: the tracked client itself
+platform.createServer({ modules, db });
+export async function bump(prisma: PrismaClient) { // here: gets the tracked client
+  await prisma.task.update({ where, data });
+}
+await bump(db);
+`),
+      );
+      // `socket` alone can be for another kind of server, so nothing is taken out of it
+      const code = `${head}
+platform.createServer({ modules, socket: { connectionStateRecovery: {} } }); // here: doesn't show
+`;
+      expectPlaces(connectionRecovery, files(code));
+      expect(edited(connectionRecovery, files(code))).toBe(code);
+      const [sure] = connectionRecovery.detect(noteApp(files(code.replace("modules", "services"))));
+      expect(sure).not.toHaveProperty("detail");
+    }
+  });
+
   it("does not count as one when it's what another package exports by that name", () => {
     const handler = "{ onCall: (record) => db.call.create(record) }";
     expectPlaces(hookReturnsQuery, {
@@ -939,6 +985,7 @@ import { createServer } from "node:net";
 import vite, { createServer as dev } from "vite";
 import { createServer as again } from "./http";
 const { createServer: later } = await import("node:http2");
+const bundler = await import("vite");
 const { createServer: start } = http;
 const listen = http.createServer;
 start(${handler});
@@ -947,6 +994,7 @@ http.createServer(${handler});
 https.createServer(${handler});
 createServer(${handler});
 vite.createServer(${handler});
+bundler.createServer(${handler});
 dev(${handler});
 again(${handler});
 later(${handler});
@@ -3128,7 +3176,7 @@ export const hooks = {
 };
 options.onCall = (record) => db.call.create({ data: record }); // here: ${words}
 startServer({ services, onCall: (record) => db.call.create({ data: record }) }); // here: ${words}
-// It gets no services, so it's no server of quickdraw's
+// Neither its name nor what it gets shows that this makes a server
 startServer({ onCall: (record) => dial(record) });
 hooks.onCall = (record) => { dial(record); };
 `,

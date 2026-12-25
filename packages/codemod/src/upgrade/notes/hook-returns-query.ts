@@ -96,7 +96,7 @@ function settersOf(app: UpgradeApp, name: string): { place: Node; value: Node | 
   ];
 }
 
-/** Whether the object goes right into another package's function that is no server of quickdraw's: it gets no `services`. */
+/** Whether the object goes right into another package's function that nothing shows to make a server: neither its name nor `services`. */
 function isForOthers(app: UpgradeApp, place: Node): boolean {
   const object = place.getParent();
   const user = object?.getParent();
@@ -133,7 +133,7 @@ export const hookReturnsQuery: UpgradeNote = {
   title: "A hook that returns a Prisma query runs it",
   todo: "If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.",
   detect: (app) => {
-    const servers = serverCalls(app).map((call) => ({
+    const servers = serverCalls(app, HOOKS).map((call) => ({
       call,
       hooks: HOOKS.map((name) => ({ name, option: optionOf(app, call.getArguments()[0], name) })),
     }));
