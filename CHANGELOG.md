@@ -128,6 +128,14 @@ All notable changes to this project will be documented in this file.
   the hook's `command`, to
   `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`.
 
+### Releasing
+
+- **Every change to the packages is tried on the template before it merges.** A
+  fork was the first to find out that a release breaks it. CI now installs the
+  packages of a pull request in `quickdraw-chat`, as npm would hand them out, and
+  runs the template's own lint, type check, build and tests. A pull request that
+  needs work in an app fails, unless its entry here tells apps about it.
+
 ## [5.1.6] - 2026-12-02
 
 ### Lint

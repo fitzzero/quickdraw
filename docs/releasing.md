@@ -38,18 +38,22 @@ version is committed but not on npm yet, the entry of the fix goes under that
 version and not under `## [Unreleased]`, because the next push publishes that
 version as it is. The script refuses to publish such a version:
 
-- while `## [Unreleased]` has entries;
+- while `## [Unreleased]` has entries, or the changelog has a section for a
+  newer version: what stands there would ship too, under the wrong heading;
 - when it is a patch and its own section says that something changes for apps:
   bump it to the next minor by hand;
 - when it is no major and its own section has a breaking change: bump it to the
-  next major by hand.
+  next major by hand;
+- when it is no major and its own section has a heading that decides no version,
+  such as `### Changed` ([below](#releasing-a-version)).
 
 It also refuses to run when npm doesn't show a version whose `core-v<version>`
 tag exists. That version is out, and npm can take a few minutes to show it: run
 the workflow again.
 
 **Shipped source** is what npm hands a consumer, by each package's `files`
-list: `packages/core/src`, `packages/lint/plugin`, `bin` and the two
+list ([`scripts/shipped-source.sh`](../scripts/shipped-source.sh) has it):
+`packages/core/src`, `packages/lint/plugin`, `bin` and the two
 `oxlint.*.jsonc`, `packages/skills/rules`, `skills`, `hooks` and `bin`,
 `packages/codemod/src` and `bin`, and the four manifests. Tests, `dist`, and
 Markdown are not — except under `packages/skills`, whose rules and skills
@@ -73,11 +77,12 @@ merge `dev` into `main`. The release takes its version from the headings of
 that section, and puts the version and the date on it.
 [`scripts/changelog.mjs`](../scripts/changelog.mjs) reads them. After 5.1.6:
 
-| What `## [Unreleased]` has                                | Next version                               |
-| --------------------------------------------------------- | ------------------------------------------ |
-| An entry under `### Behavior changes`                     | 5.2.0                                      |
-| Anything else                                             | 5.1.7                                      |
-| An entry under `### Breaking changes` or `### Upgrading…` | None: the script stops and says what to do |
+| What `## [Unreleased]` has                                                                          | Next version                               |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| An entry under `### Behavior changes`                                                               | 5.2.0                                      |
+| An entry under `### Breaking changes`                                                               | None: the script stops and says what to do |
+| An entry under `### Changed`, `### Removed`, `### Deprecated`, `### Migration…` or `### Upgrading…` | None: the script stops and says what to do |
+| Anything else                                                                                       | 5.1.7                                      |
 
 An entry is a line that starts with `- `. **A patch means that nothing changes
 for an app**, so an app can take every patch without reading it. An entry goes
@@ -110,20 +115,32 @@ number answers the one question an app has, "do I need to look?"
 
 **The script stops when the changelog says that something changes for apps and it
 can't tell what that decides.** It names the lines. It stops when the words
-"behavior change" or "breaking" stand anywhere else than under those headings,
-in an entry under `### Server` for example, and when what stands under them
-isn't an entry. It also stops on a second `## [Unreleased]` or one that is
-written differently. Once the packages' version is out, it stops on a section
-for a newer one too. When nothing changes for an app, say it in other words.
+"behavior change", "behavioral change" or "breaking" stand anywhere else than
+under those headings, in an entry under `### Server` for example, and when what
+stands under them isn't an entry. When nothing changes for an app, say it in
+other words.
+
+`### Changed`, `### Removed`, `### Deprecated`, `### Migration` and
+`### Upgrading` stop it for the same reason: they say that something changes, and
+not whether it does for an app. Put the entry under `### Behavior changes` or
+`### Breaking changes` when it does, and under the part it is about when it
+doesn't, `### Server` for example. Only a major or a prerelease may have such a
+heading.
+
+It also stops on a second `## [Unreleased]`, on one that is written differently,
+and on a section for a version that is newer than the packages'.
 
 **It can't see a change that is described in other words**, and takes a patch
-for it. The reviewer of a pull request looks for that: what #185 changed for
-apps stood under `### Server` without those words, and only a reviewer found it.
+for it. CI finds one that needs work in the template
+([below](#trying-a-change-on-the-template)). The reviewer of a pull request looks
+for the others: what #185 changed for apps stood under `### Server` without those
+words, and only a reviewer found it.
 
 CI runs the script on every pull request (`--by-tag`), so what it refuses fails
 there, before the release. While a release is running, its version can be on
 `dev` for some minutes without its tag. A pull request that fails then says so:
-run its check again once the tag exists.
+run its check again once the tag exists. A clone without tags gets the same
+message: run `git fetch --tags`.
 
 For a **major**, bump it yourself on `dev`, in the pull request that brings the
 breaking change: once such an entry is on `dev` without the bump, every pull
@@ -158,6 +175,57 @@ because `GITHUB_TOKEN` pushed it. So that commit gets no CI of its own (and
 cannot start a second release); it only moves version strings and a changelog
 heading, and the publish job's install and build are the only check it gets
 before npm.
+
+## Trying a change on the template
+
+CI tries every change to shipped source on an app before it merges. The
+`template` job of `.github/workflows/ci.yml` packs the four packages as npm
+would, installs them in a clone of the template (the public
+`fitzzero/quickdraw-chat`, its `dev`) and runs the template's own `check`,
+`knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
+change that reaches no package, to documents or tests for example, skips it.
+
+A step is red when it fails twice in a row, so a test that fails by chance does
+not count. A red step then runs in a second clone, with the packages of the
+commit the change goes on. That tells whether this change did it:
+
+| With the change | With its base | An entry for apps | The job                                                                                     |
+| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
+| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
+| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+
+An entry for apps is one that the change adds, or adds to, under
+`### Behavior changes` or `### Breaking changes`. The size of the next version
+wouldn't do: as soon as one behaviour change waits for its release, the next
+version is a minor, and nothing would ever fail.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't, or
+put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
+is in the job's log. The job's artifact `template-logs` has what every step
+printed, with the base too.
+
+Two things pass it:
+
+- **A second break in a step that is red with the base too.** It only shows in the
+  log. That lasts until the template has taken the release that made the step red.
+- **What the template doesn't use or doesn't test.** It is one app.
+
+To run it by hand, use a scratch clone, because the script rewrites the clone's
+manifests, lockfile and generated files:
+
+```bash
+work="$(mktemp -d)"
+git clone --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git "$work/template"
+bash scripts/pack-packages.sh . "$work/tarballs"
+bash scripts/try-template.sh "$work/template" "$work/tarballs"
+```
+
+It prints a line for each step, such as `check ok 63` (seconds), and what the steps
+print goes to `$work/tarballs/logs`. After another change, run the last two lines
+again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
+that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
+two at once.
 
 ## Bringing the release back to `dev`
 

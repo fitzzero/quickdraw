@@ -147,6 +147,13 @@ testing code, its client's peer links or host mode (`src/client/peer`,
 core's sources or tests, its vitest config or manifest, the lockfile, the
 root `package.json` or `tsconfig.base.json`, or the workflow.
 
+A third one, the `template` job, tries a change to shipped source on an app, on
+pull requests and on pushes to `dev`: it installs the packed packages in a clone
+of `fitzzero/quickdraw-chat` (its `dev`) and runs the template's own checks. It
+fails when one of them passes with the base commit and not with the change,
+unless the change adds an entry under `### Behavior changes` or
+`### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").
+
 ## Linting
 
 `packages/lint/oxlint.base.jsonc` is the framework's shipped lint baseline —
@@ -175,7 +182,9 @@ that all quickdraw apps should get, put it in `packages/lint/oxlint.base.jsonc`
 quickdraw-chat depends on the published npm version. For local iteration,
 point the sibling checkout at this repo temporarily (e.g. `bun link`, or for
 lint-config work just extend `../quickdraw/packages/lint/oxlint.base.jsonc`), but always
-verify + commit against a published version.
+verify + commit against a published version. To try the packages on it as CI does,
+from their tarballs and in a scratch clone, run `scripts/try-template.sh`
+(`docs/releasing.md`).
 
 ## Conveyor pods
 
@@ -212,12 +221,13 @@ version instead), and the heading decides the version: an entry under
 changes nothing for an app: when the same app with the same input gets another
 reply, refusal, type error, lint report or default, the entry goes under
 `### Behavior changes`, a security fix's too. The words "behavior change" and
-"breaking" anywhere else stop the release (`scripts/changelog.mjs`). An entry
-under `### Breaking changes` needs a major, which the pull request that brings
-it bumps by hand. CI runs the script on every pull request. Agents never publish
-or push tags, and never bump a version except when the owner asks for that minor
-or major. The rule, the by-hand run and the one-time npm setup are in
-`docs/releasing.md`.
+"breaking" anywhere else stop the release (`scripts/changelog.mjs`), and so do
+the headings `### Changed`, `### Removed`, `### Deprecated`, `### Migration`
+and `### Upgrading`. An entry under `### Breaking changes` needs a major, which
+the pull request that brings it bumps by hand. CI runs the script on every pull
+request. Agents never publish or push tags, and never bump a version except when
+the owner asks for that minor or major. The rule, the by-hand run and the
+one-time npm setup are in `docs/releasing.md`.
 
 ## Domain-Specific Context
 
