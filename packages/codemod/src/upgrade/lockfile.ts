@@ -40,8 +40,9 @@ export function installedPackages(text: string, names: readonly string[]): Insta
     return names
       .filter((name) => asked.has(name))
       .flatMap((name) => {
-        // A workspace that gets another version than the root has a key of its own.
-        const found = packages[`${String(manifest.name)}/${name}`] ?? packages[name];
+        // A workspace that gets another version than the others has a key of its own.
+        const own = workspace === "" ? undefined : packages[`${String(manifest.name)}/${name}`];
+        const found = own ?? packages[name];
         if (typeof found?.[0] !== "string") {
           return [];
         }

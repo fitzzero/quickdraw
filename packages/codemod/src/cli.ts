@@ -10,7 +10,7 @@ import { runCodemod, type RunResult } from "./index";
 import { findLayout } from "./layout";
 import { countSourceFiles } from "./project";
 import { REPORT_FILE } from "./report";
-import { countUpgradeFiles, runUpgrade } from "./upgrade/command";
+import { countUpgradeFiles, type NoteBook, runUpgrade, SHIPPED } from "./upgrade/command";
 
 /** Where the command writes, so tests can read it. */
 export interface Output {
@@ -69,7 +69,8 @@ function warn(output: Output, warnings: readonly string[]): void {
 
 /**
  * Runs the command; returns its exit code (0, 1 on failure, 2 on a usage error,
- * and 3 for an upgrade that leaves something to do by hand).
+ * and 3 for an upgrade that leaves something to do by hand). The tests give it
+ * upgrade notes of their own.
  */
 export function main(
   argv: readonly string[],
@@ -77,11 +78,12 @@ export function main(
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
   },
+  book: NoteBook = SHIPPED,
 ): number {
   try {
     const command = parse(argv);
     if (command.transform === "upgrade") {
-      return runUpgrade(command, output);
+      return runUpgrade(command, output, book);
     }
     if (command.transform === "v5") {
       runV5(command, output);

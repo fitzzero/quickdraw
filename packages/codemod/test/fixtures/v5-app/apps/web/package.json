@@ -1,0 +1,5 @@
+{
+    "name": "@project/web",
+    "private": true,
+    "dependencies": { "@project/shared": "workspace:*", "@fitzzero/quickdraw-core":"~5.1.2", "react": "^19.0.0" }
+}

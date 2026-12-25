@@ -99,9 +99,6 @@ function refuseDirtyTree(app: OpenApp): void {
 
 /** The notes that came after `had` and up to the target. */
 function notesBetween(book: NoteBook, had: string, target: Target): DatedNote[] {
-  if (book.notes.length === 0) {
-    return [];
-  }
   const versions = book.versions();
   const dated = book.notes.map((note) => {
     const version = versions[note.id];

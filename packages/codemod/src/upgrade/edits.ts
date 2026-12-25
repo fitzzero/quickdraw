@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { findFormatter } from "../format";
 import { type OpenApp, openApp } from "./app";
 import type { Finding } from "./notes";
-import type { DatedNote } from "./plan";
+import { type DatedNote, refuse } from "./plan";
 
 /** A note that touches the app. */
 export interface Hit extends DatedNote {
@@ -26,29 +26,41 @@ export interface Failure {
 /** The notes of `notes` that touch the app as it is now. */
 export function detect(app: OpenApp, notes: readonly DatedNote[]): Hit[] {
   return notes
-    .map((dated) => ({ ...dated, findings: dated.note.detect(app) }))
+    .map(({ note, version }) => {
+      try {
+        return { note, version, findings: note.detect(app) };
+      } catch (error) {
+        const why = error instanceof Error ? error.message : String(error);
+        return refuse(`the note "${note.id}" could not look at the app: ${why}`);
+      }
+    })
     .filter(({ findings }) => findings.length > 0);
 }
 
-/** Makes the edits in memory, one note after another, and lets `keep` have each app that has one. */
+/** Makes the edits in memory, one note after another. With `save` each one is written too. */
 function makeEdits(
   app: OpenApp,
   hits: readonly Hit[],
-  keep: (app: OpenApp) => string[],
+  save: boolean,
 ): { app: OpenApp; edits: Edit[] } {
   let current = app;
   const edits: Edit[] = [];
   for (const hit of hits) {
+    const before = current.unsaved();
     try {
       // Found again, because the edits before it can have moved the lines.
       hit.note.fix?.(current, hit.note.detect(current));
-      const files = keep(current);
-      if (files.length > 0) {
-        edits.push({ hit, files });
-      }
     } catch {
       // The note stays on the list, and what it changed so far was only in memory.
       current = openApp(app.root);
+      continue;
+    }
+    const changed = [...current.unsaved()].filter(([file, text]) => before.get(file) !== text);
+    if (save) {
+      current.save();
+    }
+    if (changed.length > 0) {
+      edits.push({ hit, files: changed.map(([file]) => file) });
     }
   }
   return { app: current, edits };
@@ -59,10 +71,10 @@ export function previewEdits(
   app: OpenApp,
   hits: readonly Hit[],
 ): { edits: Edit[]; left: readonly Hit[] } {
-  const seen = new Set<string>();
-  const made = makeEdits(app, hits, (edited) => edited.changed().filter((file) => !seen.has(file)));
-  const leaves = new Set(detect(made.app, hits).map(({ note }) => note.id));
-  return { edits: made.edits, left: hits.filter(({ note }) => leaves.has(note.id)) };
+  const { app: edited, edits } = makeEdits(app, hits, false);
+  const leaves = new Set(detect(edited, hits).map(({ note }) => note.id));
+  // With the lines the places have now, before any edit.
+  return { edits, left: hits.filter(({ note }) => leaves.has(note.id)) };
 }
 
 /** Makes the edits and formats them, and finds the notes that are left where they stand now. */
@@ -70,7 +82,7 @@ export function applyEdits(
   app: OpenApp,
   hits: readonly Hit[],
 ): { edits: Edit[]; left: readonly Hit[]; failures: Failure[] } {
-  const { edits } = makeEdits(app, hits, (edited) => edited.save());
+  const { edits } = makeEdits(app, hits, true);
   if (edits.length === 0) {
     return { edits, left: hits, failures: [] };
   }

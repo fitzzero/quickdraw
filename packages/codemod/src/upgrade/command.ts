@@ -10,13 +10,20 @@ import type { NoteBook } from "./plan";
 import { reportText } from "./report";
 import { builtNoteVersions } from "./versions";
 
-const SHIPPED: NoteBook = { version: ownVersion(), notes: NOTES, versions: builtNoteVersions };
+export type { NoteBook } from "./plan";
+
+/** The notes of this package. */
+export const SHIPPED: NoteBook = {
+  version: ownVersion(),
+  notes: NOTES,
+  versions: builtNoteVersions,
+};
 
 /** Runs `upgrade` and returns its exit code: 0, or 3 when something is left by hand. */
 export function runUpgrade(
   { root, to, from, mode }: UpgradeCommand,
   output: Output,
-  book: NoteBook = SHIPPED,
+  book: NoteBook,
 ): number {
   const result = upgrade({
     root,

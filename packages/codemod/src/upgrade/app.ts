@@ -33,10 +33,9 @@ export interface OpenApp extends UpgradeApp {
   readonly manifests: readonly Manifest[];
   /** The files `sources` parses. */
   readonly sourceFiles: readonly string[];
-  /** The sources a fix changed and nobody saved yet, from the root. */
-  changed(): string[];
-  /** Saves them, and says which they were. */
-  save(): string[];
+  /** The sources that were changed and not saved yet, by their path, with their text now. */
+  unsaved(): Map<string, string>;
+  save(): void;
 }
 
 /** Runs git in the app's folder. */
@@ -89,8 +88,6 @@ export function openApp(folder: string): OpenApp {
   let sources: readonly SourceFile[] | undefined;
   const pathOf = (file: SourceFile): string =>
     relative(root, file.getFilePath()).split(sep).join("/");
-  const changed = (): string[] =>
-    (sources ?? []).filter((file) => !file.isSaved()).map((file) => pathOf(file));
   return {
     root,
     files,
@@ -108,11 +105,14 @@ export function openApp(folder: string): OpenApp {
       line: node.getStartLineNumber(),
       ...(detail === undefined ? {} : { detail }),
     }),
-    changed,
+    unsaved: () =>
+      new Map(
+        (sources ?? [])
+          .filter((file) => !file.isSaved())
+          .map((file) => [pathOf(file), file.getFullText()]),
+      ),
     save: () => {
-      const saved = changed();
       project.saveSync();
-      return saved;
     },
   };
 }
