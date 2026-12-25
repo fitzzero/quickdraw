@@ -14,3 +14,4 @@ describe("QUICKDRAW_VERSION", () => {
     expect(QUICKDRAW_VERSION).toMatch(/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
   });
 });
+// A comment, for the test of the template job.

@@ -180,3 +180,4 @@ the host's client serves the members with `defineHost(contract,
 change in the app; the GDScript client takes the room as one more argument
 of `send_channel` and `subscribe_stream`. The server never sees that
 traffic: what a host reports is one player's word.
+
