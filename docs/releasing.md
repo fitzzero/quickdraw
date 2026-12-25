@@ -176,6 +176,75 @@ cannot start a second release); it only moves version strings and a changelog
 heading, and the publish job's install and build are the only check it gets
 before npm.
 
+## An upgrade note
+
+`quickdraw-codemod upgrade` reads an app's code and lists every place that has to
+change, with file and line. What it looks for are the upgrade notes in
+`packages/codemod/src/upgrade/notes`. **Whoever changes something for apps writes the
+note too**, because nobody knows better what an app has to do.
+
+End the change's entry in `CHANGELOG.md` with the id of its note:
+
+```md
+- **A `resolver` policy without `reads` warns.** While `NODE_ENV` is ... (note: resolver-reads)
+```
+
+Or, when no code can show that the change is about an app, with the reason:
+
+```md
+- **A slow batch of live updates logs a warning.** A batch whose ... (note: none, only a
+  running server shows a slow batch)
+```
+
+An entry under `### Behavior changes` or `### Breaking changes` that has neither fails
+a test (`packages/codemod/test/notes.test.ts`). The heading that the entry stands
+under is also the only place that says what version the note came with, so the release
+that dates the heading dates the note.
+
+A note is a file with the name of its id, and an item in the list of `notes.ts`. This
+is a whole one:
+
+```ts
+// `resolver({ levelsFor })` without `reads`: no write tells the server to check what
+// it decided again.
+
+import { callsOf, withoutOption } from "../code/quickdraw";
+import type { UpgradeNote } from "../notes";
+
+export const resolverReads: UpgradeNote = {
+  id: "resolver-reads",
+  title: "A `resolver` policy says what its levels depend on",
+  todo: 'Give each one `reads`: the columns and the membership tables that its `levelsFor` reads, or `"none"` when no write changes a level. Without it, a user who loses access keeps the live rows they have open. The server warns about it, and a test app with `strictWarnings` doesn\'t start.',
+  detect: (app) =>
+    withoutOption(app, callsOf(app, "resolver"), 0, "reads", () => "`resolver` without `reads`"),
+};
+```
+
+- **`detect` returns the places.** It has the parsed TypeScript of every package that
+  depends on core (`app.sources`), and the names and the text of all files
+  (`app.files`, `app.read`), for an env file or a config. The app may not compile
+  before its upgrade and may have nothing installed, so there are no types: match on
+  syntax and imports.
+- **`packages/codemod/src/upgrade/code` has what the notes share.** `callsOf` finds the
+  calls of a function of quickdraw's, whatever the app named it. `optionOf` looks for
+  an option through constants, imports and spreads, and says when it can't see.
+- **Name every place at once.** An error at start-up shows only the first one.
+- **When the code doesn't show enough, name the place and say so in `detail`.** Silence
+  would tell the app that nothing is left. But a place that needs nothing teaches
+  people to skip the list, so leave out what the code shows to be right.
+- **`fix` makes the edit**, when it's right for every app. A note never writes what
+  decides who may do what: `rowless`, `requires`, `reads` and `editable` are for a
+  person.
+
+It needs three tests: a place in the app `packages/codemod/test/fixtures/v5-app`, the
+same place as it should be in `v5-app.done`, and what is special about it in
+`test/detectors.test.ts`. `bunx vitest run test/notes.test.ts --update` in
+`packages/codemod` writes the report that the first app gets. Read it as the person
+who upgrades. After a change to `code/`, `node scripts/try-history.mjs` (it needs the
+build) runs all notes on the template as it was at 5.0.0, and compares the places with
+those that its upgrade took. With a repository and a commit it tries any other app,
+and prints how often each note came up.
+
 ## Trying a change on the template
 
 CI tries every change to shipped source on an app before it merges. The
@@ -194,20 +263,27 @@ A step is red when it fails twice in a row, so a test that fails by chance does
 not count. A red step then runs in a second clone, with the packages of the
 commit the change goes on. That tells whether this change did it:
 
-| With the change | With its base | An entry for apps | The job                                                                                     |
-| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
-| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
-| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
-| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+| With the change | With its base | An entry for apps | `upgrade` lists it | The job                                                                                                    |
+| --------------- | ------------- | ----------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | –                  | Passes with a warning: it was red before                                                                   |
+| Red             | Green         | Yes               | Yes                | Passes with a warning that has the entry and the places: the template needs work when it takes the release |
+| Red             | Green         | Yes               | No                 | **Fails**: an app that upgrades hears that nothing is left, and is broken                                  |
+| Red             | Green         | No                | –                  | **Fails**: the change breaks an app and doesn't say so                                                     |
 
 An entry for apps is one that the change adds, or adds to, under
 `### Behavior changes` or `### Breaking changes`. The size of the next version
 wouldn't do: as soon as one behaviour change waits for its release, the next
 version is a minor, and nothing would ever fail.
 
-**When it fails, the change needs work in an app.** Change it so it doesn't, or
-put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
-is in the job's log. The job's artifact `template-logs` has what every step
+`upgrade` lists it when [an upgrade note](#an-upgrade-note) names a file of the
+template that it doesn't name with the packages of the base, or one more place in the
+same file. A place that only moved isn't new. Neither is a command that failed, which
+stands in the same list.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't. Or put
+it under `### Behavior changes` in `CHANGELOG.md`, with an upgrade note that finds the
+place. A note can name any file of the app, so also one that isn't code. What the red
+steps printed is in the job's log. The job's artifact `template-logs` has what every step
 printed, with the base too.
 
 Two things pass it:

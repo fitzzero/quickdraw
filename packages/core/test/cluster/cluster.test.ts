@@ -545,7 +545,7 @@ describe("a stream's subscribers across nodes", () => {
         await inWorld(asking, alice);
         await inWorld(answering, bob);
         if (silence === "ignores the requests") {
-          // A node of a version before 5.1.1 knows no `quickdraw:presence`: its sockets go uncounted.
+          // A node of a version before 5.1.2 knows no `quickdraw:presence`: its sockets go uncounted.
           const silent = await startNode(await create(), others, settings);
           nodes.push(silent);
           await watcher(silent, "BTC");

@@ -4,12 +4,12 @@
 // scripts in test/fakes, so nothing here reaches the network.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { main } from "../src/cli";
 import type { NoteBook } from "../src/upgrade/plan";
-import { copyFixture, FIXTURE_V5, readTree } from "./helpers";
+import { copyFixture, FIXTURE_V5, readTree, REPO } from "./helpers";
 
 const FAKES = fileURLToPath(new URL("fakes", import.meta.url));
 
@@ -42,6 +42,19 @@ export function upgradeApp(label: string, change?: (root: string) => void): stri
   git(root, "config", "maintenance.auto", "false");
   change?.(root);
   commit(root);
+  return root;
+}
+
+/** An app with the repository's oxfmt installed, and `config` as its .oxfmtrc.json. */
+export function formattedApp(label: string, config = "{}\n"): string {
+  const root = upgradeApp(label, (app) => {
+    writeFileSync(join(app, ".oxfmtrc.json"), config);
+  });
+  mkdirSync(join(root, "node_modules", ".bin"), { recursive: true });
+  symlinkSync(
+    join(REPO, "node_modules", ".bin", "oxfmt"),
+    join(root, "node_modules", ".bin", "oxfmt"),
+  );
   return root;
 }
 
