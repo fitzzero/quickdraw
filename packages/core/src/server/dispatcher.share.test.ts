@@ -361,6 +361,9 @@ describe("a shared run's copies", () => {
     expect(stringify).toHaveBeenCalledTimes(2);
     stringify.mockRestore();
     expect(texts).toEqual(data.map((value) => JSON.stringify(value)));
+    expect(handed.map((shared) => shared?.bytes())).toEqual(
+      texts.map((text) => Buffer.byteLength(String(text))),
+    );
   });
 
   it("are not made for a call that runs unshared", async () => {

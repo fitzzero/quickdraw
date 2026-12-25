@@ -22,12 +22,24 @@
 // commits, and is flushed when it settles (`flushRun` warns about it after
 // `TIMEOUT`). A query keeps its slot until that work has settled, so a
 // connection never runs more of it than its cap.
+//
+// The record of a call says how long each of steps 3 to 8 took
+// (`CallStages`), the lookup with step 3, and how long it waited in step 2.
+// One ends where the next begins, so a call only notes when it entered each:
+// one reading of the clock per stage, taken before the stage's work starts,
+// since part of that work is synchronous. The durations are worked out once,
+// when the call is answered (`stagesOf`), and add up to the whole.
+//
+// With the app's `tracing` (`../observability/tracing.ts`), all nine steps
+// run inside the call's span, so the queries of any of them, the flush's
+// included, are inside it, and the log entry names the span. Without it
+// nothing is added.
 
 import { checkKindAndClaims } from "../access/claims";
 import { createConcurrencyLimiter, type ConcurrencyLimiter, type QuerySlot } from "./concurrency";
 import { throwIfCancelled, toQuickdrawError } from "./errors";
 import { execute, forCaller, type ExecuteCall } from "./execute";
-import { describeError, type CallOutcome, type CallRecord } from "./metrics";
+import { describeError, type CallOutcome, type CallRecord, type CallStages } from "./metrics";
 import type { DispatchRequest, DispatchResult, SharedData } from "./request";
 import type { PipelineSettings } from "./settings";
 import { createShareTable, type ShareTable } from "./share";
@@ -67,6 +79,11 @@ interface Pipeline {
 
 interface CallState extends ExecuteCall {
   readonly request: DispatchRequest;
+  /** When the call arrived, and when it entered the stages it reached; 0 for one it did not. */
+  readonly startedAt: number;
+  accessAt: number;
+  versionAt: number;
+  handlerAt: number;
   signal: AbortSignal | undefined;
   expired: AbortSignal | undefined;
   kind: CallRecord["kind"];
@@ -117,14 +134,21 @@ async function proceed(
     input,
     ctx,
   };
+  call.accessAt = performance.now();
   await stage(call, settings.access.authorize(target.method.access, access));
+  call.versionAt = performance.now();
   const version = await stage(call, currentVersion(settings, target, input, ctx));
   if (version !== undefined && request.v === version) {
     return { ok: true, notModified: true, version };
   }
+  call.handlerAt = performance.now();
   const outcome = await execute(settings, pipeline.shares, target, call, input, ctx);
   if (!outcome.ok) {
     return { ok: false, error: outcome.error };
+  }
+  if (call.outputAt === 0) {
+    // It joined a run, whose result was checked on the call that started it.
+    call.outputAt = performance.now();
   }
   const { data, shared } = await stage(call, forCaller(settings, target, call, outcome.value));
   call.sharedData = shared;
@@ -261,6 +285,30 @@ async function flushRun(settings: PipelineSettings, call: CallState): Promise<vo
   void run.handlerDone.then(flush);
 }
 
+/**
+ * How long the call was in each stage, now that it is answered: a stage
+ * lasted until the next one the call entered, or until the answer.
+ */
+function stagesOf(call: CallState, answeredAt: number): CallStages {
+  const { accessAt, versionAt, handlerAt, outputAt } = call;
+  return {
+    // Every call has the first: all its time before the access check, but for the wait for a slot.
+    input: (accessAt || answeredAt) - call.startedAt - call.queueMs,
+    access: accessAt === 0 ? 0 : (versionAt || answeredAt) - accessAt,
+    version: versionAt === 0 ? 0 : (handlerAt || answeredAt) - versionAt,
+    handler: handlerAt === 0 ? 0 : (outputAt || answeredAt) - handlerAt,
+    output: outputAt === 0 ? 0 : answeredAt - outputAt,
+  };
+}
+
+/**
+ * True for a query that was cancelled while it waited for a slot: it had
+ * none yet, so no time limit either. A full queue refuses one at once.
+ */
+function leftQueue(call: CallState, result: DispatchResult): boolean {
+  return call.timeoutMs === undefined && !result.ok && result.error.code === "CANCELLED";
+}
+
 function outcomeOf(result: DispatchResult): CallOutcome {
   if (!result.ok) {
     return result.error.code;
@@ -271,8 +319,7 @@ function outcomeOf(result: DispatchResult): CallOutcome {
 function recordOf(
   call: CallState,
   result: DispatchResult,
-  durationMs: number,
-  bytes: number,
+  measured: Pick<CallRecord, "durationMs" | "stages" | "bytes">,
 ): CallRecord {
   const { request } = call;
   return {
@@ -282,9 +329,10 @@ function recordOf(
     transport: request.transport,
     requestId: call.requestId,
     outcome: outcomeOf(result),
-    durationMs,
+    durationMs: measured.durationMs,
     queueMs: call.queueMs,
-    bytes,
+    stages: measured.stages,
+    bytes: measured.bytes,
     shared: call.shared,
     sqlStatements: call.run?.unit.sqlStatements,
   };
@@ -302,11 +350,19 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     shares: createShareTable<Run>(),
     dispatch: () => Promise.reject(new Error("the pipeline is being created")),
   };
-  pipeline.dispatch = async (request) => {
-    const startedAt = performance.now();
+  const answer = async (
+    request: DispatchRequest,
+    requestId = request.requestId,
+    done?: (record: CallRecord) => void,
+  ): Promise<DispatchResult> => {
     const call: CallState = {
       request,
-      requestId: request.requestId ?? crypto.randomUUID(),
+      startedAt: performance.now(),
+      accessAt: 0,
+      versionAt: 0,
+      handlerAt: 0,
+      outputAt: 0,
+      requestId: requestId ?? crypto.randomUUID(),
       transport: request.transport,
       principal: request.principal,
       signal: undefined,
@@ -322,11 +378,18 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
       timedOut: false,
     };
     const result = await settle(pipeline, call);
+    const answeredAt = performance.now();
+    const durationMs = answeredAt - call.startedAt;
+    if (leftQueue(call, result)) {
+      call.queueMs = durationMs;
+    }
+    // Now: a run the call left may still enter its output check after this.
+    const stages = stagesOf(call, answeredAt);
     call.timedOut = !result.ok && result.error.code === "TIMEOUT" && call.expired?.aborted === true;
-    const durationMs = performance.now() - startedAt;
     const bytes = respond(settings, call, result);
     await flushRun(settings, call);
-    const record = recordOf(call, result, durationMs, bytes);
+    const record = recordOf(call, result, { durationMs, stages, bytes });
+    done?.(record);
     settings.record(record, {
       error: result.ok ? undefined : result.error,
       userId: request.principal?.userId,
@@ -334,5 +397,17 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     settings.loops.call(request, record.outcome);
     return result;
   };
+  pipeline.dispatch = (request) => answer(request);
+  const { tracing, registry } = settings;
+  if (tracing !== undefined) {
+    pipeline.dispatch = (request) => {
+      const { service, method, transport, requestId = crypto.randomUUID() } = request;
+      return tracing.run(
+        { kind: "call", service, name: method, requestId, transport },
+        registry.find(service, method) !== undefined,
+        (done) => answer(request, requestId, done),
+      );
+    };
+  }
   return pipeline.dispatch;
 }

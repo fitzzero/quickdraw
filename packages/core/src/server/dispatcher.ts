@@ -14,6 +14,7 @@ import {
   resolveSettings,
   type DispatcherLimits,
   type PipelineOptions,
+  type PipelineParts,
   type PipelineSettings,
 } from "./pipeline/settings";
 import { createRegistry, type Registry } from "./registry";
@@ -162,15 +163,7 @@ export interface Dispatcher<S extends readonly AnyService[] = readonly AnyServic
 }
 
 /** What `createServer` gives the dispatcher it makes, beside the app's options. */
-export interface ServerParts {
-  /**
-   * Sinks to run right after the access sink, before any frame of a flush
-   * is sent: `createServer`'s grants refresh, so a flush that lowers a
-   * user's grants revokes what they held before that flush's frames reach
-   * them.
-   */
-  readonly accessSinks: readonly PipelineSettings["flushSink"][];
-}
+export type ServerParts = Omit<PipelineParts, "grantsSource">;
 
 const SERVER_PARTS = new WeakMap<object, ServerParts>();
 
@@ -281,7 +274,8 @@ export function createDispatcher<const S extends readonly AnyService[]>(
   const grantsSource = grantsSourceOf(options.serviceAccessSource);
   checkServed(options.services, grantsSource);
   const settings = resolveSettings(options, registry, options.db, {
-    accessSinks: SERVER_PARTS.get(options)?.accessSinks ?? [],
+    accessSinks: [],
+    ...SERVER_PARTS.get(options),
     grantsSource,
   });
   // Writes made outside any unit of work flush to this dispatcher's sinks,

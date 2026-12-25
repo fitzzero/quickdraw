@@ -167,11 +167,12 @@ entry.** Its branch still has the entry under `## [Unreleased]`, or under what
 was the newest version, and when it merges into `dev` after `carry` ran, the
 entry can land under the released version, without a conflict. Move such an
 entry under a new `## [Unreleased]`. `scripts/auto-release.sh` checks this, in
-CI and at the next release: it compares the number of entries under every released version with the number at its `core-v<version>` tag, and when
-there are more, it stops and names the ones the tag doesn't have. (A release
-that shipped without a section of its own, as 5.1.6 did, isn't compared.) An
-entry that did ship and was forgotten, or split in two, stops it too: make it an
-indented line of an entry that is there.
+CI and at the next release: it compares the number of entries under every
+released version with the number at its `core-v<version>` tag, and when there are
+more, it stops and names the ones the tag doesn't have. (A release that shipped
+without a section of its own, as 5.1.6 did, isn't compared.) An entry that did
+ship and was forgotten, or split in two, stops it too: make it an indented line
+of an entry that is there.
 
 Nothing waits for `carry`. When it fails, the release is published and tagged
 all the same, and the run is red because one of these needs a person:

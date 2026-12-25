@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Logger } from "../../contract/logger";
+import type { FlushRecord } from "../pipeline/metrics";
 import { nextRev } from "../rev";
 import { combineSinks, flushWrites, inRevisionOrder } from "./flush";
 import { noFlushSink, type FlushInfo, type FlushSink } from "./flushSink";
@@ -206,6 +207,66 @@ describe("inRevisionOrder", () => {
     });
     await ordered.flush([update("t1", "title")], info(1));
     expect(events).toEqual(["start 1", "start 2", "end 2", "end 1"]);
+  });
+
+  it("queues what its observer flushes, and tells it that the flush was its own", async () => {
+    const events: string[] = [];
+    const more: Promise<void>[] = [];
+    const ordered: FlushSink = inRevisionOrder(
+      {
+        flush: async (_writes, { rev }) => {
+          events.push(`start ${rev}`);
+          await Promise.resolve();
+          events.push(`end ${rev}`);
+        },
+      },
+      undefined,
+      ({ requestId }, own) => {
+        events.push(`${requestId}${own ? ", its own" : ""}`);
+        if (requestId === "r1") {
+          more.push(ordered.flush([update("log", "title")], info(3)));
+        }
+      },
+    );
+    await Promise.all([
+      ordered.flush([update("t1", "title")], info(1)),
+      ordered.flush([update("t2", "title")], info(2)),
+    ]);
+    await Promise.all(more);
+    expect(events).toEqual([
+      ...["start 1", "end 1", "r1"],
+      ...["start 2", "end 2", "r2"],
+      ...["start 3", "end 3", "r3, its own"],
+    ]);
+  });
+
+  it("tells its observer of the wait for a shared revision as the flush's own time", async () => {
+    const records: FlushRecord[] = [];
+    const revs: number[] = [];
+    const later = async (): Promise<number> => {
+      const until = performance.now() + 30;
+      while (performance.now() < until) {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 5);
+        });
+      }
+      return 90;
+    };
+    const ordered = inRevisionOrder(
+      {
+        flush: (_writes, { rev }) => {
+          revs.push(rev);
+          return Promise.resolve();
+        },
+      },
+      { forFlush: () => later },
+      (record) => records.push(record),
+    );
+    await ordered.flush([update("t1", "title"), update("t2", "title")], info(1));
+    expect(revs).toEqual([90]);
+    expect(records).toMatchObject([{ requestId: "r1", service: undefined, rows: 2 }]);
+    expect(records[0]?.runMs).toBeGreaterThanOrEqual(30);
+    expect(records[0]?.waitMs).toBeLessThan(30);
   });
 });
 

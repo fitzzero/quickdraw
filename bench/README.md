@@ -55,6 +55,28 @@ written, re-render one from its JSON without rerunning anything:
 `bun run --filter bench report -- baselines/4.1.0.json reports/4.1.0.md`, or
 for a comparison the `compare` command below.
 
+## Small scripts
+
+`micro/` answers narrower questions in seconds, with no Docker and no pinned
+cpus, on macOS too. A card that changes a hot path names one as its gate:
+
+```bash
+bun run --cwd bench micro micro/dispatch.mts --base <commit> --runs 3      # one call, end to end
+bun run --cwd bench micro micro/dispatch.mts --call-stats --runs 3         # what callStats adds to it
+bun run --cwd bench micro micro/dispatch.mts --tracing --runs 3            # what tracing adds, one call in ten sampled
+bun run --cwd bench micro micro/transport.mts --base <commit> --runs 3     # a game's stream to 50 viewers
+bun run --cwd bench micro micro/shared-reply.mts --base <commit> --runs 3  # a 516 KB reply that 50 callers share
+bun run --cwd bench micro micro/compression-200.mts --runs 3               # one large board to 200 sockets
+```
+
+`--base` runs core as it was at that commit beside the checkout's, by turns
+in one process (`micro/base.ts` unpacks the commit's sources into
+`packages/core/.base/`). Read only the difference between the two sides of
+one run: two runs of the same code differ by more than most changes do.
+Without `--base` both sides run the checkout's code, which shows how much of
+a difference is noise. Each script prints JSON; its header says what it
+measures.
+
 ## Layout
 
 ```
@@ -70,6 +92,7 @@ bench/
 │   ├── report.ts        result JSON + Markdown; summary.ts does medians and spread
 │   ├── compare.ts       matched comparisons; compare-report.ts renders them
 │   └── result-schema.ts the result file's schema
+├── micro/               the small scripts above; base.ts loads core from another commit
 ├── apps/v4/             the board app on the published @fitzzero/quickdraw-core 4.1.0
 ├── apps/v5/             the same board on this workspace's @fitzzero/quickdraw-core (5.0)
 ├── baselines/  reports/  comparisons/   committed results

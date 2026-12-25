@@ -32,8 +32,8 @@ export type DispatchResult =
 /**
  * A shared run's result as one group of its callers receives it: every
  * caller whose levels hide the same fields gets the same `data`, and its JSON
- * text is written once for all of them (RFC 0003 section 9, step 6). The
- * dispatcher hands it to `respond` beside the result.
+ * text is written, and measured, once for all of them (RFC 0003 section 9,
+ * step 6). The dispatcher hands it to `respond` beside the result.
  */
 export interface SharedData {
   /** The `data` of the result it was handed with. */
@@ -44,6 +44,11 @@ export interface SharedData {
    * included. Throws what `JSON.stringify` throws.
    */
   json(): string | undefined;
+  /**
+   * The size of that text in UTF-8 bytes, counted the first time any caller
+   * of the group asks and reused after; 0 when there is no text.
+   */
+  bytes(): number;
 }
 
 /** One method call, as a transport hands it to the dispatcher. */

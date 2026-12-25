@@ -16,6 +16,8 @@
 // The server hands it pre-encoded arguments (`preEncoded.ts`) for text that
 // several packets share, such as a shared run's reply to each of its callers:
 // their text is spliced in as written, so it is encoded once, not per packet.
+// When every argument knows its size, the packet's is worked out from theirs,
+// so shared text is not read again for each packet either.
 
 import { Decoder, Encoder, PacketType, type Packet } from "socket.io-parser";
 import { isPreEncoded, type PreEncoded } from "./preEncoded";
@@ -118,6 +120,13 @@ function preEncodedArguments(packet: Packet): readonly PreEncoded[] | undefined 
   return args.length > 0 && args.every(isPreEncoded) ? args : undefined;
 }
 
+/** The text of a packet whose arguments are all pre-encoded, and what it was spliced from. */
+interface Spliced {
+  readonly text: string;
+  readonly head: string;
+  readonly args: readonly PreEncoded[];
+}
+
 /**
  * The text of an event or acknowledgement whose arguments are all
  * pre-encoded: the stock encoding of the packet without its arguments, then
@@ -125,23 +134,45 @@ function preEncodedArguments(packet: Packet): readonly PreEncoded[] | undefined 
  * writes for their values. `undefined` for any other packet, and when the
  * encoder was given a `replacer` (the stock encoding then writes the values).
  */
-function splicedText(
+function splice(
   encoder: Encoder,
   packet: Packet,
   encodeAsString: StringEncoding["encodeAsString"],
-): string | undefined {
+): Spliced | undefined {
   const args = preEncodedArguments(packet);
   const { replacer } = encoder as unknown as { readonly replacer?: unknown };
   if (args === undefined || replacer !== undefined) {
     return undefined;
   }
   const head = encodeAsString.call(encoder, { ...packet, data: undefined });
-  return `${head}[${args.map((arg) => arg.json()).join(",")}]`;
+  return { text: `${head}[${args.map((arg) => arg.json()).join(",")}]`, head, args };
 }
 
-function report(onEncoded: EncodedHook, packet: Packet, text: string): void {
+/**
+ * The size of a spliced text from its arguments' own, without reading them:
+ * the head, the brackets, a comma between two arguments, and theirs.
+ * `undefined` when an argument does not know its size.
+ */
+function splicedBytes({ head, args }: Spliced): number | undefined {
+  let bytes = utf8ByteLength(head) + args.length + 1;
+  for (const arg of args) {
+    if (arg.bytes === undefined) {
+      return undefined;
+    }
+    bytes += arg.bytes();
+  }
+  return bytes;
+}
+
+function report(
+  onEncoded: EncodedHook,
+  packet: Packet,
+  text: string,
+  spliced: Spliced | undefined,
+): void {
   try {
-    onEncoded(packet, utf8ByteLength(text));
+    const known = spliced === undefined ? undefined : splicedBytes(spliced);
+    onEncoded(packet, known ?? utf8ByteLength(text));
   } catch {
     // Measuring never stops a packet: a throw here would surface from `emit`.
   }
@@ -164,9 +195,10 @@ export function createJsonParser(options: JsonParserOptions = {}): JsonParser {
   class JsonEncoder extends Encoder {
     override encode(packet: Packet): string[] {
       rejectBinaryArguments(packet);
-      const text = splicedText(this, packet, encodeAsString) ?? encodeAsString.call(this, packet);
+      const spliced = splice(this, packet, encodeAsString);
+      const text = spliced?.text ?? encodeAsString.call(this, packet);
       if (onEncoded !== undefined) {
-        report(onEncoded, packet, text);
+        report(onEncoded, packet, text, spliced);
       }
       return [text];
     }

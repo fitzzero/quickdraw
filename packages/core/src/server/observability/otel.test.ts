@@ -1,7 +1,8 @@
 // The OpenTelemetry bridge (`otel.ts`, `./server/otel`): each completion
 // record becomes one point per instrument, with the call's service, method,
 // outcome and transport, and with a tracer one server span. Collection reads
-// (`otelOnCollectionRead`) the same, on their own instruments.
+// (`otelOnCollectionRead`) the same, on their own instruments, and batches of
+// live updates (`otelOnFlush`) on two histograms.
 
 import type { Attributes, Span, SpanOptions, Tracer } from "@opentelemetry/api";
 import {
@@ -15,7 +16,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { alice, db, qd, task, taskDefaults } from "../__tests__/fixtures";
 import { createDispatcher } from "../dispatcher";
 import type { CallRecord, CollectionReadRecord } from "../pipeline/metrics";
-import { otelOnCall, otelOnCollectionRead, UNKNOWN_METHOD } from "./otel";
+import { otelOnCall, otelOnCollectionRead, otelOnFlush, UNKNOWN_METHOD } from "./otel";
 
 /** A reader that collects on demand, in memory. */
 class TestReader extends MetricReader {
@@ -88,6 +89,7 @@ function record(overrides: Partial<CallRecord> = {}): CallRecord {
     outcome: "ok",
     durationMs: 12,
     queueMs: 1,
+    stages: { input: 0.5, access: 1.5, version: 0, handler: 7, output: 2 },
     bytes: 340,
     shared: false,
     sqlStatements: 2,
@@ -314,5 +316,30 @@ describe("otelOnCollectionRead", () => {
     expect(() => otelOnCollectionRead({})).toThrow(
       "otelOnCollectionRead: pass a meter, a tracer, or both",
     );
+  });
+});
+
+describe("otelOnFlush", () => {
+  it("records each batch's wait and its own time, in seconds, without an attribute per method", async () => {
+    const { meter, collect } = meterWithReader();
+    const onFlush = otelOnFlush({ meter });
+    const batch = { requestId: "req-3", service: "taskService", method: "rename", rows: 2 };
+    onFlush({ ...batch, waitMs: 40, runMs: 10 });
+    onFlush({ ...batch, service: undefined, method: undefined, waitMs: 0, runMs: 30 });
+    const metrics = await collect();
+    expect([...metrics.keys()].sort()).toEqual(["quickdraw.flush.run", "quickdraw.flush.wait"]);
+    for (const [name, sum] of [
+      ["quickdraw.flush.wait", 0.04],
+      ["quickdraw.flush.run", 0.04],
+    ] as const) {
+      const metric = metrics.get(name);
+      expect(metric?.descriptor).toMatchObject({ unit: "s" });
+      expect(metric?.dataPoints.map((point) => point.attributes)).toEqual([{}]);
+      expect(metric?.dataPoints[0]?.value).toMatchObject({ count: 2, sum });
+    }
+  });
+
+  it("needs a meter", () => {
+    expect(() => otelOnFlush({} as never)).toThrow("otelOnFlush: pass a meter");
   });
 });

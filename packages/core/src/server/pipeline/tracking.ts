@@ -14,10 +14,18 @@ import { QuickdrawError } from "../../protocol/errors";
 import type { BaseContext } from "../context";
 import type { Registry } from "../registry";
 import { modelKey, storageOf, type StorageAdapter } from "../storage";
-import { combineSinks, inRevisionOrder, type FlushRevisions } from "../uow/flush";
+import {
+  combineSinks,
+  inRevisionOrder,
+  type FlushObserver,
+  type FlushRevisions,
+} from "../uow/flush";
 import type { FlushSink } from "../uow/flushSink";
 import type { UnitOfWorkFactory } from "../uow/types";
 import { untrackedUnitOfWork } from "../uow/untracked";
+
+// The settings name it through this module, within their import budget.
+export type { FlushSink };
 
 /** The dispatcher's tracked-writes options. */
 export interface TrackingOptions {
@@ -108,7 +116,8 @@ export function storageFor(options: TrackingOptions, db: unknown): StorageAdapte
  * `createServer`'s grants refresh, the entity frames, the collection deltas,
  * the change topics), so nothing a flush revokes gets its frames, and the
  * app's sinks after them read access afresh. `revisions` hand flushes the
- * cluster's shared revisions when the server is behind a counter.
+ * cluster's shared revisions when the server is behind a counter, and
+ * `observe` is told of every flush once it ended.
  */
 export function resolveTracking(
   options: TrackingOptions,
@@ -116,7 +125,7 @@ export function resolveTracking(
   db: unknown,
   logger: Logger,
   framework: readonly (FlushSink | undefined)[] = [],
-  revisions?: FlushRevisions,
+  parts: { readonly revisions?: FlushRevisions; readonly observe?: FlushObserver } = {},
 ): Tracking {
   const storage = storageFor(options, db);
   const unitOfWork = options.unitOfWork ?? storage?.unitOfWork ?? untrackedUnitOfWork;
@@ -128,7 +137,8 @@ export function resolveTracking(
   const own = framework.filter((sink): sink is FlushSink => sink !== undefined);
   const flushSink = inRevisionOrder(
     combineSinks([...own, ...sinksOf(options.flushSink)], logger),
-    revisions,
+    parts.revisions,
+    parts.observe,
   );
   const runDetached = async (fn: () => unknown): Promise<unknown> => {
     const unit = unitOfWork.begin({

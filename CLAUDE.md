@@ -28,7 +28,7 @@ A bun workspace monorepo driven by turbo (`turbo.json`). Packages per
 packages/
 ├── core/        # @fitzzero/quickdraw-core — the framework (5.0)
 │   ├── src/         # 5.0 sources; built by tsup → dist/ (one entry per export,
-│   │                #   plus src/cli/quickdraw-docs.ts, the `quickdraw-docs` bin;
+│   │                #   plus src/cli/quickdraw-docs.ts and quickdraw-stats.ts, the two bins;
 │   │                #   src/cli/quickdraw-protocol.ts writes docs/protocol-v5.md, not built)
 │   └── test/        # e2e suite (test/e2e, fixture app test/fixtures/app.ts),
 │                    #   PGlite test schema (test/prisma), README examples (test/readme)
@@ -45,7 +45,9 @@ examples/godot/  # the GDScript reference client for protocol v5 (private worksp
                  #   published): addons/quickdraw/quickdraw_client.gd, its Node wire test
                  #   (`test`) and its Godot check (`check:godot`, CI's godot job)
 bench/           # load harness (private workspace) + bench/apps/* + committed baselines;
-                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md)
+                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md);
+                 #   bench/micro/ has the small scripts a card's performance gate names,
+                 #   which run core from another commit beside today's (`--base`)
 docs/rfcs/       # design records; 0003-v5.md is the 5.0 design
 docs/protocol-v5.md  # the wire specification for non-JS clients, generated from
                  #   packages/core/src/protocol/envelope.ts (`bun run protocol:sync` in
@@ -72,7 +74,8 @@ store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `createServerCaller`, cache keys, formatting), `./parser` (the JSON-only
 Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
-shared chunks (`splitting`), plus the `quickdraw-docs` bin (`src/cli/`).
+shared chunks (`splitting`), plus the `quickdraw-docs` and `quickdraw-stats`
+bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
 `./client/core` reaches no React or TanStack Query in its code or its
@@ -156,8 +159,8 @@ time, then re-tighten), exempts `**/src/client/**` from the client rules
 `no-await-void-mutate`: the framework's client is the sanctioned home of raw
 sockets and TanStack calls; these rules find client code by its imports as
 well as by path), exempts `**/src/testing/**` and bench's `**/src/drivers/**`
-from `no-raw-socket` (the test helpers and the load harness drive sockets by
-hand), exempts the framework's own `*.test.ts(x)` from
+and `**/micro/**` from `no-raw-socket` (the test helpers and the load harness
+drive sockets by hand), exempts the framework's own `*.test.ts(x)` from
 `no-nested-write` and `no-foreign-write` (they make those writes on purpose),
 and lets the README examples (`**/test/readme/**`) keep inline comments.
 oxlint matches `overrides` and `ignorePatterns` globs against paths as seen
@@ -211,9 +214,10 @@ reply, refusal, type error, lint report or default, the entry goes under
 `### Behavior changes`, a security fix's too. The words "behavior change" and
 "breaking" anywhere else stop the release (`scripts/changelog.mjs`). An entry
 under `### Breaking changes` needs a major, which the pull request that brings
-it bumps by hand. CI runs the script on every pull request. Agents never publish or push tags, and never bump a version except when
-the owner asks for that minor or major. The rule, the by-hand run and the
-one-time npm setup are in `docs/releasing.md`.
+it bumps by hand. CI runs the script on every pull request. Agents never publish
+or push tags, and never bump a version except when the owner asks for that minor
+or major. The rule, the by-hand run and the one-time npm setup are in
+`docs/releasing.md`.
 
 ## Domain-Specific Context
 
