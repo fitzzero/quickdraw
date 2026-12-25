@@ -212,12 +212,13 @@ version instead), and the heading decides the version: an entry under
 changes nothing for an app: when the same app with the same input gets another
 reply, refusal, type error, lint report or default, the entry goes under
 `### Behavior changes`, a security fix's too. The words "behavior change" and
-"breaking" anywhere else stop the release (`scripts/changelog.mjs`). An entry
-under `### Breaking changes` needs a major, which the pull request that brings
-it bumps by hand. CI runs the script on every pull request. Agents never publish
-or push tags, and never bump a version except when the owner asks for that minor
-or major. The rule, the by-hand run and the one-time npm setup are in
-`docs/releasing.md`.
+"breaking" anywhere else stop the release (`scripts/changelog.mjs`), and so do
+the headings `### Changed`, `### Removed`, `### Deprecated`, `### Migration`
+and `### Upgrading`. An entry under `### Breaking changes` needs a major, which
+the pull request that brings it bumps by hand. CI runs the script on every pull
+request. Agents never publish or push tags, and never bump a version except when
+the owner asks for that minor or major. The rule, the by-hand run and the
+one-time npm setup are in `docs/releasing.md`.
 
 ## Domain-Specific Context
 

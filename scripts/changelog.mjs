@@ -17,8 +17,10 @@ const RULE = "docs/releasing.md";
 // Words that announce a change for apps, wherever they stand.
 const SAYS_BREAKING = /\bbreaking\b/i;
 const SAYS_BEHAVIOR =
-  /\bbehaviou?rs?[\s-]+chang|\bchang(?:e[sd]?|ing)\s+(?:(?:in|of|to)\s+)?(?:the\s+)?behaviou?r/i;
+  /\bbehaviou?r(?:s|al)?[\s-]+chang|\bchang(?:e[sd]?|ing)\s+(?:(?:in|of|to)\s+)?(?:the\s+)?behaviou?r/i;
 const says = (text) => SAYS_BREAKING.test(text) || SAYS_BEHAVIOR.test(text);
+// Headings that say something changes, and not whether it does for an app.
+const UNCLEAR = /^(?:upgrad|remov(?:ed|al)|change[ds]\b|deprecat|migrat)/i;
 
 /** A line's text without emphasis, code marks and the closing `###`. */
 const plain = (text) =>
@@ -28,12 +30,12 @@ const plain = (text) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** What a `###` heading decides, or null for one that decides nothing. */
+/** What a heading decides, or null for nothing. Only a `###` picks a version. */
 function kindOf(level, text) {
+  if (UNCLEAR.test(text)) return "unclear";
   if (level !== 3) return null;
   if (/^behaviou?r/i.test(text)) return SAYS_BREAKING.test(text) ? null : "behavior";
-  if (/^breaking/i.test(text)) return "breaking";
-  return /^upgrad/i.test(text) ? "upgrading" : null;
+  return /^breaking/i.test(text) ? "breaking" : null;
 }
 
 /**
@@ -87,11 +89,12 @@ function read(text) {
 const isBlock = (item) => item.type !== "heading";
 
 /**
- * Sorts a section: the entries under the headings that decide, and `stray`,
- * what announces a change for apps and stands anywhere else.
+ * Sorts a section: the entries under the headings that decide, `unclear`, what
+ * stands under one that says something changes and decides nothing, and
+ * `stray`, what announces a change for apps and stands anywhere else.
  */
 function sort(section) {
-  const found = { behavior: [], breaking: [], upgrading: [], stray: [] };
+  const found = { behavior: [], breaking: [], unclear: [], stray: [] };
   const { items } = section;
   // An entry counts under the nearest `###`, also below a `####` in it.
   for (let i = 0; i < items.length; i++) {
@@ -112,10 +115,10 @@ function sort(section) {
       const breaking = below.filter((it) => !isBlock(it) && SAYS_BREAKING.test(it.text));
       if (below.length > 0 && entries.length === 0) found.stray.push(item, ...below);
       else found.stray.push(...breaking);
-    } else if (kind) {
-      found[kind].push(...below);
+    } else if (kind === "breaking") {
+      found.breaking.push(...below);
     } else if (below.length > 0) {
-      found.stray.push(item, ...below);
+      found[kind ?? "stray"].push(item, ...below);
     }
   }
   if (says(section.rest)) found.stray.push(section);
@@ -199,9 +202,23 @@ const major_ =
 // Everything above the first version belongs to what is not released yet.
 const pending = [...named(""), ...unreleased].map(sort);
 const all = (sorted, key) => sorted.flatMap((it) => it[key]);
+const refuseUnclear = (sorted) => {
+  const unclear = all(sorted, "unclear");
+  if (unclear.length === 0) return;
+  refuse(
+    `such a heading says that something changes, and decides no version. Put each entry under ` +
+      `'### Behavior changes' or '### Breaking changes' (${RULE} says which), or under the part it is ` +
+      `about, '### Server' for example, if nothing changes for an app:`,
+    unclear,
+  );
+};
 
-if (mode === "next" && !prerelease) {
-  // A prerelease is never bumped by machine, so nothing depends on its size.
+// A prerelease is never bumped by machine, so nothing depends on what follows it.
+const sized = mode === "next" && !prerelease;
+
+// What stands under a newer version ships before it: with the next release, or
+// with this one while it is not out.
+if (sized || mode === "own") {
   const newer = sections.filter((it) => {
     const [a, b, c] = it.name.split("-")[0].split(".").map(Number);
     return a > major || (a === major && (b > minor || (b === minor && c > patch)));
@@ -209,20 +226,16 @@ if (mode === "next" && !prerelease) {
   if (newer.length > 0) {
     refuse(
       `the packages are at ${version}, and the changelog has a newer version. ` +
-        `Head what is not released yet with '## [Unreleased]'`,
+        `Put what is not released yet under '## [${mode === "own" ? version : "Unreleased"}]'`,
       newer,
     );
   }
+}
+
+if (sized) {
   const breaking = all(pending, "breaking");
   if (breaking.length > 0) refuse(`a breaking change is a major. ${major_}:`, breaking);
-  const upgrading = all(pending, "upgrading");
-  if (upgrading.length > 0) {
-    refuse(
-      `an 'Upgrading' heading decides no version. Put its entries under '### Behavior changes', ` +
-        `or under '### Breaking changes' (${RULE} says which):`,
-      upgrading,
-    );
-  }
+  refuseUnclear(pending);
   const stray = all(pending, "stray");
   if (stray.length > 0) {
     refuse(
@@ -238,7 +251,8 @@ if (mode === "own") {
     refuse(
       `${version} is not out yet, and ships as it is: move the entries under '## [Unreleased]' to ` +
         `'## [${version}]'. (If its release is running now, wait until the tag core-v${version} ` +
-        `exists, and run this again.) They are:`,
+        `exists, and run this again. If it's on npm, this clone has no tags: ` +
+        `git fetch --tags.) They are:`,
       waiting,
     );
   }
@@ -250,7 +264,8 @@ if (mode === "own") {
     if (breaking.length > 0) {
       refuse(`${version} is not a major, and has a breaking change. ${major_}:`, breaking);
     }
-    // A minor may change behaviour, whatever heading says so.
+    refuseUnclear(own);
+    // A minor may change behaviour, whatever entry says so.
     const stray = all(own, "stray").filter(
       (it) => patch > 0 || SAYS_BREAKING.test(plain(it.text ?? it.rest)),
     );
@@ -260,7 +275,7 @@ if (mode === "own") {
         stray,
       );
     }
-    const changes = [...all(own, "behavior"), ...all(own, "upgrading")];
+    const changes = all(own, "behavior");
     if (patch > 0 && changes.length > 0) {
       refuse(
         `${version} is a patch, and changes something for apps. Bump the four packages to ` +

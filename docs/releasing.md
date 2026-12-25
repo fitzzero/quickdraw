@@ -38,11 +38,14 @@ version is committed but not on npm yet, the entry of the fix goes under that
 version and not under `## [Unreleased]`, because the next push publishes that
 version as it is. The script refuses to publish such a version:
 
-- while `## [Unreleased]` has entries;
+- while `## [Unreleased]` has entries, or the changelog has a section for a
+  newer version: what stands there would ship too, under the wrong heading;
 - when it is a patch and its own section says that something changes for apps:
   bump it to the next minor by hand;
 - when it is no major and its own section has a breaking change: bump it to the
-  next major by hand.
+  next major by hand;
+- when it is no major and its own section has a heading that decides no version,
+  such as `### Changed` ([below](#releasing-a-version)).
 
 It also refuses to run when npm doesn't show a version whose `core-v<version>`
 tag exists. That version is out, and npm can take a few minutes to show it: run
@@ -73,11 +76,12 @@ merge `dev` into `main`. The release takes its version from the headings of
 that section, and puts the version and the date on it.
 [`scripts/changelog.mjs`](../scripts/changelog.mjs) reads them. After 5.1.6:
 
-| What `## [Unreleased]` has                                | Next version                               |
-| --------------------------------------------------------- | ------------------------------------------ |
-| An entry under `### Behavior changes`                     | 5.2.0                                      |
-| Anything else                                             | 5.1.7                                      |
-| An entry under `### Breaking changes` or `### Upgrading…` | None: the script stops and says what to do |
+| What `## [Unreleased]` has                                                                          | Next version                               |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| An entry under `### Behavior changes`                                                               | 5.2.0                                      |
+| An entry under `### Breaking changes`                                                               | None: the script stops and says what to do |
+| An entry under `### Changed`, `### Removed`, `### Deprecated`, `### Migration…` or `### Upgrading…` | None: the script stops and says what to do |
+| Anything else                                                                                       | 5.1.7                                      |
 
 An entry is a line that starts with `- `. **A patch means that nothing changes
 for an app**, so an app can take every patch without reading it. An entry goes
@@ -110,11 +114,20 @@ number answers the one question an app has, "do I need to look?"
 
 **The script stops when the changelog says that something changes for apps and it
 can't tell what that decides.** It names the lines. It stops when the words
-"behavior change" or "breaking" stand anywhere else than under those headings,
-in an entry under `### Server` for example, and when what stands under them
-isn't an entry. It also stops on a second `## [Unreleased]` or one that is
-written differently. Once the packages' version is out, it stops on a section
-for a newer one too. When nothing changes for an app, say it in other words.
+"behavior change", "behavioral change" or "breaking" stand anywhere else than
+under those headings, in an entry under `### Server` for example, and when what
+stands under them isn't an entry. When nothing changes for an app, say it in
+other words.
+
+`### Changed`, `### Removed`, `### Deprecated`, `### Migration` and
+`### Upgrading` stop it for the same reason: they say that something changes, and
+not whether it does for an app. Put the entry under `### Behavior changes` or
+`### Breaking changes` when it does, and under the part it is about when it
+doesn't, `### Server` for example. Only a major or a prerelease may have such a
+heading.
+
+It also stops on a second `## [Unreleased]`, on one that is written differently,
+and on a section for a version that is newer than the packages'.
 
 **It can't see a change that is described in other words**, and takes a patch
 for it. The reviewer of a pull request looks for that: what #185 changed for
@@ -123,7 +136,8 @@ apps stood under `### Server` without those words, and only a reviewer found it.
 CI runs the script on every pull request (`--by-tag`), so what it refuses fails
 there, before the release. While a release is running, its version can be on
 `dev` for some minutes without its tag. A pull request that fails then says so:
-run its check again once the tag exists.
+run its check again once the tag exists. A clone without tags gets the same
+message: run `git fetch --tags`.
 
 For a **major**, bump it yourself on `dev`, in the pull request that brings the
 breaking change: once such an entry is on `dev` without the bump, every pull
