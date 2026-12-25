@@ -426,10 +426,11 @@ describe("a socket that connects while grants change", () => {
     await vi.waitFor(() => {
       expect(holds(one)).toEqual(NONE);
     });
-    found[1]?.resolve(NONE);
-    await refreshed;
+    // The refresh counts from its beginning: the second socket connects before its read is back.
     second.signIn();
     const two = await second.connecting;
+    found[1]?.resolve(NONE);
+    await refreshed;
     await vi.waitFor(() => {
       expect(found).toHaveLength(4);
     });
