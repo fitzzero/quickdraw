@@ -6,9 +6,10 @@
 //   older. Each handshake notes whether that can have happened to its own
 //   user, whom it knows once `authenticate` answered. A reload on this node
 //   and another node's message count, each as it begins, and nothing else: a
-//   handshake that begins later loads what was stored by then, so a socket's
-//   second read counts for no other one. Another user's grants never count,
-//   so a socket keeps what `authenticate` gave it.
+//   handshake that begins later loads what was stored by then (grants that
+//   `authenticate` brings itself, from a token say, are as old as it has
+//   them), so a socket's second read counts for no other one. Another user's
+//   grants never count, so a socket keeps what `authenticate` gave it.
 // - Passes over a user's subscriptions (`LiveData.regranted`): of two that
 //   overlap, the one that ends first may be the older, and the other is then
 //   dropped (`../emit/revocation.ts`). So one that began beside another is
