@@ -104,14 +104,21 @@ JSON
   "dependencies": { "@fitzzero/quickdraw-core": "^5.1.6" }
 }
 JSON
-  # Each script notes that it ran, prints what it sees, and fails when told to.
+  # Each script notes that it ran, prints what it sees, and fails when told to:
+  # always with a file fail-<script>, one time with a file once-<script>.
   cat > "$template/script.sh" << 'SH'
 echo "$1" >> ran
+echo "side by side: ${TURBO_CONCURRENCY-yes}"
 echo "urls: $DATABASE_URL ${TEST_DATABASE_URL-unset} actions: ${GITHUB_ACTIONS-unset}"
 (cd packages/shared && node -e '
   const made = require.resolve("@fitzzero/quickdraw-core/made.txt");
   console.log("core: " + require("fs").readFileSync(made, "utf8"));
 ')
+if [ -e "once-$1" ]; then
+  rm "once-$1"
+  echo "by chance"
+  exit 1
+fi
 [ ! -e "fail-$1" ]
 SH
   git -C "$template" init -q
@@ -123,6 +130,7 @@ SH
 try() { run bash "$here/try-template.sh" "$template" "$tarballs" "$@"; }
 log() { cat "$tarballs/logs/$1.log"; }
 ran() { paste -sd ',' - < "$template/ran"; }
+says_log() { grep -qF "$2" "$tarballs/logs/$1.log"; }
 
 app green
 export DATABASE_URL=postgresql://real/one TEST_DATABASE_URL=postgresql://real/two GITHUB_ACTIONS=true
@@ -137,6 +145,8 @@ check "the caller's databases stay out" equals \
 check "the entry of a nested manifest points at its tarball" grep -qE \
   '^  "dependencies": \{ "@fitzzero/quickdraw-core": "file:/.*/fitzzero-quickdraw-core-5\.1\.6\.tgz" \}$' \
   "$template/packages/shared/package.json"
+check "the tests run one package at a time" says_log test "side by side: 1"
+check "and nothing else does" says_log build "side by side: yes"
 check "and those of the root at theirs" equals \
   "$(grep -oE '"file:.*"' "$template/package.json" | sed -E 's/.*(quickdraw-[a-z]+).*/\1/' | paste -sd ',' -)" \
   "quickdraw-lint,quickdraw-skills"
@@ -153,7 +163,9 @@ try
 check "a step that fails has an exit code of its own" exits 3
 check "and doesn't stop the next ones" lines \
   "install ok N" "generate ok N" "check failed N" "knip ok N" "build failed N" "test ok N"
-check "it says where the output is" says "$tarballs/logs/check.log"
+check "it says where the output is" says "try-template: check failed twice: $tarballs/logs/check.log"
+check "a step that fails runs once more" equals "$(ran)" "skills link,db,docs,check,check,knip,build,build,test"
+rm "$template/fail-check" "$template/fail-build"
 : > "$template/ran"
 try knip build
 check "only the named steps run" equals "$(ran)" "skills link,db,docs,knip,build"
@@ -162,11 +174,19 @@ try generate
 check "naming a step of the set-up runs none of the others" equals "$(ran)" "skills link,db,docs"
 check "the logs are those of the last run" [ ! -e "$tarballs/logs/check.log" ]
 
+app chance
+touch "$template/once-test"
+try test
+check "a step that fails by chance is not red" lines "install ok N" "generate ok N" "test ok N"
+check "and no failure" exits 0
+check "it is said" says "test failed once and passed when it ran again: $tarballs/logs/test.first.log"
+check "and what it printed then is kept" grep -qx "by chance" "$tarballs/logs/test.first.log"
+
 app generate
 touch "$template/fail-db"
 try test
 check "a set-up that fails is red, and the steps still run" lines "install ok N" "generate failed N" "test ok N"
-check "with all of its commands" equals "$(ran)" "skills link,db,docs,test"
+check "with all of its commands" equals "$(ran)" "skills link,db,docs,skills link,db,docs,test"
 
 app install
 sed -i.bak 's|"devDependencies": {|"devDependencies": { "nowhere": "file:./nowhere.tgz",|' "$template/package.json"

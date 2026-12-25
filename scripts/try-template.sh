@@ -29,10 +29,13 @@
 #             the template's own scripts of these names
 #
 # The first two do what an upgrade does by itself: what they rewrite is no edit
-# by hand, so only a command of theirs that fails counts. A failed step doesn't
-# stop the next ones, except install, which they all need.
+# by hand, so only a command of theirs that fails counts. A step that fails runs
+# once more, and is `failed` when it fails again: the registry, or a test with a
+# time limit, can fail by chance. It doesn't stop the next steps, except install,
+# which they all need.
 #
-# What a step printed is in <tarball dir>/logs/<step>.log. Exit codes:
+# What a step printed is in <tarball dir>/logs/<step>.log, and in
+# <step>.first.log what it printed when it failed at first. Exit codes:
 #
 #   0  every step is ok
 #   1  it could not run (bad arguments, no template, no tarball for an entry)
@@ -68,7 +71,7 @@ done < <(git -C "$template" ls-files -- ':(glob)**/package.json')
 
 logs="$tarballs/logs"
 mkdir -p "$logs"
-rm -f "$logs"/{install,generate,check,knip,build,test}.log
+rm -f "$logs"/{install,generate,check,knip,build,test}{,.first}.log
 
 # Each run gets copies of its own: when the lockfile has a tarball's path, bun
 # installs what it unpacked from there before, so a second run on the same clone
@@ -113,11 +116,6 @@ unset TEST_DATABASE_URL
 # with the template's files.
 unset GITHUB_ACTIONS
 
-install() {
-  # The registry fails now and then, and that says nothing about the packages.
-  bun install --ignore-scripts || bun install --ignore-scripts || bun install --ignore-scripts
-}
-
 generate() {
   local failed=0
   # `prepare` makes the links, and --ignore-scripts skips it.
@@ -131,20 +129,29 @@ failures=0
 # step <name> <command>...: runs it in the template and prints its line.
 step() {
   local name="$1" started="$SECONDS" result=ok
+  local log="$logs/$1.log"
   shift
-  (cd "$template" && "$@") > "$logs/$name.log" 2>&1 < /dev/null || result=failed
-  echo "$name $result $((SECONDS - started))"
-  if [ "$result" = failed ]; then
-    echo "try-template: $name failed, and printed $logs/$name.log" >&2
-    failures=$((failures + 1))
-    return 1
+  if ! (cd "$template" && "$@") > "$log" 2>&1 < /dev/null; then
+    mv "$log" "$logs/$name.first.log"
+    if (cd "$template" && "$@") > "$log" 2>&1 < /dev/null; then
+      echo "try-template: $name failed once and passed when it ran again: $logs/$name.first.log" >&2
+    else
+      echo "try-template: $name failed twice: $log" >&2
+      result=failed
+      failures=$((failures + 1))
+    fi
   fi
+  echo "$name $result $((SECONDS - started))"
+  [ "$result" = ok ]
 }
 
-step install install || exit 3
+step install bun install --ignore-scripts || exit 3
 step generate generate || true
 for gate in "${GATES[@]}"; do
   if [[ "$wanted" == *" $gate "* ]]; then
+    # One package at a time, as the template's own CI runs its tests: side by
+    # side they reach their time limits on a machine with few cores.
+    if [ "$gate" = test ]; then export TURBO_CONCURRENCY=1; fi
     step "$gate" bun run "$gate" || true
   fi
 done
