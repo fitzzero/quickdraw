@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 // Stands in for npm in the tests of `upgrade`: `npm view <package>@<version or tag>
 // version`, from a registry that has $FAKE_VERSIONS, the last of them as `latest`.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
 const args = process.argv.slice(2);
 appendFileSync(process.env.FAKE_LOG, `npm ${args.join(" ")}\n`);
 const versions = process.env.FAKE_VERSIONS.split(" ");
 const asked = args[1].slice(args[1].lastIndexOf("@") + 1);
 const version = asked === "latest" ? versions.at(-1) : versions.find((it) => it === asked);
-if (args[0] === "view" && args[2] === "version" && version !== undefined) {
+// The app's folder can have an .npmrc that names another registry.
+const inApp = existsSync("bun.lock");
+if (inApp && args[0] === "view" && args[2] === "version" && version !== undefined) {
   console.log(version);
 } else {
   console.error(`npm error code E404\nnpm error 404 No match found for version ${asked}`);

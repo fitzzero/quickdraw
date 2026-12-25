@@ -35,6 +35,8 @@ export interface OpenApp extends UpgradeApp {
   readonly sourceFiles: readonly string[];
   /** The sources that were changed and not saved yet, by their path, with their text now. */
   unsaved(): Map<string, string>;
+  /** Takes back what was changed after `unsaved` gave `texts`. */
+  restore(texts: ReadonlyMap<string, string>): void;
   save(): void;
 }
 
@@ -111,6 +113,16 @@ export function openApp(folder: string): OpenApp {
           .filter((file) => !file.isSaved())
           .map((file) => [pathOf(file), file.getFullText()]),
       ),
+    restore: (texts) => {
+      for (const file of (sources ?? []).filter((it) => !it.isSaved())) {
+        const text = texts.get(pathOf(file));
+        if (text === undefined) {
+          file.refreshFromFileSystemSync();
+        } else {
+          file.replaceWithText(text);
+        }
+      }
+    },
     save: () => {
       project.saveSync();
     },

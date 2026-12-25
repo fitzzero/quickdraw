@@ -109,7 +109,7 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
     }
   };
   progress(`bun install, for quickdraw ${target.version}`);
-  install(app, target);
+  install(app, target).forEach(progress);
   linkSkills(app).forEach(follow);
   const edited = applyEdits(app, hits);
   failures.push(...edited.failures);

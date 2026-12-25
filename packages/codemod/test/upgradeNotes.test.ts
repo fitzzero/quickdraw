@@ -3,12 +3,12 @@
 // it lists for a person, with file and line. The notes that ship are in
 // src/upgrade/notes.ts.
 
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type PropertyAssignment, SyntaxKind } from "ts-morph";
 import { afterAll, describe, expect, it } from "vitest";
 import type { UpgradeApp } from "../src/upgrade/app";
-import { NOTES, type UpgradeNote } from "../src/upgrade/notes";
+import { type Finding, NOTES, type UpgradeNote } from "../src/upgrade/notes";
 import type { NoteBook } from "../src/upgrade/plan";
 import { noteVersions } from "../src/upgrade/versions";
 import { removeCopies, REPO } from "./helpers";
@@ -195,6 +195,19 @@ describe("the notes an upgrade shows", () => {
     expect(runUpgrade(root, ["--check"], book(recovery)).code).toBe(0);
   });
 
+  it("look at the files as they are, with the ones that git doesn't have yet", () => {
+    const root = upgradeApp("notes-files");
+    rmSync(join(root, "apps/api/src/index.ts"));
+    rewrite(root, "apps/api/test/task.test.ts", (text) => `\n\n${text}`);
+    writeFileSync(
+      join(root, "apps/web/src/new.ts"),
+      "export const options = { connectionStateRecovery: {} };\n",
+    );
+    const { out } = runUpgrade(root, ["--check"], book({ ...recovery, fix: () => undefined }));
+    const places = [...out.matchAll(/^- \[ \] `([^`]+)`/gmu)].map((match) => match[1]);
+    expect(places.toSorted()).toEqual(["apps/api/test/task.test.ts:6", "apps/web/src/new.ts:1"]);
+  });
+
   it("need an entry in the changelog, and never drop out in silence", () => {
     const root = upgradeApp("notes-unknown");
     const unknown = runUpgrade(root, [], book({ ...editable, id: "unknown" }));
@@ -246,6 +259,44 @@ describe("the edits of an upgrade", () => {
     expect(code).toBe(3);
   });
 
+  it("get the places as they are after the edits before them", () => {
+    const seen: (readonly Finding[])[] = [];
+    const ping: UpgradeNote = {
+      ...editable,
+      detect: (app) => properties(app, "pingInterval").map((node) => app.at(node)),
+      fix: (_, findings) => {
+        seen.push(findings);
+      },
+    };
+    const root = formattedApp("edits-places");
+    // `connectionStateRecovery` is the line above, and a check leaves it there.
+    const check = runUpgrade(root, ["--check"], book(recovery, ping));
+    expect(check.out).toContain("- [ ] `apps/api/src/index.ts:8`\n");
+    const { out } = runUpgrade(root, [], book(recovery, ping));
+    expect(out).toContain("- [ ] `apps/api/src/index.ts:7`\n");
+    const place = { file: "apps/api/src/index.ts", line: 7 };
+    expect(seen).toEqual([[place], [place]]);
+  });
+
+  it("can move the lines of what is left, once they are formatted", () => {
+    const root = formattedApp("edits-lines");
+    const long: UpgradeNote = {
+      ...share,
+      fix: (app) => {
+        const values = Array.from({ length: 12 }, (_, index) => `"value ${String(index)}"`);
+        app.sources
+          .find((file) => file.getBaseName() === "task.ts" && file.getText().includes("admin."))
+          ?.insertStatements(2, `export const values = [${values.join(", ")}];`);
+      },
+    };
+    const { out } = runUpgrade(root, [], book(long, editable));
+    const line = Number(/contracts\/task\.ts:(\d+)` `admin\.contract`/u.exec(out)?.[1]);
+    const text = appTree(root).get("packages/shared/src/contracts/task.ts") ?? "";
+    expect(text.split("\n")[line - 1]).toContain("...admin.contract({");
+    // Its own line, one for the statement and the ones the formatter made of it.
+    expect(line).toBeGreaterThan(20);
+  });
+
   it("are what a check and a dry run say, which write none of them", () => {
     const root = formattedApp("edits-dry");
     const notes = book(recovery, share);
@@ -271,15 +322,41 @@ describe("the edits of an upgrade", () => {
     const broken: UpgradeNote = {
       ...share,
       fix: (app) => {
-        app.sources[0]?.addStatements("half();");
+        // In a file that the edit before it changed, and in another one.
+        for (const file of app.sources) {
+          file.addStatements("half();");
+        }
         throw new Error("no");
       },
     };
-    const { code, out } = runUpgrade(root, [], book(recovery, broken));
+    const notes = book(recovery, broken);
+    const edited =
+      "Would edit `apps/api/src/index.ts`, `apps/api/test/task.test.ts` (note `recovery`)";
+    const dry = runUpgrade(root, ["--dry-run"], notes);
+    expect(left(dry.out)).toEqual(["share"]);
+    expect(dry.out.match(/^- Would edit .*$/gmu)).toEqual([`- ${edited}`]);
+    const { code, out } = runUpgrade(root, [], notes);
     expect(code).toBe(3);
     expect(left(out)).toEqual(["share"]);
+    expect(out.match(/^- Edited .*$/gmu)).toEqual([`- ${edited.replace("Would edit", "Edited")}`]);
     expect([...appTree(root).values()].join("\n")).not.toContain("half()");
     expect(appTree(root).get("apps/api/src/index.ts")).not.toContain("connectionStateRecovery");
+  });
+
+  it("keep a note that can't look at the edited app on the list", () => {
+    const root = formattedApp("edits-blind");
+    const once: UpgradeNote = {
+      ...editable,
+      detect: (app) => {
+        if (properties(app, "connectionStateRecovery").length === 0) {
+          throw new Error("lost");
+        }
+        return editable.detect(app);
+      },
+    };
+    const { code, out } = runUpgrade(root, [], book(recovery, once));
+    expect(code).toBe(3);
+    expect(left(out)).toEqual(["editable"]);
   });
 
   it("say so when the app's formatter fails on them", () => {

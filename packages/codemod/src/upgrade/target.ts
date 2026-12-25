@@ -26,7 +26,7 @@ export function published(root: string, to: string): Target {
   // From there, because the app's .npmrc can name another registry.
   const asked = call("npm", ["view", `${PACKAGES[0] ?? ""}@${to}`, "version"], root);
   const version = asked.stdout.trim();
-  if (asked.status !== 0 || !isVersion(version)) {
+  if (!isVersion(version)) {
     throw new Error(
       `quickdraw-codemod: npm names no version for ${PACKAGES[0] ?? ""}@${to}.\n${asked.output}`,
     );

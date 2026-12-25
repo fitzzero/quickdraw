@@ -36,6 +36,7 @@ describe("an app's manifests", () => {
       "packages/deep/er/most",
       "packages/legacy",
       "packages/shared",
+      "packages/shared/node_modules/other",
       "scripts/bench",
       "tools/not-a-workspace",
     ];
@@ -87,6 +88,14 @@ describe("a manifest's quickdraw entries", () => {
       range === "3" ? undefined : `[${range}]`,
     );
     expect(changed).toBe(text.replaceAll(/"([12456])"/gu, '"[$1]"'));
+  });
+
+  it("can ask for a tarball in a folder with any name", () => {
+    const file = "package.json";
+    const text = '{ "dependencies": { "@fitzzero/quickdraw-core": "^5.1.6" } }';
+    const range = 'file:/a "b" \\ c/core.tgz';
+    const changed = withRanges({ file, text, entries: entriesOf(file, text) }, () => range);
+    expect(JSON.parse(changed)).toEqual({ dependencies: { "@fitzzero/quickdraw-core": range } });
   });
 
   it("move to another version in their own form", () => {

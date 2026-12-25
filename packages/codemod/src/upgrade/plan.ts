@@ -30,7 +30,7 @@ export interface UpgradeOptions {
   /** `dry-run` and `check` write nothing. */
   readonly mode: "run" | "dry-run" | "check";
   readonly book: NoteBook;
-  /** Told what the command starts, because an install takes a while. */
+  /** Told what the command starts, because an install takes a while, and what bun warns about. */
   readonly progress: (doing: string) => void;
 }
 

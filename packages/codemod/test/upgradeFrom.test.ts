@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { NoteBook } from "../src/upgrade/plan";
 import { removeCopies } from "./helpers";
-import { appTree, commit, NO_NOTES, type Run, runUpgrade, upgradeApp } from "./upgradeApp";
+import { appTree, commit, NO_NOTES, rewrite, type Run, runUpgrade, upgradeApp } from "./upgradeApp";
 
 afterAll(() => {
   removeCopies();
@@ -53,6 +53,24 @@ describe("upgrade --from", () => {
     }
     expect(readFileSync(tarballOf(root), "utf8")).toBe("core-5.1.2 first");
     expect(appTree(root).get("bun.lock")).toContain(`quickdraw-core@${tarballOf(root)}"`);
+  });
+
+  it("points a catalog's entry at the tarball, and leaves the entries that point at the catalog", () => {
+    const { root, folder } = packedApp("from-catalog");
+    rewrite(root, "package.json", (text) =>
+      text.replace(
+        /"workspaces": (\[[^\]]+\])/u,
+        '"workspaces": { "packages": $1, "catalog": { "@fitzzero/quickdraw-core": "^5.1.2" } }',
+      ),
+    );
+    rewrite(root, "packages/shared/package.json", (text) => text.replace("^5.1.2", "catalog:"));
+    commit(root);
+    expect(runUpgrade(root, ["--from", folder]).code).toBe(0);
+    const tree = appTree(root);
+    expect(tree.get("package.json")).toMatch(
+      /"catalog": \{ "@fitzzero\/quickdraw-core": "file:\//u,
+    );
+    expect(tree.get("packages/shared/package.json")).toContain('"catalog:"');
   });
 
   it("gives other packages under the same names another path, since bun keeps what it unpacked", () => {

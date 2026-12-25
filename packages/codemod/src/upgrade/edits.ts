@@ -37,33 +37,40 @@ export function detect(app: OpenApp, notes: readonly DatedNote[]): Hit[] {
     .filter(({ findings }) => findings.length > 0);
 }
 
+/** The hits that are still there. One whose note can't look at the app any more stays as it was. */
+function remaining(app: OpenApp, hits: readonly Hit[]): Hit[] {
+  return hits.flatMap((hit) => {
+    try {
+      return detect(app, [hit]);
+    } catch {
+      return [hit];
+    }
+  });
+}
+
 /** Makes the edits in memory, one note after another. With `save` each one is written too. */
-function makeEdits(
-  app: OpenApp,
-  hits: readonly Hit[],
-  save: boolean,
-): { app: OpenApp; edits: Edit[] } {
-  let current = app;
+function makeEdits(app: OpenApp, hits: readonly Hit[], save: boolean): Edit[] {
   const edits: Edit[] = [];
   for (const hit of hits) {
-    const before = current.unsaved();
+    const before = app.unsaved();
     try {
       // Found again, because the edits before it can have moved the lines.
-      hit.note.fix?.(current, hit.note.detect(current));
+      hit.note.fix?.(app, hit.note.detect(app));
     } catch {
-      // The note stays on the list, and what it changed so far was only in memory.
-      current = openApp(app.root);
-      continue;
+      // Then the note stays on the list, and nothing of a half-made edit in the code.
+      app.restore(before);
     }
-    const changed = [...current.unsaved()].filter(([file, text]) => before.get(file) !== text);
+    const files = [...app.unsaved()]
+      .filter(([file, text]) => before.get(file) !== text)
+      .map(([file]) => file);
+    if (files.length > 0) {
+      edits.push({ hit, files });
+    }
     if (save) {
-      current.save();
-    }
-    if (changed.length > 0) {
-      edits.push({ hit, files: changed.map(([file]) => file) });
+      app.save();
     }
   }
-  return { app: current, edits };
+  return edits;
 }
 
 /** What the edits would be, and the notes that they would leave. Writes nothing. */
@@ -71,8 +78,8 @@ export function previewEdits(
   app: OpenApp,
   hits: readonly Hit[],
 ): { edits: Edit[]; left: readonly Hit[] } {
-  const { app: edited, edits } = makeEdits(app, hits, false);
-  const leaves = new Set(detect(edited, hits).map(({ note }) => note.id));
+  const edits = makeEdits(app, hits, false);
+  const leaves = new Set(remaining(app, hits).map(({ note }) => note.id));
   // With the lines the places have now, before any edit.
   return { edits, left: hits.filter(({ note }) => leaves.has(note.id)) };
 }
@@ -82,7 +89,7 @@ export function applyEdits(
   app: OpenApp,
   hits: readonly Hit[],
 ): { edits: Edit[]; left: readonly Hit[]; failures: Failure[] } {
-  const { edits } = makeEdits(app, hits, true);
+  const edits = makeEdits(app, hits, true);
   if (edits.length === 0) {
     return { edits, left: hits, failures: [] };
   }
@@ -91,7 +98,7 @@ export function applyEdits(
   const formatted = formatter?.format(files.map((file) => join(app.root, file)));
   return {
     edits,
-    left: detect(openApp(app.root), hits),
+    left: remaining(openApp(app.root), hits),
     failures:
       formatter === undefined || formatted === undefined || formatted.ok
         ? []

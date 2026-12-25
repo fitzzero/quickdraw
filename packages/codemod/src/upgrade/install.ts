@@ -39,12 +39,14 @@ function write(app: OpenApp, rangeOf: (entry: Entry) => string | undefined): voi
   }
 }
 
-function bunInstall(app: OpenApp): void {
+/** Installs what the manifests ask for, and returns bun's warnings. */
+function bunInstall(app: OpenApp): string[] {
   // --ignore-scripts, so that an upgrade in CI runs no third-party script.
   const { status, output } = call("bun", ["install", "--ignore-scripts"], app.root);
   if (status !== 0) {
     throw new Error(`bun install failed (exit code ${String(status)})\n${output}`);
   }
+  return output.split("\n").filter((line) => line.startsWith("warn"));
 }
 
 /** Fails when bun gave a workspace something else than the target. */
@@ -68,8 +70,11 @@ function verify(app: OpenApp, target: Target): void {
   );
 }
 
-/** Moves the app's manifests and its lockfile to `target`. */
-export function install(app: OpenApp, target: Target): void {
+/**
+ * Moves the app's manifests and its lockfile to `target`. Returns what bun warned
+ * about, that a patch of the old version no longer applies for example.
+ */
+export function install(app: OpenApp, target: Target): string[] {
   const lockfile = app.read(LOCKFILE) ?? "";
   target.provide();
   try {
@@ -77,12 +82,13 @@ export function install(app: OpenApp, target: Target): void {
     // install 5.1.6. The version itself goes in first, and once it's locked, bun
     // keeps it for the range.
     write(app, (entry) => (pointsElsewhere(entry) ? undefined : target.exactly(entry.name)));
-    bunInstall(app);
+    const warnings = bunInstall(app);
     if (target.folder === undefined) {
       write(app, (entry) => rangeAfter(target, entry));
-      bunInstall(app);
+      warnings.push(...bunInstall(app));
     }
     verify(app, target);
+    return [...new Set(warnings)];
   } catch (error) {
     write(app, () => undefined);
     writeFileSync(join(app.root, LOCKFILE), lockfile);

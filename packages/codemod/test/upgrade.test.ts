@@ -38,7 +38,7 @@ describe("an upgrade", () => {
   it("sets the version in every manifest, a workspace under scripts/ too, and changes nothing else in them", () => {
     const root = upgradeApp("upgrade");
     const before = appTree(root);
-    const { code, out, calls } = runUpgrade(root);
+    const { code, out, err, calls } = runUpgrade(root);
     expect(code).toBe(0);
     const after = appTree(root);
     for (const file of MANIFESTS) {
@@ -70,6 +70,16 @@ describe("an upgrade", () => {
       "quickdraw-skills link",
       "bun run docs:generate",
     ]);
+    expect(err).toBe(
+      [
+        "bun install, for quickdraw 5.1.6",
+        "warn: patches/core.patch no longer applies",
+        "quickdraw-skills link",
+        "bun run docs:generate",
+      ]
+        .map((line) => `quickdraw-codemod: ${line}\n`)
+        .join(""),
+    );
     expect(out).toBe(
       [
         "## quickdraw 5.1.2 to 5.1.6",
@@ -109,6 +119,27 @@ describe("an upgrade", () => {
     });
     expect(runUpgrade(root, ["--to", "5.1.5"]).out).not.toContain("packages/shared/package.json");
     expect(appTree(root).get("packages/shared/package.json")).toContain('">=5.1.0"');
+    expect(locked(root)).toEqual(["5.1.5"]);
+  });
+
+  it("moves the catalog's entry, and leaves the entries that point at it", () => {
+    const root = upgradeApp("upgrade-catalog", (app) => {
+      rewrite(app, "package.json", (text) =>
+        text.replace(
+          /"workspaces": (\[[^\]]+\])/u,
+          '"workspaces": { "packages": $1, "catalog": { "@fitzzero/quickdraw-core": "^5.1.2" } }',
+        ),
+      );
+      for (const file of ["packages/shared/package.json", "scripts/seed/package.json"]) {
+        rewrite(app, file, (text) => text.replace("^5.1.2", "catalog:"));
+      }
+    });
+    expect(runUpgrade(root, ["--to", "5.1.5"]).code).toBe(0);
+    const tree = appTree(root);
+    expect(tree.get("package.json")).toContain(
+      '"catalog": { "@fitzzero/quickdraw-core": "^5.1.5" }',
+    );
+    expect(tree.get("packages/shared/package.json")).toContain('"catalog:"');
     expect(locked(root)).toEqual(["5.1.5"]);
   });
 
@@ -392,7 +423,7 @@ describe("the heap", () => {
   it("is sized by the sources of the packages that use quickdraw", () => {
     const root = upgradeApp("heap");
     expect(relaunchHeap(["upgrade", root])).toBeUndefined();
-    // All but packages/ui, which has no quickdraw entry.
+    // Without packages/ui, which has no quickdraw entry, declarations and generated code.
     expect(relaunchHeap(["upgrade", root, "--heap", "4096"])).toEqual({ heap: 4096, files: 8 });
     expect(relaunchHeap(["upgrade", join(root, "nowhere"), "--heap", "4096"])).toBeUndefined();
   });
