@@ -33,6 +33,7 @@ whatever the version.
 | `.claude/skills/quickdraw-new-service` | adding a service end to end: contract, service, registration, client, tests                                                                                                                                        |
 | `.claude/skills/quickdraw-migrate-v5`  | moving a 4.x app to 5.0 with `@fitzzero/quickdraw-codemod` and the migration guide                                                                                                                                 |
 | `.claude/skills/quickdraw-api-docs`    | describes on every contract member, and the API docs kept current: committed and checked, or regenerated on each push by the workflow file it ships (`docs-api.yml`, which an app copies into `.github/workflows`) |
+| `.claude/skills/quickdraw-upgrade`     | moving a 5.x app to a newer release: finishing an upgrade pull request, and the daily workflow that opens them                                                                                                     |
 | `.claude/hooks/no-bare-bun.mjs`        | a Claude Code hook that refuses `bun <script>` where `bun run <script>` is meant; runs once the settings name it (below)                                                                                           |
 
 Each rule's `paths` frontmatter follows the quickdraw template's layout, so

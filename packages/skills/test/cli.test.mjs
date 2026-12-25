@@ -25,7 +25,12 @@ import { after, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const packageDir = join(dirname(fileURLToPath(import.meta.url)), "..");
-const SKILLS = ["quickdraw-api-docs", "quickdraw-migrate-v5", "quickdraw-new-service"];
+const SKILLS = [
+  "quickdraw-api-docs",
+  "quickdraw-migrate-v5",
+  "quickdraw-new-service",
+  "quickdraw-upgrade",
+];
 const RULES = [
   "quickdraw-access.md",
   "quickdraw-client.md",
@@ -117,7 +122,7 @@ describe("quickdraw-skills link", () => {
     assert.ok(
       existsSync(join(repo.root, ".claude", "skills", "quickdraw-new-service", "SKILL.md")),
     );
-    assert.match(result.stdout, /3 skills, 4 rules and 1 hook in \.claude \(8 updated, 0 pruned\)/);
+    assert.match(result.stdout, /4 skills, 4 rules and 1 hook in \.claude \(9 updated, 0 pruned\)/);
   });
 
   it("changes nothing when run again", () => {
@@ -344,7 +349,7 @@ describe("quickdraw-skills link --check", () => {
     run(repo, ["link"]);
     const result = run(repo, ["link", "--check"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /3 skills, 4 rules and 1 hook linked and up to date/);
+    assert.match(result.stdout, /4 skills, 4 rules and 1 hook linked and up to date/);
   });
 
   it("reports missing links without creating them", () => {
@@ -354,7 +359,7 @@ describe("quickdraw-skills link --check", () => {
     for (const name of [...SKILLS, ...RULES, ...HOOKS]) {
       assert.match(result.stderr, new RegExp(`${name.replace(".", "\\.")} is missing`));
     }
-    assert.match(result.stderr, /8 link\(s\) out of date: run 'quickdraw-skills link'/);
+    assert.match(result.stderr, /9 link\(s\) out of date: run 'quickdraw-skills link'/);
     assert.equal(existsSync(join(repo.root, ".claude")), false);
   });
 
@@ -417,7 +422,7 @@ describe("quickdraw-skills link --check --strict", () => {
     run(repo, ["link"]);
     const result = run(repo, ["link", "--check", "--strict"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /3 skills, 4 rules and 1 hook linked and up to date/);
+    assert.match(result.stdout, /4 skills, 4 rules and 1 hook linked and up to date/);
   });
 
   it("fails on a real file or directory in a rule's or skill's place", () => {
@@ -479,7 +484,7 @@ describe("quickdraw-skills link --check --strict", () => {
     assert.equal(result.status, 1);
     assert.match(
       result.stderr,
-      /7 link\(s\) out of date: run 'quickdraw-skills link'; 1 rule\(s\), skill\(s\) or hook\(s\) left alone/,
+      /8 link\(s\) out of date: run 'quickdraw-skills link'; 1 rule\(s\), skill\(s\) or hook\(s\) left alone/,
     );
   });
 
