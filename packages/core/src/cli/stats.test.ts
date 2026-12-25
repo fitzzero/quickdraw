@@ -1,15 +1,19 @@
 // `quickdraw-stats` (src/cli/stats.ts): the lines of
-// `createServer({ callStats })`, added up from a log in whatever a log
-// system wraps around them. `scripts/dist-smoke.mjs` runs the built command.
+// `createServer({ callStats })`, added up from a log, as tables. How they are
+// found in a log is `logEntries.test.ts`'s. `scripts/dist-smoke.mjs` runs the
+// built command.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureLogger } from "../server/__tests__/fixtures";
 import { createCallStats } from "../server/observability/callStats";
-import type { CallRecord, CollectionReadRecord } from "../server/pipeline/metrics";
+import type { CallRecord, CollectionReadRecord, FlushRecord } from "../server/pipeline/metrics";
 import { main } from "./stats";
 
-async function* linesOf(log: string): AsyncGenerator<string> {
-  yield* log.split("\n");
+/** A log as stdin hands it over: in pieces cut anywhere. */
+async function* piecesOf(log: string): AsyncGenerator<string> {
+  for (let at = 0; at < log.length; at += 1_000) {
+    yield log.slice(at, at + 1_000);
+  }
 }
 
 /** Runs the command on a log, collecting what it prints. */
@@ -17,7 +21,7 @@ async function run(log: string, ...args: string[]) {
   let out = "";
   let err = "";
   const code = await main(args, {
-    lines: () => linesOf(log),
+    log: () => piecesOf(log),
     out: (text) => {
       out += text;
     },
@@ -67,14 +71,22 @@ const boardRead: CollectionReadRecord = {
   itemCount: 50,
 };
 
-/** What a server logs of these minutes, as a JSON logger writes it: one entry per line. */
-function entriesOfMinutes(...minutes: (readonly (CallRecord | CollectionReadRecord)[])[]) {
+function batch(method: string, waitMs: number, runMs: number): FlushRecord {
+  return { requestId: "req-3", service: "taskService", method, rows: 1, waitMs, runMs };
+}
+
+type Records = readonly (CallRecord | CollectionReadRecord | FlushRecord)[];
+
+/** What a server that logs `top` lines a kind logs of these minutes, as a JSON logger writes it: one entry per line. */
+function entriesWith(top: number, ...minutes: Records[]) {
   const logger = captureLogger();
-  const stats = createCallStats({ logger, everyMs: 60_000, top: 40 });
+  const stats = createCallStats({ logger, everyMs: 60_000, top });
   for (const records of minutes) {
     for (const record of records) {
       if ("collection" in record) {
         stats.collectionRead(record);
+      } else if ("rows" in record) {
+        stats.flush(record);
       } else {
         stats.call(record);
       }
@@ -84,6 +96,8 @@ function entriesOfMinutes(...minutes: (readonly (CallRecord | CollectionReadReco
   stats.stop();
   return logger.entries.map(({ level, message, meta }) => ({ level, message, ...meta }));
 }
+
+const entriesOfMinutes = (...minutes: Records[]) => entriesWith(40, ...minutes);
 
 const jsonLines = (entries: readonly unknown[]): string =>
   entries.map((entry) => JSON.stringify(entry)).join("\n");
@@ -145,6 +159,103 @@ describe("quickdraw-stats", () => {
     }
   });
 
+  it("puts the writer whose batches take the time first, and shows the waits for them apart", async () => {
+    // One batch of 800 ms every 2 s, and one of 2 ms every 50 ms, which waits for it when it must.
+    const minute = Array.from({ length: 30 }, () => [
+      batch("importAll", 0.5, 800),
+      ...Array.from({ length: 40 }, (_, index) =>
+        batch("rename", Math.max(0, 800 - index * 50), 2),
+      ),
+    ]).flat();
+    const { out } = await run(jsonLines(entriesOfMinutes(minute, minute)));
+    expect(out).toMatchInlineSnapshot(`
+      "Live updates           count  p50 ms  p95 ms  p99 ms  slowest ms  wait p95 ms  total s
+      taskService.importAll     60     800     800     800         800        0.471       48
+      taskService.rename     2,400       2       2       2           2          692      4.8
+      "
+    `);
+  });
+
+  it("shows no size for a method whose replies have none, and the size of those that do", async () => {
+    const { out } = await run(
+      jsonLines(
+        entriesOfMinutes([
+          ...Array.from({ length: 50 }, () => call("get", 4, 0)),
+          call("get", 4, 1_000),
+          call("list", 4, 0),
+        ]),
+      ),
+    );
+    expect(row(out, "taskService.get")[6]).toBe("1.05 KB");
+    expect(row(out, "taskService.list")[6]).toBe("-");
+  });
+
+  describe("marks a name that may lack minutes", () => {
+    // 60 methods, of which `get` is among the busiest only when something held it up.
+    const others = Array.from({ length: 59 }, (_, index) => call(`other${index}`, 1_000 + index));
+    const quiet = [...others, ...Array.from({ length: 600 }, () => call("get", 1))];
+    const heldUp = [...others, ...Array.from({ length: 600 }, () => call("get", 390))];
+    const day = [heldUp, ...Array.from({ length: 11 }, () => quiet)];
+    const footnote = `
+* May lack minutes: a server logs a line for each of a minute's busiest names,
+  and one for the rest together (_others). What a marked row has are its busy
+  minutes, so its times may look worse than they were. A minute had up to
+  60 names here: createServer({ callStats: { top: 60 } }) logs a line for each.
+`;
+
+    it("when a minute had more names than lines, and says what helps", async () => {
+      const { out } = await run(jsonLines(entriesOfMinutes(...day)));
+      const [name, count, p50] = row(out, "taskService.get");
+      expect([name, count]).toEqual(["taskService.get *", "600"]);
+      expect(Number(p50)).toBeGreaterThan(380);
+      // It was among the busiest in every minute: all of it is here.
+      expect(row(out, "taskService.other58").slice(0, 2)).toEqual(["taskService.other58", "12"]);
+      expect(row(out, "_others")[0]).toBe("_others");
+      expect(out.endsWith(footnote)).toBe(true);
+    });
+
+    it("and none when every name had a line, as it advises", async () => {
+      const { out } = await run(jsonLines(entriesWith(60, ...day)));
+      expect(row(out, "taskService.get").slice(0, 3)).toEqual(["taskService.get", "7,200", "1.02"]);
+      expect(out).not.toContain("*");
+      expect(out).not.toContain("_others");
+    });
+
+    it("in each kind for itself, and over several servers", async () => {
+      const batches = [batch("rename", 0, 2), batch("importAll", 0, 9)];
+      const one = entriesWith(1, [call("get", 9), call("list", 1), batches[0] as FlushRecord]);
+      const two = entriesWith(1, [call("list", 9), ...batches]);
+      const { out } = await run(jsonLines([...one, ...two]));
+      const marked = out.split("\n").flatMap((text) => /^(\S+) \*/.exec(text)?.[1] ?? []);
+      // `get` and `importAll` had a line in the one minute of their kind that had more names.
+      expect(marked).toEqual(["taskService.list", "taskService.rename"]);
+      expect(out).toContain("callStats: { top: 2 }");
+    });
+
+    it("every name, when the lines of the others were filtered out of the log", async () => {
+      const lines = jsonLines(entriesOfMinutes(...day)).split("\n");
+      const { out } = await run(lines.filter((line) => /other5|get/.test(line)).join("\n"));
+      const names = out.split("\n").filter((text) => text.startsWith("taskService."));
+      expect(names).toHaveLength(10);
+      for (const text of names) {
+        expect(text).toMatch(/^taskService\.\w+ \*/);
+      }
+    });
+  });
+
+  it("prints no control character of a name, and no more of a long one than a row can show", async () => {
+    const [entry = {}] = entriesOfMinutes([call("get", 4)]);
+    const names = ["\u001b[2J\u001b]0;title\u0007", "a\r\nb\u0085", "\u202eevil\u2066", "\u2028"];
+    const { out } = await run(
+      jsonLines([...names, "x".repeat(5_000)].map((name) => ({ ...entry, name }))),
+    );
+    expect(out.replaceAll("\n", "")).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}]/u);
+    expect(out).toContain("\\u{1b}[2J\\u{1b}]0;title\\u{7} ");
+    expect(out).toContain("a\\u{d}\\u{a}b\\u{85} ");
+    expect(out).toContain(`${"x".repeat(120)}... `);
+    expect(Math.max(...out.split("\n").map((text) => text.length))).toBeLessThan(200);
+  });
+
   describe("finds the entries in what a log system wraps around them", () => {
     const wrappers: Readonly<Record<string, (entry: object) => string>> = {
       "Cloud Logging's jsonPayload": (entry) =>
@@ -202,8 +313,11 @@ describe("quickdraw-stats", () => {
     ].join("\n");
     const { code, out, err } = await run(log);
     expect(code).toBe(0);
-    expect(err).toBe("quickdraw-stats: skipped 2 entries it could not read\n");
+    // Two that are damaged, and two lines that only name them.
+    expect(err).toBe("quickdraw-stats: skipped 4 entries it could not read\n");
     expect(row(out, "taskService.get")[1]).toBe("1");
+    const { err: one } = await run(`${JSON.stringify(entry).slice(0, -5)}\n`);
+    expect(one).toContain("quickdraw-stats: skipped 1 entry it could not read\n");
   });
 
   it("fails on a log without an entry, and says where entries come from", async () => {
@@ -215,10 +329,37 @@ describe("quickdraw-stats", () => {
     }
   });
 
-  it("fails on a JSON array that was cut off", async () => {
-    const { code, err } = await run('[\n  {"jsonPayload": {');
+  it("adds up what is left of a JSON array that was cut off, and says what it lost", async () => {
+    const entries = entriesOfMinutes([call("get", 4)], [call("get", 4)], [call("get", 4)]);
+    const array = JSON.stringify(
+      entries.map((jsonPayload) => ({ insertId: "1", jsonPayload })),
+      null,
+      2,
+    );
+    const { code, out, err } = await run(array.slice(0, -100));
+    expect(code).toBe(0);
+    expect(row(out, "taskService.get")[1]).toBe("2");
+    expect(err).toBe("quickdraw-stats: skipped 1 entry it could not read\n");
+    // Nothing of it is one: the usual answer to a log without an entry.
+    expect((await run('[\n  {"jsonPayload": {')).code).toBe(1);
+  });
+
+  it("fails when the log cannot be read, and prints no table of its beginning", async () => {
+    let err = "";
+    const code = await main([], {
+      log: async function* () {
+        yield `${jsonLines(entriesOfMinutes([call("get", 4)]))}\n`;
+        throw new Error("EIO: i/o error, read");
+      },
+      out: () => {
+        throw new Error("printed a table");
+      },
+      err: (text) => {
+        err += text;
+      },
+    });
     expect(code).toBe(1);
-    expect(err).toMatch(/^quickdraw-stats: .*JSON/);
+    expect(err).toBe("quickdraw-stats: EIO: i/o error, read\n");
   });
 
   it("prints its usage, and refuses arguments it does not know", async () => {

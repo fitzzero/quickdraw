@@ -15,8 +15,9 @@ import {
 } from "../__tests__/fixtures";
 import { createServer } from "../createServer";
 import type { CallRecord, CollectionReadRecord, FlushRecord } from "../pipeline/metrics";
+import { createWriteTracker } from "../uow/unitOfWork";
 import { callStatsSettings, createCallStats, type CallStats } from "./callStats";
-import { FINE_MS, percentile, read } from "./histogram";
+import { COARSE_MS, FINE_MS, percentile, read } from "./histogram";
 import { readStatsLine } from "./statsLine";
 
 function call(method: string, durationMs: number, fields: Partial<CallRecord> = {}): CallRecord {
@@ -70,8 +71,7 @@ function batch(fields: Partial<FlushRecord> = {}): FlushRecord {
 
 const running: CallStats[] = [];
 
-function start(top = 40) {
-  const logger = captureLogger();
+function start(top = 40, logger = captureLogger()) {
   const stats = createCallStats({ logger, everyMs: 60_000, top });
   running.push(stats);
   return { stats, logger, lines: () => logger.entries.map((entry) => entry.meta ?? {}) };
@@ -164,9 +164,12 @@ describe("the statistics", () => {
     expect(sub.max).toBe(30);
     expect((sub.p95 as number) / 30).toBeCloseTo(1, 1);
     expect(sub).not.toHaveProperty("accessP95");
-    // A batch lasted from its arrival until its frames were sent; the queue is its wait.
-    expect(rename).toMatchObject({ max: 25, totalMs: 25 });
+    // A batch's time is its own; how long it waited for the ones before it is the queue.
+    expect(rename).toMatchObject({ max: 5, totalMs: 5 });
     expect((rename.queueP95 as number) / 20).toBeCloseTo(1, 0);
+    const waits = read(COARSE_MS, String(rename.hQueue));
+    expect(waits && percentile(waits, 1)).toBeCloseTo(rename.queueP95 as number, 1);
+    expect(sub).not.toHaveProperty("hQueue");
     expect(rename).not.toHaveProperty("bytesP95");
     expect(rename).not.toHaveProperty("hBytes");
     expect(logger.entries.map((entry) => entry.message.split(" in ")[0])).toEqual([
@@ -189,6 +192,23 @@ describe("the statistics", () => {
     ]);
   });
 
+  it("put the writer whose batches take the time first, not the ones that waited for them", () => {
+    const { stats, lines } = start(1);
+    // One batch of 800 ms every 2 s, and a small one every 50 ms that waits it out.
+    for (let count = 0; count < 30; count += 1) {
+      stats.flush(batch({ method: "importAll", waitMs: 0.1, runMs: 800 }));
+      for (let behind = 0; behind < 16; behind += 1) {
+        stats.flush(batch({ method: "rename", waitMs: 800 - behind * 50, runMs: 2 }));
+      }
+    }
+    vi.advanceTimersByTime(60_000);
+    expect(lines()).toMatchObject([
+      { name: "taskService.importAll", count: 30, max: 800, totalMs: 24_000 },
+      { name: "_others", count: 480, max: 2, totalMs: 960 },
+    ]);
+    expect(lines()[1]?.queueP95).toBeGreaterThan(700);
+  });
+
   it("log the busiest by total time, and the rest together as _others", () => {
     const { stats, lines } = start(2);
     // Many short calls are busier than one long one.
@@ -208,6 +228,69 @@ describe("the statistics", () => {
     const others = read(FINE_MS, String(lines()[2]?.h));
     expect(others).toBeDefined();
     expect(others && percentile(others, 0.5) / 50).toBeCloseTo(1, 1);
+  });
+
+  it("say in each line of a minute that had more names than lines how many it had", () => {
+    const { stats, lines } = start(2);
+    for (const method of ["get", "list", "count"]) {
+      stats.call(call(method, 5));
+    }
+    // Another kind, with names to spare: its lines are whole.
+    stats.flush(batch());
+    vi.advanceTimersByTime(60_000);
+    expect(lines().map(({ kind, name, names }) => [kind, name, names])).toEqual([
+      ["call", "taskService.get", 3],
+      ["call", "taskService.list", 3],
+      ["call", "_others", 3],
+      ["flush", "taskService.rename", undefined],
+    ]);
+    // As many names as lines: nothing is left over.
+    stats.call(call("get", 5));
+    stats.call(call("list", 5));
+    vi.advanceTimersByTime(60_000);
+    expect(lines().slice(4)).toHaveLength(2);
+    for (const line of lines().slice(3)) {
+      expect(line).not.toHaveProperty("names");
+    }
+  });
+
+  it("count the size of a reply that has one, and none for a call from inside the server", () => {
+    const { stats, lines } = start();
+    for (let count = 0; count < 50; count += 1) {
+      stats.call(call("get", 5, { transport: "internal", bytes: 0 }));
+      stats.call(call("list", 4, { transport: "internal", bytes: 0 }));
+    }
+    stats.call(call("get", 5, { bytes: 2_000 }));
+    stats.collectionRead(collectionRead({ bytes: 0 }));
+    vi.advanceTimersByTime(60_000);
+    const [get = {}, list = {}, board = {}] = lines();
+    expect(get).toMatchObject({ name: "taskService.get", count: 51 });
+    expect((get.bytesP95 as number) / 2_000).toBeCloseTo(1, 0);
+    expect(get.hBytes).toMatch(/^\d+:1$/);
+    for (const line of [list, board]) {
+      expect(line).not.toHaveProperty("bytesP95");
+      expect(line).not.toHaveProperty("hBytes");
+    }
+  });
+
+  it("survive a logger that throws, on the timer and as they stop", () => {
+    const logger = captureLogger();
+    const tried: string[] = [];
+    const { stats } = start(40, {
+      ...logger,
+      info: (message) => {
+        tried.push(message.split(":")[0] ?? "");
+        throw new Error("disk full");
+      },
+    });
+    stats.call(call("get", 5));
+    stats.call(call("list", 4));
+    expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
+    // Each line is tried, and the next minute's too.
+    expect(tried).toEqual(["taskService.get", "taskService.list"]);
+    stats.call(call("get", 5));
+    expect(() => stats.stop()).not.toThrow();
+    expect(tried).toHaveLength(3);
   });
 
   it("log what they have when they stop, and leave no timer", () => {
@@ -284,6 +367,70 @@ describe("createServer({ callStats })", () => {
       ["call", "taskService.get", 2],
       ["call", "taskService.rename", 1],
     ]);
+  });
+
+  it("counts what an onFlush of the app writes, which the hook itself is not told of", async () => {
+    const logger = captureLogger();
+    const tracker = createWriteTracker({ development: false });
+    const write = (id: string): void =>
+      tracker.record([{ model: "task", id, op: "update", fields: ["title"] }]);
+    const heard: string[] = [];
+    const server = createServer({
+      services: [
+        qd.defineService(task, {
+          methods: {
+            ...taskDefaults,
+            rename: {
+              ...taskDefaults.rename,
+              handler: ({ input }) => {
+                write(input.id);
+                return taskDefaults.rename.handler();
+              },
+            },
+          },
+        }),
+      ],
+      db,
+      http: false,
+      logger,
+      callStats: true,
+      unitOfWork: tracker.unitOfWork,
+      onFlush: (record) => {
+        heard.push(record.service ?? "none");
+        if (heard.length < 30) {
+          write("log");
+        }
+      },
+    });
+    const caller = server.dispatcher.caller(alice);
+    await caller.taskService.rename({ id: "t1", title: "x" });
+    await tick(5);
+    await caller.taskService.rename({ id: "t2", title: "x" });
+    await tick(5);
+    await server.close();
+    expect(heard).toEqual(["taskService", "taskService"]);
+    expect(logged(logger)).toEqual([
+      ["call", "taskService.rename", 2],
+      ["flush", "_outside", 2],
+      ["flush", "taskService.rename", 2],
+    ]);
+  });
+
+  it("closes with a logger that throws", async () => {
+    const logger = captureLogger();
+    const info = vi.fn(() => {
+      throw new Error("disk full");
+    });
+    const server = createServer({
+      services: [service],
+      db,
+      http: false,
+      logger: { ...logger, info },
+      callStats: true,
+    });
+    await server.dispatcher.caller(alice).taskService.get({ id: "t1" });
+    await expect(server.close()).resolves.toBeUndefined();
+    expect(info).toHaveBeenCalledOnce();
   });
 
   it("counts a call that ends while the server closes", async () => {

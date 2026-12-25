@@ -272,6 +272,41 @@ describe("onCollectionRead", () => {
     expect(queued?.queueMs).toBeGreaterThan(0);
   });
 
+  it("counts all the time of a read whose socket left as it waited as its wait", async () => {
+    let release = (): void => undefined;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reads = 0;
+    const storage: StorageAdapter = Object.freeze({
+      ...h.storage,
+      findMany: async (model: string, args?: Readonly<Record<string, unknown>>) => {
+        reads += 1;
+        await hold;
+        return await h.storage.findMany(model, args);
+      },
+    });
+    const { app, starts, records } = await start({
+      storage,
+      limits: { maxInFlight: 1, maxQueued: 1 },
+    });
+    const connection = await app.connect(as(board.ada));
+    // Their replies never come: the socket is gone by then.
+    void colSub(connection, "byProject", board.p1).catch(() => undefined);
+    await expect.poll(() => reads).toBeGreaterThan(0);
+    void colSub(connection, "board", board.p1).catch(() => undefined);
+    await expect.poll(() => starts.length).toBe(2);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 30);
+    });
+    await connection.close();
+    await expect.poll(() => records.length).toBe(1);
+    release();
+    expect(records[0]).toMatchObject({ collection: "board", outcome: "CANCELLED" });
+    expect(records[0]?.queueMs).toBeGreaterThanOrEqual(25);
+    expect(records[0]?.queueMs).toBe(records[0]?.durationMs);
+  });
+
   it("logs a hook that throws, and still answers the read", async () => {
     const errors: string[] = [];
     const logger: Logger = {

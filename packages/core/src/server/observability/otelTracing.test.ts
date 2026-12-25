@@ -319,9 +319,12 @@ describe("otelTracing", () => {
     });
     await app.get();
     expect(spans()).toEqual([]);
-    // Its log lines still name the trace, which puts them together without it.
+    // Its log lines still name the trace, which puts them together without it, and say there is none to look up.
     expect(traceId).toMatch(/^[0-9a-f]{32}$/);
-    expect(app.logger.at("debug")[0]?.meta?.trace_id).toBe(traceId);
+    expect(app.logger.at("debug")[0]?.meta).toMatchObject({
+      trace_id: traceId,
+      trace_sampled: false,
+    });
   });
 
   it("names the span in the call's log entry, and only a traced call's", async () => {
@@ -334,6 +337,7 @@ describe("otelTracing", () => {
       method: "get",
       trace_id: traceId,
       span_id: spanId,
+      trace_sampled: true,
     });
     const untraced = traced(tracer, () => taskRow(), { tracing: undefined });
     await untraced.get();
@@ -341,6 +345,7 @@ describe("otelTracing", () => {
     expect(meta).toMatchObject({ method: "get" });
     expect(meta).not.toHaveProperty("trace_id");
     expect(meta).not.toHaveProperty("span_id");
+    expect(meta).not.toHaveProperty("trace_sampled");
   });
 
   it("marks what is the server's fault as an error, and nothing a client caused", async () => {

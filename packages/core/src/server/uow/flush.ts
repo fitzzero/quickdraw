@@ -11,6 +11,11 @@
 // client that merges a patch only "when rev is newer" never drops one. A
 // slow flush therefore holds up every flush behind it: each one's record
 // (`FlushRecord`) tells that wait from the flush's own time.
+//
+// The app's `onFlush` hears of every flush, and may write to the database
+// itself. What it writes flushes in its turn like any other write, and is
+// known for its own (`inObserver`), or it would hear of that flush too, write
+// again, and never stop.
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "../../contract/logger";
@@ -118,8 +123,23 @@ export interface FlushRevisions {
   forFlush(): (() => Promise<number>) | undefined;
 }
 
-/** Told of each flush once it ended, whether it failed or not. */
-export type FlushObserver = (record: FlushRecord) => void;
+/**
+ * Told of each flush once it ended, whether it failed or not. `own` is true
+ * for one that holds only what an observer wrote ({@link inObserver}).
+ */
+export type FlushObserver = (record: FlushRecord, own: boolean) => void;
+
+const observers = new AsyncLocalStorage<boolean>();
+
+/** True in whatever an observer of flushes started, on any server of the process. */
+export function inObserver(): boolean {
+  return observers.getStore() === true;
+}
+
+/** Runs `fn` as no observer's work: writes that others made too are not its own. */
+export function outsideObserver<T>(fn: () => T): T {
+  return observers.run(false, fn);
+}
 
 /**
  * A sink that runs the flushes it receives one at a time, in the order they
@@ -137,15 +157,20 @@ export type FlushObserver = (record: FlushRecord) => void;
  *
  * `observe` is told how long each flush waited for its turn and how long it
  * then took, the wait for a shared revision included: the flushes behind it
- * wait for that too. One started inside another waited for nothing.
+ * wait for that too. One started inside another waited for nothing. It is
+ * told outside the run, so what it writes itself waits for its turn.
  */
 export function inRevisionOrder(
   sink: FlushSink,
   revisions?: FlushRevisions,
   observe?: FlushObserver,
 ): FlushSink {
-  const running = new AsyncLocalStorage<true>();
+  const running = new AsyncLocalStorage<boolean>();
   let last: Promise<void> = Promise.resolve();
+  const tell = (record: FlushRecord): void => {
+    const own = inObserver();
+    running.run(false, () => observers.run(true, () => observe?.(record, own)));
+  };
   return Object.freeze({
     flush(writes: readonly WriteRecord[], info: FlushInfo): Promise<void> {
       const arrivedAt = performance.now();
@@ -154,7 +179,7 @@ export function inRevisionOrder(
         try {
           await sink.flush(writes, shared === undefined ? info : { ...info, rev: await shared() });
         } finally {
-          observe?.({
+          tell({
             requestId: info.requestId,
             service: info.service,
             method: info.method,

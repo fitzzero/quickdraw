@@ -2,28 +2,36 @@
 // with `createServer({ callStats })` (`../server/observability/statsLine.ts`)
 // and prints each name's percentiles over all of them. Percentiles of
 // different minutes and servers cannot be averaged, so it adds the lines'
-// histograms, and the result is as exact as one line is: within 5%.
+// histograms, and the result is as exact as one line is: within 5%, from
+// 0.1 ms up. `logEntries.ts` finds the lines in what a log system made of
+// them, in memory that does not grow with the log.
 //
-// It takes a log as the log system hands it out. Entries are looked for in
-// the line's JSON, in the objects inside it (Cloud Logging's `jsonPayload`),
-// in JSON written as a string inside it (pm2's and Docker's `message` and
-// `log`), and after a text the line starts with (a timestamp). Every other
-// line is ignored.
+// A server logs a line for the busiest names of a minute only, and the rest
+// of them together. Such a minute's lines say so, and a name without one in
+// it is marked: what it did then, if anything, is in no line of its own, and
+// the rest of its lines are its busy minutes, which look worse than its day.
 
-import { createHistogram, FINE_MS, merge, percentile } from "../server/observability/histogram";
 import {
-  readStatsLine,
+  createHistogram,
+  FINE_MS,
+  merge,
+  percentile,
+  type Histogram,
+} from "../server/observability/histogram";
+import {
+  OTHERS,
   rounded,
   STATS_CATEGORY,
   STATS_KINDS,
   type ReadStats,
   type StatsKind,
 } from "../server/observability/statsLine";
+import { createLogReader } from "./logEntries";
 
 /** Where the command reads and writes. */
 export interface StatsInput {
-  /** The log, line by line; read only when there is something to add up. */
-  readonly lines: () => AsyncIterable<string>;
+  /** The log, in pieces cut anywhere; read only when there is something to add up. */
+  readonly log: () => AsyncIterable<string>;
   readonly out: (text: string) => void;
   readonly err: (text: string) => void;
 }
@@ -33,104 +41,56 @@ const USAGE = `Usage: quickdraw-stats < api.log
 Adds up the lines a quickdraw server logs with createServer({ callStats: true })
 and prints, busiest first, how often each method was called, its p50, p95, p99
 and slowest call, the p95 of its replies' sizes and its total time. The same for
-live lists and live updates. Lines of several servers and days add up.
+live lists, and for live updates with how long they waited for the ones before
+them. Lines of several servers and days add up. A name marked * was not among
+the busiest in some of the minutes, so its row may lack them.
 
-It reads the log on stdin: JSON lines, in whatever the log system wrapped around
-them (jsonPayload, message, a timestamp before them), or one JSON array of them.
-Other lines are ignored. The server's logger has to write its fields as JSON.
+It reads the log on stdin, of any length: JSON lines, in whatever the log system
+wrapped around them (jsonPayload, message, a timestamp before them), or one JSON
+array of them. Other lines are ignored. Entries that were cut off are skipped and
+counted. The server's logger has to write its fields as JSON.
 `;
-
-type Entry = Readonly<Record<string, unknown>>;
-
-/** How deep an entry may sit in what a log system wraps around it. */
-const MAX_DEPTH = 10;
-/** How many opening braces of a line are tried as the start of its JSON. */
-const MAX_STARTS = 5;
-
-/** The JSON object in a text, from its first brace on that starts one to its end. */
-function jsonIn(text: string): unknown {
-  let start = text.indexOf("{");
-  for (let tries = 0; start >= 0 && tries < MAX_STARTS; tries += 1) {
-    try {
-      return JSON.parse(text.slice(start)) as unknown;
-    } catch {
-      start = text.indexOf("{", start + 1);
-    }
-  }
-  return undefined;
-}
-
-/** The statistics entries in `value`, and in whatever it wraps. */
-function* entriesIn(value: unknown, depth = 0): Generator<Entry> {
-  if (depth > MAX_DEPTH) {
-    return;
-  }
-  if (typeof value === "string") {
-    if (value.includes(STATS_CATEGORY)) {
-      yield* entriesIn(jsonIn(value), depth + 1);
-    }
-    return;
-  }
-  if (typeof value !== "object" || value === null) {
-    return;
-  }
-  const fields = value as Entry;
-  if (fields.category === STATS_CATEGORY) {
-    yield fields;
-    return;
-  }
-  for (const member of Object.values(fields)) {
-    yield* entriesIn(member, depth + 1);
-  }
-}
-
-/**
- * The first line of a log that is one JSON value, not a line per entry: the
- * array `gcloud logging read --format=json` prints, or the object
- * `aws logs filter-log-events` does.
- */
-const DOCUMENT_START = /^\s*(?:\[\s*(?:[{\]]|$)|\{\s*$)/;
-
-/** The statistics entries of a log. */
-async function* entriesOf(lines: AsyncIterable<string>): AsyncGenerator<Entry> {
-  let document: string[] | undefined;
-  let started = false;
-  for await (const line of lines) {
-    if (!started && line.trim() !== "") {
-      started = true;
-      document = DOCUMENT_START.test(line) ? [] : undefined;
-    }
-    if (document === undefined) {
-      yield* entriesIn(line);
-    } else {
-      document.push(line);
-    }
-  }
-  if (document !== undefined) {
-    yield* entriesIn(JSON.parse(document.join("\n")));
-  }
-}
 
 /** One name's lines, added up. */
 interface Sum {
   count: number;
   maxMs: number;
   totalMs: number;
-  readonly durations: ReadStats["durations"];
-  bytes: ReadStats["bytes"];
+  /** Its lines of minutes that had more names than lines. */
+  crowded: number;
+  readonly durations: Histogram;
+  waits: Histogram | undefined;
+  bytes: Histogram | undefined;
 }
 
-type Sums = Readonly<Record<StatsKind, Map<string, Sum>>>;
+type Names = Map<string, Sum>;
+
+interface Sums {
+  readonly of: Readonly<Record<StatsKind, Names>>;
+  /** The most names a minute had, when they were more than its lines. */
+  mostNames: number;
+}
+
+function mergeInto(sum: Histogram | undefined, more: Histogram | undefined): Histogram | undefined {
+  if (more === undefined) {
+    return sum;
+  }
+  const into = sum ?? createHistogram(more.scale);
+  merge(into, more);
+  return into;
+}
 
 function addTo(sums: Sums, stats: ReadStats): void {
-  const names = sums[stats.kind];
+  const names = sums.of[stats.kind];
   let sum = names.get(stats.name);
   if (sum === undefined) {
     sum = {
       count: 0,
       maxMs: 0,
       totalMs: 0,
+      crowded: 0,
       durations: createHistogram(FINE_MS),
+      waits: undefined,
       bytes: undefined,
     };
     names.set(stats.name, sum);
@@ -138,11 +98,27 @@ function addTo(sums: Sums, stats: ReadStats): void {
   sum.count += stats.count;
   sum.maxMs = Math.max(sum.maxMs, stats.max);
   sum.totalMs += stats.totalMs;
+  sum.crowded += stats.names === undefined ? 0 : 1;
   merge(sum.durations, stats.durations);
-  if (stats.bytes !== undefined) {
-    sum.bytes ??= createHistogram(stats.bytes.scale);
-    merge(sum.bytes, stats.bytes);
-  }
+  sum.waits = mergeInto(sum.waits, stats.waits);
+  sum.bytes = mergeInto(sum.bytes, stats.bytes);
+  sums.mostNames = Math.max(sums.mostNames, stats.names ?? 0);
+}
+
+/**
+ * The names whose rows may lack minutes: those that may be in the line of the
+ * others (`_others`) of one. Every crowded minute has one such line, so a
+ * name that was among the busiest in all of them has as many of its own. When
+ * a name has more, some of those lines are missing from the log (it was
+ * filtered), and none of the names is known to be whole.
+ */
+function incomplete(names: Names): ReadonlySet<string> {
+  const minutes = names.get(OTHERS)?.crowded ?? 0;
+  const isKnown = [...names.values()].every(({ crowded }) => crowded <= minutes);
+  const lacking = [...names].filter(
+    ([name, { crowded }]) => name !== OTHERS && (!isKnown || crowded < minutes),
+  );
+  return new Set(lacking.map(([name]) => name));
 }
 
 function number(value: number): string {
@@ -161,16 +137,36 @@ function size(bytes: number): string {
   return `${Number(value.toPrecision(3))} ${units[unit]}`;
 }
 
+/** The longest name a row shows, in characters. */
+const LONGEST_NAME = 120;
+
+/** A name as it may go to a terminal: a log may hold anything, and a control character does things there. */
+function printable(name: string): string {
+  const cut = name.length > LONGEST_NAME ? `${name.slice(0, LONGEST_NAME)}...` : name;
+  return cut.replaceAll(
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    (char) => `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`,
+  );
+}
+
 const TITLES: Readonly<Record<StatsKind, string>> = {
   call: "Calls",
   collection: "Live lists",
   flush: "Live updates",
 };
 
-const COLUMNS = ["count", "p50 ms", "p95 ms", "p99 ms", "slowest ms", "size p95", "total s"];
+/** The columns between a name and its `total s`: its times, and what else tells most of its kind. */
+const TIMES = ["count", "p50 ms", "p95 ms", "p99 ms", "slowest ms"];
+const LAST: Readonly<Record<StatsKind, string>> = {
+  call: "size p95",
+  collection: "size p95",
+  flush: "wait p95 ms",
+};
 
-function rowOf(name: string, { count, maxMs, totalMs, durations, bytes }: Sum): string[] {
+function rowOf(name: string, { count, maxMs, totalMs, durations, waits, bytes }: Sum): string[] {
   const at = (share: number): string => number(Math.min(percentile(durations, share), maxMs));
+  const last =
+    waits === undefined ? bytes && size(percentile(bytes, 0.95)) : number(percentile(waits, 0.95));
   return [
     name,
     count.toLocaleString("en-US"),
@@ -178,21 +174,41 @@ function rowOf(name: string, { count, maxMs, totalMs, durations, bytes }: Sum): 
     at(0.95),
     at(0.99),
     number(maxMs),
-    bytes === undefined ? "-" : size(percentile(bytes, 0.95)),
+    last ?? "-",
     number(totalMs / 1000),
   ];
 }
 
 /** A table: the names to the left, the numbers to the right of their columns. */
-function tableOf(kind: StatsKind, names: ReadonlyMap<string, Sum>): string {
+function tableOf(kind: StatsKind, names: Names): string {
   const busiest = [...names].sort(([, a], [, b]) => b.totalMs - a.totalMs);
-  const rows = [[TITLES[kind], ...COLUMNS], ...busiest.map(([name, sum]) => rowOf(name, sum))];
-  const widths = [TITLES[kind], ...COLUMNS].map((_, column) =>
+  const marked = incomplete(names);
+  const titles = [TITLES[kind], ...TIMES, LAST[kind], "total s"];
+  const rows = [
+    titles,
+    ...busiest.map(([name, sum]) =>
+      rowOf(`${printable(name)}${marked.has(name) ? " *" : ""}`, sum),
+    ),
+  ];
+  const widths = titles.map((_, column) =>
     Math.max(...rows.map((row) => row[column]?.length ?? 0)),
   );
   const pad = (cell: string, column: number): string =>
     column === 0 ? cell.padEnd(widths[column] ?? 0) : cell.padStart(widths[column] ?? 0);
   return rows.map((row) => `${row.map(pad).join("  ")}\n`).join("");
+}
+
+/** What a marked row means, and what helps; empty when no row is marked. */
+function footnoteOf({ of, mostNames }: Sums): string {
+  if (Object.values(of).every((names) => incomplete(names).size === 0)) {
+    return "";
+  }
+  return `
+* May lack minutes: a server logs a line for each of a minute's busiest names,
+  and one for the rest together (${OTHERS}). What a marked row has are its busy
+  minutes, so its times may look worse than they were. A minute had up to
+  ${mostNames} names here: createServer({ callStats: { top: ${mostNames} } }) logs a line for each.
+`;
 }
 
 /**
@@ -209,26 +225,27 @@ export async function main(args: readonly string[], io: StatsInput): Promise<num
     io.err(`quickdraw-stats: unknown argument "${String(args[0])}"\n\n${USAGE}`);
     return 2;
   }
-  const sums: Sums = { call: new Map(), collection: new Map(), flush: new Map() };
-  let unreadable = 0;
+  const sums: Sums = {
+    of: { call: new Map(), collection: new Map(), flush: new Map() },
+    mostNames: 0,
+  };
+  const reader = createLogReader((line) => addTo(sums, line));
   try {
-    for await (const entry of entriesOf(io.lines())) {
-      const stats = readStatsLine(entry);
-      if (stats === undefined) {
-        unreadable += 1;
-      } else {
-        addTo(sums, stats);
-      }
+    for await (const piece of io.log()) {
+      reader.write(piece);
     }
+    reader.end();
   } catch (error) {
     io.err(`quickdraw-stats: ${error instanceof Error ? error.message : String(error)}\n`);
     return 1;
   }
+  const { unreadable } = reader;
   if (unreadable > 0) {
-    io.err(`quickdraw-stats: skipped ${unreadable} entries it could not read\n`);
+    const entries = unreadable === 1 ? "entry" : "entries";
+    io.err(`quickdraw-stats: skipped ${unreadable} ${entries} it could not read\n`);
   }
-  const tables = STATS_KINDS.filter((kind) => sums[kind].size > 0).map((kind) =>
-    tableOf(kind, sums[kind]),
+  const tables = STATS_KINDS.filter((kind) => sums.of[kind].size > 0).map((kind) =>
+    tableOf(kind, sums.of[kind]),
   );
   if (tables.length === 0) {
     io.err(
@@ -236,6 +253,6 @@ export async function main(args: readonly string[], io: StatsInput): Promise<num
     );
     return 1;
   }
-  io.out(tables.join("\n"));
+  io.out(tables.join("\n") + footnoteOf(sums));
   return 0;
 }

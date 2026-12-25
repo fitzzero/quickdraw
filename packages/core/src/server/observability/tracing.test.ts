@@ -52,7 +52,9 @@ function keeping() {
     },
     ids: () => {
       const id = active.getStore();
-      return id === undefined ? undefined : { trace_id: `trace of ${id}`, span_id: "1" };
+      return id === undefined
+        ? undefined
+        : { trace_id: `trace of ${id}`, span_id: "1", trace_sampled: true };
     },
   };
   return { active, starts, ended, tracing };
@@ -82,7 +84,11 @@ describe("createDispatcher({ tracing })", () => {
     await tick();
     expect(ended).toEqual(records);
     expect(during).toEqual(["req-1"]);
-    expect(logger.at("debug")[0]?.meta).toMatchObject({ trace_id: "trace of req-1", span_id: "1" });
+    expect(logger.at("debug")[0]?.meta).toMatchObject({
+      trace_id: "trace of req-1",
+      span_id: "1",
+      trace_sampled: true,
+    });
   });
 
   it("gives a call without a request id one, the same in its span and its record", async () => {
@@ -159,6 +165,19 @@ describe("createDispatcher({ tracing })", () => {
       ]);
     },
   );
+
+  it("takes null from a tracer without a span for none, and logs the call without ids", async () => {
+    const { get, records, logger } = counting({
+      run: (_start, work) => work(() => undefined),
+      ids: () => null as never,
+    });
+    expect(await get()).toEqual({ ok: true, data: taskRow() });
+    expect(records).toHaveLength(1);
+    expect(logger.entries).toEqual([
+      { level: "debug", message: expect.any(String), meta: expect.any(Object) },
+    ]);
+    expect(logger.entries[0]?.meta).not.toHaveProperty("trace_id");
+  });
 
   it("does not wait for a tracer that runs the work later, nor run it twice", async () => {
     let late: Promise<unknown> | undefined;

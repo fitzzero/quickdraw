@@ -98,6 +98,26 @@ describe("a histogram", () => {
     }
   });
 
+  it("keeps the bucket numbers that logs already hold", () => {
+    // A server writes these numbers into its log, and `quickdraw-stats` reads them back with the
+    // scales of its own version, months later or against a fleet that is half upgraded. With any
+    // other scale the same numbers stand for other times, and every percentile of those logs is
+    // wrong without an error. A scale that must change needs a new field in the line beside the old.
+    const bucketsOf = (of: Scale, values: readonly number[]): string[] =>
+      values.map((value) => write(counted(of, [value])).replace(":1", ""));
+    const times = [0, 0.05, 0.5, 4, 25, 120, 3_000, 60_000, 700_000];
+    expect(bucketsOf(FINE_MS, times).join()).toBe("0,1,34,77,115,147,213,274,321");
+    expect(bucketsOf(COARSE_MS, times).join()).toBe("0,1,10,22,32,40,58,74,87");
+    const sizes = [0, 5, 100, 1_000, 20_000, 1_630_000, 2_000_000_000];
+    expect(bucketsOf(COARSE_BYTES, sizes).join()).toBe("0,1,14,27,43,67,103");
+    // The same numbers, read back.
+    const middle = (of: Scale, text: string): number =>
+      percentile(read(of, text) ?? createHistogram(of), 0.5);
+    expect(middle(FINE_MS, "77:1")).toBeCloseTo(3.979, 3);
+    expect(middle(COARSE_MS, "22:1")).toBeCloseTo(4.2, 3);
+    expect(middle(COARSE_BYTES, "27:1")).toBeCloseTo(1_045.013, 3);
+  });
+
   it("is written with only the buckets it used, and read back the same", () => {
     const histogram = counted(FINE_MS, [0, 4.1, 4.1, 120]);
     const text = write(histogram);

@@ -4,7 +4,6 @@
 // `quickdraw-stats --help` prints the usage.
 
 import process from "node:process";
-import { createInterface } from "node:readline";
 import { main } from "./stats";
 
 const args = process.argv.slice(2);
@@ -12,7 +11,8 @@ const args = process.argv.slice(2);
 const asksForHelp = args.length === 0 && process.stdin.isTTY;
 
 process.exitCode = await main(asksForHelp ? ["--help"] : args, {
-  lines: () => createInterface({ input: process.stdin, crlfDelay: Infinity }),
+  // Pieces and not lines: a document may be one line of any length.
+  log: () => process.stdin.setEncoding("utf8"),
   out: (text) => {
     process.stdout.write(text);
   },

@@ -4800,8 +4800,8 @@ frames: its message renders the call, values included.
 `createServer({ callStats: true })` says what is slow from the log alone.
 Slow calls are logged one by one and fast ones are not, so a log holds no
 method's p50 or p95. With the option on, the server counts every call in
-memory, in a small histogram per method, and each minute it logs one line per
-method and starts again:
+memory, in a small histogram per method, and each minute it logs a line for
+each of the 40 busiest methods and starts again:
 
 ```json
 {
@@ -4827,24 +4827,33 @@ method and starts again:
 | Field                          | Holds                                                                                                                                                                      |
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `kind`                         | `call`; `collection`, a read of a live list, named `service.collection.sub`, `.resume` or `.items`; or `flush`, a batch of live updates, named after the method that wrote |
-| `count`, `errors`              | how many there were, and how many failed with `INTERNAL` or `TIMEOUT`                                                                                                      |
-| `p50`, `p95`, `max`, `totalMs` | how long they took, in milliseconds, with the wait before they ran                                                                                                         |
-| `queueP95`, `accessP95`        | the p95 of that wait (for a slot, or behind the batches before it), and of a call's access check                                                                           |
-| `bytesP95`                     | the p95 of the replies' sizes                                                                                                                                              |
-| `h`, `hBytes`                  | the histograms of the times and of the sizes, as `bucket:count`                                                                                                            |
+| `count`                        | how many there were                                                                                                                                                        |
+| `errors`                       | how many failed with `INTERNAL` or `TIMEOUT`; not on a `flush` line, where a batch that failed counts like any other                                                       |
+| `p50`, `p95`, `max`, `totalMs` | how long they took, in milliseconds: a call and a read with their wait for a slot, a batch of live updates without its wait                                                |
+| `queueP95`                     | the p95 of that wait: for a slot, or behind the batches before it                                                                                                          |
+| `accessP95`                    | the p95 of a call's access check                                                                                                                                           |
+| `bytesP95`                     | the p95 of the replies' sizes; not there when no reply had one, as for calls from inside the server                                                                        |
+| `names`                        | how many names the minute had, when they were more than get a line                                                                                                         |
+| `h`, `hQueue`, `hBytes`        | the histograms of the times, of a batch's waits and of the sizes, as `bucket:count`                                                                                        |
 
 The lines are logged at `info`, for the 40 names of each kind with the most
-total time. The rest share one line, `_others`. `callStats: { everyMs, top }`
-changes the minute (at least 1 s) and the 40. A line carries no user id, no
-input and no scope. A call to a method that does not exist counts as
-`_unknown`, so no client can add a name, and the live updates of a write
-outside any call as `_outside`. `server.close()` logs what was counted since
-the last lines. A line is 0.5 to 1 KB and a process logs at most 123 a
-minute, so one with every line in use writes about 130 MB a day.
+total time in that minute. The rest share one line, `_others`. So in an app
+with more than 40 methods, one that is only busy at times has lines of its
+busy minutes, and they do not add up to its day. `callStats: { top }` changes
+the 40: above the number of methods the app has, each of them gets its line.
+`{ everyMs }` changes the minute (at least 1 s).
+
+A line carries no user id, no input and no scope. A call to a method that
+does not exist counts as `_unknown`, so no client can add a name, and the
+live updates of a write outside any call as `_outside`. `server.close()` logs
+what was counted since the last lines. A line is 0.3 to 1.3 KB and a process
+logs at most 123 a minute, so one with every line in use writes about 130 MB
+a day.
 
 Percentiles of two minutes, or of two servers, cannot be averaged, but
 histograms can be added. The `quickdraw-stats` command does that: it reads a
-log on stdin and prints each name's percentiles over all of it, within 5%:
+log of any length on stdin and prints each name's percentiles over all of it,
+within 5% (from 0.1 ms up):
 
 ```bash
 # Cloud Logging: the last day of every instance
@@ -4859,14 +4868,30 @@ cat ~/.pm2/logs/api-out*.log | npx -p @fitzzero/quickdraw-core quickdraw-stats
 Calls                        count  p50 ms  p95 ms  p99 ms  slowest ms  size p95  total s
 chatService.listMine        51,204    11.1    67.4     147       1,224   40.1 KB    1,054
 messageService.postMessage  38,410    4.18    11.6    17.2        54.9   1.05 KB      195
-searchService.search         1,096    94.9     354     549         843   19.3 KB      139
+searchService.search *       1,096    94.9     354     549         843   19.3 KB      139
+
+* May lack minutes: a server logs a line for each of a minute's busiest names,
+  and one for the rest together (_others). What a marked row has are its busy
+  minutes, so its times may look worse than they were. A minute had up to
+  47 names here: createServer({ callStats: { top: 47 } }) logs a line for each.
 ```
 
-It finds the entries in whatever a log system wraps around them
+- A row marked `*` may lack minutes in which its name was not among the
+  busiest. Do not take its count and its times for the whole day.
+- `total s` can add up to more than the server worked. A call that a handler
+  makes through `ctx.services` counts under its own name, and in the time of
+  the method that made it.
+- The table of live updates starts with the writer whose batches take the most
+  time. It has no size but `wait p95 ms`: how long the writer's batches waited
+  for the ones before them.
+
+The command finds the entries in whatever a log system wraps around them
 (`jsonPayload`, JSON written as a string in `message`, a timestamp before the
-line) and ignores every other line. The logger has to write its fields as
-JSON, as Winston's `format.json()` does: the default `consoleLogger` prints
-them for people.
+line) and ignores every other line. An entry that the log system keeps twice,
+as text and parsed, counts once. A line that names `quickdraw.stats` but
+cannot be read, such as one that was cut off, is skipped, and the command says
+how many it skipped. The logger has to write its fields as JSON, as Winston's
+`format.json()` does: the default `consoleLogger` prints them for people.
 
 `createServer({ stallWatchdog: true })` watches the event loop. It samples
 the loop's delay every 20 ms (`perf_hooks.monitorEventLoopDelay`), reads it
@@ -4931,25 +4956,33 @@ calls slower than `slowMs` (default 1 s) or larger than `maxResponseBytes`
 (default 1 MiB) log at `warn`.
 
 `tracing` runs each call inside its span, so whatever the call does lands
-inside it by itself: the queries `@prisma/instrumentation` draws, the
-requests of an instrumented `fetch`, the spans the handler starts, the calls
-it makes through `ctx.services`, and the live updates its writes send. One
-trace then shows a call, its stages and every query it made. A read of a live
-list gets a span too, `service.collection.sub` (`.resume`, `.items`).
+inside it: the spans the handler starts, the calls it makes through
+`ctx.services`, the live updates its writes send, the requests of an
+instrumented `fetch`, and its queries, once the app registers
+`@prisma/instrumentation`, which draws them. One trace then shows a call, its
+stages and every query it made. A read of a live list gets a span too,
+`service.collection.sub` (`.resume`, `.items`).
 
 - A call's span is named `service.method`. It has the attributes above, and
   `quickdraw.request_id`, `quickdraw.queue_ms`, `quickdraw.duration_ms`,
   `quickdraw.response.size`, `quickdraw.sql_statements` and
   `quickdraw.shared`: true for a call that joined another's identical run,
-  whose span then holds the queries.
+  whose span then holds the queries, if the sampler picked that one.
 - It has an event for each stage the call reached (`quickdraw.access`,
   `quickdraw.handler`: the table below), when it entered it, with
   `quickdraw.duration_ms`.
 - It ends once the call's live updates were sent. `quickdraw.duration_ms` is
-  the time to the reply, as in the log. `INTERNAL` and `TIMEOUT` set an error
-  status.
-- The call's log entry has `trace_id` and `span_id`, so a slow call in the
-  log leads to its trace.
+  the time to the reply, as in the log. After a `TIMEOUT` it ends with the
+  reply, before the live updates of what the handler still writes, which are
+  in the trace all the same. `INTERNAL` and `TIMEOUT` set an error status.
+- The call's log entry has `trace_id`, `span_id` and `trace_sampled`, so a
+  slow call in the log leads to its trace. With `trace_sampled: false` there is
+  none to look up: the sampler left the call out, and the ids only tie its log
+  lines together.
+- Work that a handler starts and does not wait for stays in that call's trace
+  for good: all that a queue does, if the first call starts it.
+  `context.with(ROOT_CONTEXT, startQueue)`, from `@opentelemetry/api`, starts it
+  outside.
 
 quickdraw starts no OpenTelemetry SDK and picks no sampler: the app does. Its
 context manager, which the SDKs for Node register, is what puts one span
@@ -4957,7 +4990,7 @@ inside another. A call the sampler leaves out sets its context all the same,
 so its queries follow it and start no traces of their own; that costs a few
 microseconds a call, sampled or not. Streams and channels get no span: 20 or
 40 a second for every viewer would cost more than they tell. Nor does a
-subscription to single rows (`qd:sub`).
+subscription to single rows (`qd:sub`) or to a change topic (`qd:watch`).
 
 `otelOnCall` and `otelOnCollectionRead` also take a `tracer`, and draw their
 spans once the work is over, with nothing inside them. Use that or `tracing`:
@@ -4970,17 +5003,18 @@ A slow call's message names what took longest,
 (`onCall`, and the log entry's fields) has all of it in `stages`, in
 milliseconds:
 
-| Stage     | What the call was doing                                                        |
-| --------- | ------------------------------------------------------------------------------ |
-| `input`   | checking the input, then the caller's kind and claims, and building `ctx`      |
-| `access`  | the access check, its own reads included                                       |
-| `version` | the version check, for a query that has one                                    |
-| `handler` | the handler, or the wait for the identical run it joined (`shared` is true)    |
-| `output`  | checking the handler's result, then leaving out fields this caller may not see |
+| Stage     | What the call was doing                                                                       |
+| --------- | --------------------------------------------------------------------------------------------- |
+| `input`   | finding the method, checking the input, then the caller's kind and claims, and building `ctx` |
+| `access`  | the access check, its own reads included                                                      |
+| `version` | the version check, for a query that has one                                                   |
+| `handler` | the handler, or the wait for the identical run it joined (`shared` is true)                   |
+| `output`  | checking the handler's result, then leaving out fields this caller may not see                |
 
 With `queueMs`, the wait for a query slot (`queue` in the message), they add
 up to `durationMs`. A stage the call did not reach is 0, and one the time
-limit stopped it in lasted until its answer.
+limit stopped it in lasted until its answer. A query cancelled while it
+waited for its slot has all of its time in `queueMs`.
 
 The live updates a call's writes send leave after its reply, one batch at a
 time for the whole server, so a slow batch holds up everybody's.
@@ -4988,10 +5022,21 @@ time for the whole server, so a slow batch holds up everybody's.
 for each batch once its frames were sent: `requestId`, the `service` and
 `method` that wrote (`undefined` for a write outside any call), `rows`,
 `waitMs` (behind the batches before it) and `runMs` (reading what changed and
-sending every frame). A batch whose two times together pass `slowMs` logs a
-warning (`category: "quickdraw.flush"`), with or without the hook. A long
-`waitMs` points at another batch: the one with the long `runMs` before it.
-`otelOnFlush({ meter })` records both:
+sending every frame). A long `waitMs` points at another batch: the one with
+the long `runMs` before it. So a batch whose `runMs` passes `slowMs` logs one
+warning (`category: "quickdraw.flush"`), with or without the hook, and the
+batches it held up log none. When waits pass `slowMs` and no batch was slow,
+because there are too many of them, one warning says that.
+
+The hook may write to the database, in `qd.run` like any job. What it writes
+is a batch too: it leaves in its turn, counts in the statistics, and gets the
+warning when it is slow.
+But the hook is not called for it, so one that writes a row a batch writes one
+for each batch of the app, and no more. Rows that it hands to a timer or a
+queue started elsewhere count as the app's own, and it hears of them again:
+start those in the hook too. What the hook throws, or its promise rejects
+with, is logged and ignored.
+`otelOnFlush({ meter })` records both times:
 
 | Instrument             | Kind      | Unit |
 | ---------------------- | --------- | ---- |
@@ -5011,7 +5056,8 @@ resumed read) and, on a page with an index, `indexCount` or
 `indexTruncated`. `onCollectionReadStart` receives the same `requestId`
 when the read arrives, before it waits, to count reads in flight. `known`
 is false when the server serves no such collection: the names come from the
-client's frame. What either hook throws is logged and ignored.
+client's frame. What either hook throws, or rejects with, is logged and
+ignored.
 `otelOnCollectionRead({ meter, tracer })` records them:
 
 | Instrument                           | Kind      | Unit     |
@@ -5023,7 +5069,9 @@ client's frame. What either hook throws is logged and ignored.
 Every point carries `quickdraw.service`, `quickdraw.collection` (`_unknown`
 when `known` is false), `quickdraw.kind`, `quickdraw.resumed` and
 `quickdraw.outcome`, never the scope, which has a value per row. A read's
-span carries the scope, the queue wait, the size and the item count.
+span carries the scope, the queue wait, the size and the item count. The
+scope of a list with `scopeAccess: "self"` is the reader's user id, so those
+spans hold user ids.
 
 ## API docs from contracts
 

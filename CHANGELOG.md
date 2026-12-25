@@ -12,42 +12,57 @@ All notable changes to this project will be documented in this file.
   slower than `slowMs` names the longest in its log message:
   `cardService.list ok in 1240 ms (handler 1190 ms)`. A call that joined an
   identical run shows its wait under `handler`, and one the time limit
-  stopped shows the stage it was in until its answer. `CallStages` is
-  exported from `./server`. An app's test that builds a `CallRecord` by hand
-  adds the field.
+  stopped shows the stage it was in until its answer. A query cancelled while
+  it waited for a slot now has that wait in `queueMs`, which said 0, and so
+  has a collection read whose socket left. `CallStages` is exported from
+  `./server`. An app's test that builds a `CallRecord` by hand adds the
+  field.
 - **`onFlush` reports each batch of live updates.** They leave after the
   reply, one batch at a time for the whole server, and nothing measured them.
   `createServer` and `createDispatcher` now hand each batch's `FlushRecord` to
   `onFlush`: the call that wrote, its rows, how long the batch waited for the
-  ones before it (`waitMs`) and how long it took (`runMs`). A batch whose two
-  times pass `slowMs` logs one warning (`category: "quickdraw.flush"`),
-  without the hook too. What the hook throws is logged and ignored.
-  `otelOnFlush({ meter })`, on `./server/otel`, records them as
-  `quickdraw.flush.wait` and `quickdraw.flush.run`.
-- **`createServer({ callStats: true })` logs each method's p50 and p95 once a
-  minute.** Slow calls were logged and fast ones were not, so no app knew the
-  p95 of any of its methods. The server now counts every call, every read of
-  a live list and every batch of live updates in memory, and each minute it
-  logs one line per name at `info` (`category: "quickdraw.stats"`): how many,
-  how many failed, `p50`, `p95`, the slowest, the p95 of the wait, of the
-  access check and of the reply's size, and the total time. The 40 busiest of
-  each kind get a line and the rest share `_others`; `{ everyMs, top }`
-  change both. It is off by default, leaves the app's own `onCall`,
-  `onCollectionRead` and `onFlush` in place, and logs no user id, no input
-  and no scope.
+  ones before it (`waitMs`) and how long it took (`runMs`). A batch whose own
+  time passes `slowMs` logs one warning (`category: "quickdraw.flush"`),
+  without the hook too, and the batches it held up log none. The hook may
+  write to the database: what it writes leaves in its turn, and the hook is
+  not called for it. `otelOnFlush({ meter })`, on `./server/otel`, records
+  the two times as `quickdraw.flush.wait` and `quickdraw.flush.run`.
+- **An async hook that rejects no longer ends the process.** What `onCall`,
+  `onCollectionReadStart` and `onCollectionRead` threw was logged and
+  ignored, but nobody heard what their promise rejected with. That is logged
+  and ignored too now, as it is for `onFlush`.
+- **`createServer({ callStats: true })` logs the busiest methods' p50 and p95
+  once a minute.** Slow calls were logged and fast ones were not, so no app
+  knew the p95 of any of its methods. The server now counts every call, every
+  read of a live list and every batch of live updates in memory, and each
+  minute it logs a line for each of the 40 busiest names of each kind, at
+  `info` (`category: "quickdraw.stats"`): how many, how many failed, `p50`,
+  `p95`, the slowest, the p95 of the wait, of the access check and of the
+  reply's size, and the total time. A batch's times are its own, without its
+  wait for the batches before it. The other names of the minute share one
+  line, `_others`, so a method that is only busy at times has lines of those
+  minutes alone. `{ everyMs, top }` change the minute and the 40. It is off
+  by default, leaves the app's own `onCall`, `onCollectionRead` and `onFlush`
+  in place, and logs no user id, no input and no scope.
 - **`quickdraw-stats`, a new command, adds those lines up.** It reads a log
-  on stdin and prints each method's calls, p50, p95, p99, slowest call, size
-  and total time over every minute and server in it, within 5%. It reads
-  Cloud Logging's JSON, pm2's and Docker's files and plain JSON lines, so the
-  server's logger has to write its fields as JSON.
+  of any length on stdin and prints each method's calls, p50, p95, p99,
+  slowest call, size and total time over every minute and server in it,
+  within 5%. A row that may lack minutes, because its method was not among
+  the busiest in some, is marked, and the command says which `top` gives
+  every method its line. It reads Cloud Logging's JSON, pm2's and Docker's
+  files and plain JSON lines, so the server's logger has to write its fields
+  as JSON. An entry that was cut off is skipped and counted, and costs no
+  other one.
 - **`createServer({ tracing: otelTracing({ tracer }) })` shows a call together
   with its queries.** `otelOnCall({ tracer })` draws a call's span once the
   call is over, so nothing can be inside it. With `tracing`, each call and
   each read of a live list runs inside its span, and whatever happens
-  meanwhile lands there by itself: Prisma's queries, outgoing requests, the
-  app's own spans, calls through `ctx.services` and the live updates of its
-  writes. The span has the call's record as attributes and an event for each
-  stage, and the call's log entry names it (`trace_id`, `span_id`).
+  meanwhile lands there: its queries, once the app registers
+  `@prisma/instrumentation`, instrumented requests, the app's own spans,
+  calls through `ctx.services` and the live updates of its writes. The span
+  has the call's record as attributes and an event for each stage. The call's
+  log entry names it (`trace_id`, `span_id`) and says whether the sampler
+  recorded it (`trace_sampled`).
   quickdraw starts no SDK and picks no sampler, and draws no span for streams
   and channels. Without the option nothing changes. An app that gave
   `otelOnCall` a tracer moves it here, since both draw every call twice.

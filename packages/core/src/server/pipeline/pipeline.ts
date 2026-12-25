@@ -24,10 +24,11 @@
 // connection never runs more of it than its cap.
 //
 // The record of a call says how long each of steps 3 to 8 took
-// (`CallStages`). One ends where the next begins, so a call only notes when
-// it entered each: one reading of the clock per stage, taken before the
-// stage's work starts, since part of that work is synchronous. The durations
-// are worked out once, when the call is answered (`stagesOf`).
+// (`CallStages`), the lookup with step 3, and how long it waited in step 2.
+// One ends where the next begins, so a call only notes when it entered each:
+// one reading of the clock per stage, taken before the stage's work starts,
+// since part of that work is synchronous. The durations are worked out once,
+// when the call is answered (`stagesOf`), and add up to the whole.
 //
 // With the app's `tracing` (`../observability/tracing.ts`), all nine steps
 // run inside the call's span, so the queries of any of them, the flush's
@@ -290,15 +291,22 @@ async function flushRun(settings: PipelineSettings, call: CallState): Promise<vo
  */
 function stagesOf(call: CallState, answeredAt: number): CallStages {
   const { accessAt, versionAt, handlerAt, outputAt } = call;
-  // It entered the first as it was admitted; one that never was has no time limit.
-  const inputAt = call.timeoutMs === undefined ? answeredAt : call.startedAt + call.queueMs;
   return {
-    input: (accessAt || answeredAt) - inputAt,
+    // Every call has the first: all its time before the access check, but for the wait for a slot.
+    input: (accessAt || answeredAt) - call.startedAt - call.queueMs,
     access: accessAt === 0 ? 0 : (versionAt || answeredAt) - accessAt,
     version: versionAt === 0 ? 0 : (handlerAt || answeredAt) - versionAt,
     handler: handlerAt === 0 ? 0 : (outputAt || answeredAt) - handlerAt,
     output: outputAt === 0 ? 0 : answeredAt - outputAt,
   };
+}
+
+/**
+ * True for a query that was cancelled while it waited for a slot: it had
+ * none yet, so no time limit either. A full queue refuses one at once.
+ */
+function leftQueue(call: CallState, result: DispatchResult): boolean {
+  return call.timeoutMs === undefined && !result.ok && result.error.code === "CANCELLED";
 }
 
 function outcomeOf(result: DispatchResult): CallOutcome {
@@ -371,9 +379,12 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     };
     const result = await settle(pipeline, call);
     const answeredAt = performance.now();
+    const durationMs = answeredAt - call.startedAt;
+    if (leftQueue(call, result)) {
+      call.queueMs = durationMs;
+    }
     // Now: a run the call left may still enter its output check after this.
     const stages = stagesOf(call, answeredAt);
-    const durationMs = answeredAt - call.startedAt;
     call.timedOut = !result.ok && result.error.code === "TIMEOUT" && call.expired?.aborted === true;
     const bytes = respond(settings, call, result);
     await flushRun(settings, call);

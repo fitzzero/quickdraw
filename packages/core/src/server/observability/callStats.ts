@@ -2,16 +2,23 @@
 // Slow calls are logged and fast ones are not, so a log alone says nothing
 // of a method's p50 or p95. This counts every call, every read of a live
 // list and every batch of live updates in memory, in one small histogram per
-// name (`histogram.ts`), and each minute logs one line per name
+// name (`histogram.ts`), and each minute logs the busiest names' lines
 // (`statsLine.ts`) and starts again.
 //
 // Why the log and not metrics: a metric with an attribute per method is a
 // series per method, outcome and bucket, and a large app has thousands. A
 // minute's lines are at most `top` per kind, the busiest by total time, and
-// one more, `_others`, for the rest together.
+// one more, `_others`, for the rest together. So a name that is among the
+// busiest in some minutes only has lines of those minutes, which are its bad
+// ones as a rule: every line of a minute with more names than lines says so
+// (`names`), and the command marks the names that may lack minutes.
 //
 // Percentiles of two minutes, or of two servers, cannot be averaged, so each
 // line carries its histogram, and the `quickdraw-stats` command adds them.
+//
+// Batches of live updates leave one at a time, so one slow batch makes all
+// those behind it late. A batch's times are its own work, which puts the
+// writers whose batches take the time first; its wait is counted apart.
 //
 // Cost: a call is one map lookup and four counts, after its reply was sent;
 // a name takes about 2.4 KB while it is in use, freed with each line.
@@ -22,6 +29,7 @@ import {
   type CallRecord,
   type CollectionReadRecord,
   type FlushRecord,
+  type RecordListener,
 } from "../pipeline/metrics";
 import {
   add,
@@ -31,17 +39,30 @@ import {
   FINE_MS,
   merge,
   percentile,
+  total,
   write,
   type Histogram,
 } from "./histogram";
-import { rounded, STATS_CATEGORY, STATS_KINDS, type StatsKind, type StatsLine } from "./statsLine";
+import {
+  OTHERS,
+  rounded,
+  STATS_CATEGORY,
+  STATS_KINDS,
+  type StatsKind,
+  type StatsLine,
+} from "./statsLine";
 import { UNKNOWN_NAME } from "./tracing";
 
 /** Options of `createServer({ callStats })`. */
 export interface CallStatsOptions {
   /** How often the lines are logged and the counts start again, in milliseconds; at least 1,000. Default 60,000. */
   readonly everyMs?: number;
-  /** How many names get a line of their own, of each kind: the busiest, by total time. Default 40. */
+  /**
+   * How many names get a line of their own, of each kind: the busiest, by
+   * total time. The others of that minute share one line, `_others`, and a
+   * day's numbers of such a name lack the minute: raise it above the number
+   * of names the app has to see them whole. Default 40.
+   */
   readonly top?: number;
 }
 
@@ -51,8 +72,6 @@ const MIN_EVERY_MS = 1_000;
 const MAX_EVERY_MS = 2_147_483_647;
 const DEFAULT_TOP = 40;
 
-/** The names past the busiest, together. */
-const OTHERS = "_others";
 /** The live updates of writes made outside any call. */
 const OUTSIDE = "_outside";
 
@@ -101,7 +120,7 @@ interface Series {
   readonly queues: Histogram;
   /** A call's only. */
   readonly accesses: Histogram | undefined;
-  /** A call's and a read's, which are answered; live updates have none. */
+  /** A call's and a read's, of the replies that have a size; live updates have none. */
   readonly bytes: Histogram | undefined;
 }
 
@@ -126,6 +145,17 @@ function countOne(series: Series, durationMs: number, queueMs: number): void {
   add(series.queues, queueMs);
 }
 
+/** What a call's and a read's records have in common: how they ended, and their reply's size. */
+function countReply(series: Series, { outcome, bytes }: CallRecord | CollectionReadRecord): void {
+  if (isFault(outcome)) {
+    series.errors += 1;
+  }
+  // A call from inside the server sends no reply, and some parsers measure none.
+  if (series.bytes !== undefined && bytes > 0) {
+    add(series.bytes, bytes);
+  }
+}
+
 function mergeAll(kind: StatsKind, all: readonly Series[]): Series {
   const sum = createSeries(kind);
   for (const series of all) {
@@ -145,15 +175,21 @@ function mergeAll(kind: StatsKind, all: readonly Series[]): Series {
   return sum;
 }
 
-function lineOf(kind: StatsKind, name: string, series: Series, seconds: number): StatsLine {
-  const { durations, queues, accesses, bytes, maxMs } = series;
+function lineOf(
+  kind: StatsKind,
+  name: string,
+  series: Series,
+  window: Pick<StatsLine, "seconds" | "names">,
+): StatsLine {
+  const { durations, queues, accesses, maxMs } = series;
+  const bytes = series.bytes !== undefined && total(series.bytes) > 0 ? series.bytes : undefined;
   // A bucket's middle may lie above the highest value that fell in it.
   const at = (share: number): number => rounded(Math.min(percentile(durations, share), maxMs));
   return {
     category: STATS_CATEGORY,
     kind,
     name,
-    seconds,
+    seconds: window.seconds,
     count: series.count,
     ...(kind === "flush" ? {} : { errors: series.errors }),
     p50: at(0.5),
@@ -163,7 +199,9 @@ function lineOf(kind: StatsKind, name: string, series: Series, seconds: number):
     ...(accesses === undefined ? {} : { accessP95: rounded(percentile(accesses, 0.95)) }),
     ...(bytes === undefined ? {} : { bytesP95: Math.round(percentile(bytes, 0.95)) }),
     totalMs: rounded(series.totalMs),
+    ...(window.names === undefined ? {} : { names: window.names }),
     h: write(durations),
+    ...(kind === "flush" ? { hQueue: write(queues) } : {}),
     ...(bytes === undefined ? {} : { hBytes: write(bytes) }),
   };
 }
@@ -174,10 +212,7 @@ function messageOf({ kind, name, count, seconds, p50, p95, max }: StatsLine): st
 }
 
 /** Running statistics: hand it every record the dispatcher makes. */
-export interface CallStats {
-  readonly call: (record: CallRecord) => void;
-  readonly collectionRead: (record: CollectionReadRecord) => void;
-  readonly flush: (record: FlushRecord) => void;
+export interface CallStats extends RecordListener {
   /** Stops the timer, and logs what was counted since the last lines. */
   readonly stop: () => void;
 }
@@ -185,7 +220,8 @@ export interface CallStats {
 /**
  * Starts counting, and logs the lines every `everyMs`: at `info`, nothing
  * for a kind that counted nothing. The timer does not keep the process
- * alive. `createServer({ callStats })` starts it and stops it on `close()`.
+ * alive, and a logger that throws does not end it. `createServer({ callStats
+ * })` starts it and stops it on `close()`.
  */
 export function createCallStats(options: Settings & { readonly logger: Logger }): CallStats {
   const { logger, everyMs, top } = options;
@@ -204,6 +240,13 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
     }
     return series;
   };
+  const log = (line: StatsLine): void => {
+    try {
+      logger.info(messageOf(line), { ...line });
+    } catch {
+      // The timer runs this, where an error ends the process, and there is nowhere else to say it.
+    }
+  };
   const report = (): void => {
     const now = performance.now();
     const seconds = Math.round((now - since) / 100) / 10;
@@ -211,14 +254,14 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
     for (const kind of STATS_KINDS) {
       const ranked = [...windows[kind]].sort(([, a], [, b]) => b.totalMs - a.totalMs);
       windows[kind].clear();
+      const names = ranked.length > top ? ranked.length : undefined;
       const lines = ranked.slice(0, top);
-      if (ranked.length > top) {
+      if (names !== undefined) {
         const rest = ranked.slice(top).map(([, series]) => series);
         lines.push([OTHERS, mergeAll(kind, rest)]);
       }
       for (const [name, series] of lines) {
-        const line = lineOf(kind, name, series, seconds);
-        logger.info(messageOf(line), { ...line });
+        log(lineOf(kind, name, series, { seconds, names }));
       }
     }
   };
@@ -229,12 +272,9 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
       const known = record.kind !== undefined;
       const series = seriesOf("call", known ? `${record.service}.${record.method}` : UNKNOWN_NAME);
       countOne(series, record.durationMs, record.queueMs);
-      if (isFault(record.outcome)) {
-        series.errors += 1;
-      }
-      if (series.accesses !== undefined && series.bytes !== undefined) {
+      countReply(series, record);
+      if (series.accesses !== undefined) {
         add(series.accesses, record.stages.access);
-        add(series.bytes, record.bytes);
       }
     },
     collectionRead(record: CollectionReadRecord) {
@@ -242,16 +282,11 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
       const name = known ? `${service}.${collection}.${kind}` : UNKNOWN_NAME;
       const series = seriesOf("collection", name);
       countOne(series, record.durationMs, record.queueMs);
-      if (isFault(record.outcome)) {
-        series.errors += 1;
-      }
-      if (series.bytes !== undefined) {
-        add(series.bytes, record.bytes);
-      }
+      countReply(series, record);
     },
     flush({ service, method, waitMs, runMs }: FlushRecord) {
       const series = seriesOf("flush", service === undefined ? OUTSIDE : `${service}.${method}`);
-      countOne(series, waitMs + runMs, waitMs);
+      countOne(series, runMs, waitMs);
     },
     stop() {
       clearInterval(timer);
@@ -260,60 +295,30 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
   });
 }
 
-/** The dispatcher's hooks the statistics listen to. */
-interface Hooks {
-  readonly onCall?: (record: CallRecord) => void;
-  readonly onCollectionRead?: (record: CollectionReadRecord) => void;
-  readonly onFlush?: (record: FlushRecord) => void;
-}
-
-/** A hook that runs `own`, then the app's. One that is no function is left for the dispatcher to refuse. */
-function beside<T>(
-  own: (record: T) => void,
-  app: ((record: T) => void) | undefined,
-): (record: T) => void {
-  if (app === undefined) {
-    return own;
-  }
-  if (typeof app !== "function") {
-    return app;
-  }
-  return (record) => {
-    own(record);
-    app(record);
-  };
-}
-
-/** The statistics `createServer({ callStats })` asked for, wired to the dispatcher's records. */
-export interface ServerCallStats<O> {
-  /** `options` with hooks that hand the statistics every record, then the app's own hooks. */
-  readonly options: O;
-  /** Starts counting, once the server is built; `undefined` when the option is off. */
+/** The statistics `createServer({ callStats })` asked for; both are `undefined` when it is off. */
+export interface ServerCallStats {
+  /** Hands them every record the dispatcher makes. */
+  readonly listener: RecordListener | undefined;
+  /** Starts counting, once the server is built. */
   readonly start: ((logger: Logger) => CallStats) | undefined;
 }
 
 /**
- * Checks the `callStats` option at once (a bad one throws before anything
- * starts) and routes the dispatcher's records to the statistics started later.
+ * Checks the `callStats` option at once: a bad one throws before anything
+ * starts. The listener is there for the dispatcher to be made with, and
+ * hands its records on once the statistics started.
  */
-export function prepareCallStats<O extends Hooks>(
-  options: O,
-  option: boolean | CallStatsOptions | undefined,
-): ServerCallStats<O> {
+export function prepareCallStats(option: boolean | CallStatsOptions | undefined): ServerCallStats {
   const settings = callStatsSettings(option);
   if (settings === undefined) {
-    return { options, start: undefined };
+    return { listener: undefined, start: undefined };
   }
   let stats: CallStats | undefined;
   return {
-    options: {
-      ...options,
-      onCall: beside<CallRecord>((record) => stats?.call(record), options.onCall),
-      onCollectionRead: beside<CollectionReadRecord>(
-        (record) => stats?.collectionRead(record),
-        options.onCollectionRead,
-      ),
-      onFlush: beside<FlushRecord>((record) => stats?.flush(record), options.onFlush),
+    listener: {
+      call: (record) => stats?.call(record),
+      collectionRead: (record) => stats?.collectionRead(record),
+      flush: (record) => stats?.flush(record),
     },
     start: (logger) => {
       stats = createCallStats({ ...settings, logger });

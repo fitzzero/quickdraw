@@ -75,6 +75,7 @@ import {
   SpanKind,
   SpanStatusCode,
   trace,
+  TraceFlags,
   type Attributes,
   type Meter,
   type Span,
@@ -409,10 +410,12 @@ function describeWork(
  * takes the context manager an OpenTelemetry SDK for Node registers; without
  * one the spans exist and nothing nests.
  *
- * A span lasts until the live updates its call's writes sent are out;
+ * A span lasts until the live updates its call's writes sent are out, but
+ * no longer than its reply when the time limit answered it;
  * `quickdraw.duration_ms` is the time to the reply, as in the log. A call no
  * sampler picks sets its context all the same, so that its queries follow
- * its decision and start no traces of their own.
+ * its decision and start no traces of their own; its log entry says so
+ * (`trace_sampled`).
  *
  * @example
  * const server = qd.createServer({ app, services, db, tracing: otelTracing({ tracer }) });
@@ -451,7 +454,11 @@ export function otelTracing(options: OtelTracingOptions): ServerTracing {
       // A tracer without an SDK behind it makes spans whose ids are all zeros.
       return active === undefined || active.traceId === INVALID_TRACEID
         ? undefined
-        : { trace_id: active.traceId, span_id: active.spanId };
+        : {
+            trace_id: active.traceId,
+            span_id: active.spanId,
+            trace_sampled: (active.traceFlags & TraceFlags.SAMPLED) !== 0,
+          };
     },
   });
 }

@@ -209,6 +209,37 @@ describe("inRevisionOrder", () => {
     expect(events).toEqual(["start 1", "start 2", "end 2", "end 1"]);
   });
 
+  it("queues what its observer flushes, and tells it that the flush was its own", async () => {
+    const events: string[] = [];
+    const more: Promise<void>[] = [];
+    const ordered: FlushSink = inRevisionOrder(
+      {
+        flush: async (_writes, { rev }) => {
+          events.push(`start ${rev}`);
+          await Promise.resolve();
+          events.push(`end ${rev}`);
+        },
+      },
+      undefined,
+      ({ requestId }, own) => {
+        events.push(`${requestId}${own ? ", its own" : ""}`);
+        if (requestId === "r1") {
+          more.push(ordered.flush([update("log", "title")], info(3)));
+        }
+      },
+    );
+    await Promise.all([
+      ordered.flush([update("t1", "title")], info(1)),
+      ordered.flush([update("t2", "title")], info(2)),
+    ]);
+    await Promise.all(more);
+    expect(events).toEqual([
+      ...["start 1", "end 1", "r1"],
+      ...["start 2", "end 2", "r2"],
+      ...["start 3", "end 3", "r3, its own"],
+    ]);
+  });
+
   it("tells its observer of the wait for a shared revision as the flush's own time", async () => {
     const records: FlushRecord[] = [];
     const revs: number[] = [];

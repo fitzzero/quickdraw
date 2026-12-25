@@ -29,6 +29,7 @@ import {
   type CollectionReadStart,
   type FlushRecord,
   type RecordDetails,
+  type RecordListener,
 } from "./metrics";
 import type { VersionSource } from "./notModified";
 import {
@@ -128,8 +129,8 @@ export interface PipelineOptions extends TrackingOptions {
   readonly limits?: LimitsOptions;
   /**
    * Calls slower than this are logged at `warn`, naming the stage they were
-   * in longest, in milliseconds. So is a batch of live updates that took
-   * longer, its wait for the batches before it included. Default 1,000.
+   * in longest, in milliseconds. So is a batch of live updates that itself
+   * took longer; the batches it held up are not. Default 1,000.
    */
   readonly slowMs?: number;
   /**
@@ -153,7 +154,11 @@ export interface PipelineOptions extends TrackingOptions {
    * sent: how many rows it was about, how long it waited for the batches
    * before it, and how long it took. Live updates leave after the reply, one
    * batch at a time for the whole server, so no call's record holds their
-   * time. An error it throws is logged and ignored.
+   * time. It may write to the database: what it writes leaves in its turn,
+   * and it is not called for that. Rows it hands to a timer or a queue
+   * started elsewhere count as the app's own, and it hears of them again:
+   * start those in the hook too. What it throws, or its promise rejects
+   * with, is logged and ignored.
    */
   readonly onFlush?: (record: FlushRecord) => void;
   /**
@@ -172,12 +177,14 @@ export interface PipelineOptions extends TrackingOptions {
   readonly onCollectionRead?: (record: CollectionReadRecord) => void;
   /**
    * Runs each call, and each read of a live list, inside a span of the app's
-   * tracer, so that its queries, requests, log lines and live updates land
+   * tracer, so that whatever draws spans meanwhile (its queries, with
+   * `@prisma/instrumentation`), its log lines and its live updates land
    * inside it: `otelTracing({ tracer })` from
    * `@fitzzero/quickdraw-core/server/otel`, or a tracer of the app's own.
-   * A call's log entry then carries `trace_id` and `span_id`. Streams and
-   * channels get no span. What it throws is logged, and never reaches the
-   * call. Default: none, which costs nothing.
+   * A call's log entry then carries `trace_id` and `span_id`, and in
+   * `trace_sampled` whether the trace was recorded. Streams and channels get
+   * no span. What it throws is logged, and never reaches the call. Default:
+   * none, which costs nothing.
    */
   readonly tracing?: ServerTracing;
 }
@@ -246,22 +253,29 @@ function resolveLimits(limits: LimitsOptions = {}): DispatcherLimits {
   return Object.freeze(merged);
 }
 
-/**
- * Applies the defaults to the dispatcher's options. `parts`:
- * `accessSinks`, which `createServer` adds, run right after the access sink,
- * before any frame of a flush is sent, and `grantsSource` is the checked
- * `serviceAccessSource`.
- */
+/** What a dispatcher is made with beside the app's options. */
+export interface PipelineParts {
+  /**
+   * Sinks to run right after the access sink, before any frame of a flush
+   * is sent: `createServer`'s grants refresh, so a flush that lowers a
+   * user's grants revokes what they held before that flush's frames reach
+   * them.
+   */
+  readonly accessSinks: readonly FlushSink[];
+  /** Hears of every record before the app's hooks do: `createServer`'s statistics. */
+  readonly listener?: RecordListener;
+  /** The `serviceAccessSource` option, checked. */
+  readonly grantsSource: PipelineSettings["grantsSource"];
+}
+
+/** Applies the defaults to the dispatcher's options. */
 export function resolveSettings(
   options: PipelineOptions,
   registry: Registry,
   db: unknown,
-  parts: {
-    readonly accessSinks: readonly FlushSink[];
-    readonly grantsSource: PipelineSettings["grantsSource"];
-  } = { accessSinks: [], grantsSource: undefined },
+  parts: PipelineParts = { accessSinks: [], grantsSource: undefined },
 ): PipelineSettings {
-  const { accessSinks } = parts;
+  const { accessSinks, listener } = parts;
   const development = process.env.NODE_ENV !== "production";
   const logger = options.logger ?? consoleLogger;
   const warnings = createDevWarnings({ logger, development, strict: strictWarningsOf(options) });
@@ -291,6 +305,7 @@ export function resolveSettings(
       logger,
       onCollectionReadStart: options.onCollectionReadStart,
       onCollectionRead: options.onCollectionRead,
+      listener,
       tracing,
     }),
   });
@@ -308,7 +323,7 @@ export function resolveSettings(
       [live.intake, policies.sink, ...accessSinks, live.emit, live.collections, live.topics],
       {
         revisions: live.revisions,
-        observe: createFlushRecorder({ logger, onFlush: options.onFlush, slowMs }),
+        observe: createFlushRecorder({ logger, onFlush: options.onFlush, listener, slowMs }),
       },
     ),
     versions: options.versions ?? live.versions,
@@ -321,6 +336,7 @@ export function resolveSettings(
     record: createRecorder({
       logger,
       onCall: options.onCall,
+      listener,
       slowMs,
       maxResponseBytes: options.maxResponseBytes ?? 1_048_576,
       warnings,

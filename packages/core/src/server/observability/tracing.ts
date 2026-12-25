@@ -35,10 +35,16 @@ export type TraceDone = (record: CallRecord | CollectionReadRecord) => void;
 /** The work a span is about. It hands `done` its record once it has one, and resolves once all of it is over. */
 export type TracedWork<T> = (done: TraceDone) => Promise<T>;
 
-/** The ids of a span, by the names OpenTelemetry gives them in logs. */
+/** Which span is active, by the names a call's log entry has for it. */
 export interface TraceIds {
   readonly trace_id: string;
   readonly span_id: string;
+  /**
+   * Whether the trace is recorded, so that there is one to look up. A call
+   * the sampler left out has ids all the same, which other log lines of the
+   * request may share.
+   */
+  readonly trace_sampled: boolean;
 }
 
 /**
@@ -53,7 +59,7 @@ export interface ServerTracing {
    * after its reply are part of it.
    */
   run<T>(start: TraceStart, work: TracedWork<T>): Promise<T>;
-  /** The ids of the active span, for log lines; `undefined` when there is none. */
+  /** The active span, for log lines; `undefined` when there is none. */
   ids(): TraceIds | undefined;
 }
 
@@ -116,7 +122,7 @@ export function guardTracing(
     },
     ids() {
       try {
-        return tracing.ids();
+        return tracing.ids() ?? undefined;
       } catch (error) {
         onError(error);
         return undefined;

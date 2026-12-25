@@ -159,14 +159,16 @@ export interface ServerOnlyOptions<P extends Principal = Principal> {
    */
   readonly stallWatchdog?: boolean | StallWatchdogOptions;
   /**
-   * Log every method's numbers: count each call, each read of a live list
-   * and each batch of live updates in memory, and every `everyMs` (60 s) log
-   * one line per method, list and writer (`category: "quickdraw.stats"`, at
-   * `info`) with its count, p50, p95 and size, for the `top` (40) busiest of
-   * each kind and the rest together. The `quickdraw-stats` command adds such
-   * lines up into a day's percentiles. The app's own `onCall`,
-   * `onCollectionRead` and `onFlush` run as before. `true` for the defaults.
-   * Default `false`. `close()` logs what was counted since the last lines.
+   * Log the methods' numbers: count each call, each read of a live list and
+   * each batch of live updates in memory, and every `everyMs` (60 s) log one
+   * line (`category: "quickdraw.stats"`, at `info`) for each of the `top`
+   * (40) busiest methods, lists and writers, with its count, p50, p95 and
+   * size, and one for the rest of each kind together. The `quickdraw-stats`
+   * command adds such lines up into a day's percentiles, and marks a name
+   * that was not among the busiest in some of the minutes: its row may lack
+   * them. The app's own `onCall`, `onCollectionRead` and `onFlush` run as
+   * before. `true` for the defaults. Default `false`. `close()` logs what
+   * was counted since the last lines.
    */
   readonly callStats?: boolean | CallStatsOptions;
   /**
@@ -545,12 +547,14 @@ function warnUnsourcedGrants(
 /**
  * `options` with what the server adds to its dispatcher: the grants sink
  * right after the access sink (a flush that lowers grants revokes before its
- * frames go out), and `auth.serviceAccessSource`, which the admin kit reads.
+ * frames go out), `auth.serviceAccessSource`, which the admin kit reads, and
+ * the statistics' listener.
  */
-function withGrants<O extends object>(
+function withParts<O extends object>(
   options: O,
   grants: ReturnType<typeof createGrantsSink>,
   grantsSource: { readonly model: string; readonly column: string } | undefined,
+  listener: ServerCallStats["listener"],
 ): O & { readonly serviceAccessSource?: { readonly model: string; readonly column: string } } {
   if ((options as { readonly serviceAccessSource?: unknown }).serviceAccessSource !== undefined) {
     throw new TypeError(
@@ -559,7 +563,7 @@ function withGrants<O extends object>(
   }
   return withServerParts(
     { ...options, ...(grantsSource === undefined ? {} : { serviceAccessSource: grantsSource }) },
-    { accessSinks: grants === undefined ? [] : [grants] },
+    { accessSinks: grants === undefined ? [] : [grants], listener },
   );
 }
 
@@ -585,11 +589,11 @@ export function createServer<const S extends readonly AnyService[]>(
   const logger = options.logger ?? consoleLogger;
   warnOnAuth(options.services, options.auth, logger);
   const watchdog = prepareWatchdog(options, options.stallWatchdog);
-  const stats = prepareCallStats(watchdog.options, options.callStats);
+  const stats = prepareCallStats(options.callStats);
   let refresh: ((userId: string) => Promise<ServiceGrants>) | undefined;
   const grants = createGrantsSink(options.auth, () => refresh, logger);
   const created = createDispatcher(
-    withGrants(stats.options, grants, options.auth?.serviceAccessSource),
+    withParts(watchdog.options, grants, options.auth?.serviceAccessSource, stats.listener),
   );
   // The dispatcher is attached to the tracked client now (and its access cache, with `cacheMs`,
   // hears the client's writes): a start that throws from here detaches it before the error goes on.
@@ -655,7 +659,7 @@ function startServer<const S extends readonly AnyService[]>(
   created: Dispatcher<S>,
   parts: Pick<SocketServerSettings, "logger" | "legacyWire"> & {
     readonly startWatchdog: ServerWatchdog<unknown>["start"];
-    readonly startStats: ServerCallStats<unknown>["start"];
+    readonly startStats: ServerCallStats["start"];
   },
 ): QuickdrawServer<S> {
   const { logger, legacyWire } = parts;

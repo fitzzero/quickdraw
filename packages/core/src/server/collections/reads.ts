@@ -123,7 +123,7 @@ export function answerCollectionRead(
     const start = startOf(hub, read, frame, crypto.randomUUID());
     const answerRead = async (done?: (record: CollectionReadRecord) => void): Promise<void> => {
       recorder.start(start);
-      let queueMs = 0;
+      let queueMs: number | undefined;
       let answer: unknown;
       try {
         answer = await lane(async (slot) => {
@@ -134,8 +134,11 @@ export function answerCollectionRead(
         answer = failureOf(context, socket, event, error);
       }
       const durationMs = performance.now() - startedAt;
+      const answered = answeredOf(answer);
+      // Without a slot, it was refused at once, or its socket left as it waited.
+      queueMs ??= answered.outcome === "CANCELLED" ? durationMs : 0;
       const bytes = reply(socket, context, ack, answer);
-      const record = { ...start, ...answeredOf(answer), durationMs, queueMs, bytes };
+      const record = { ...start, ...answered, durationMs, queueMs, bytes };
       done?.(record);
       recorder.end(record);
     };

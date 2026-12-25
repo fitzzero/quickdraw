@@ -1,7 +1,8 @@
 // Where a call's time went (`CallRecord.stages`), through the dispatcher:
 // each wait shows under the stage it happened in, a stage the call did not
-// reach is 0, one it was stopped in lasted until its answer, and a slow
-// call's log entry names the longest.
+// reach is 0, one it was stopped in lasted until its answer, all of them and
+// `queueMs` add up to the call's duration, and a slow call's log entry names
+// the longest.
 
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
@@ -142,7 +143,34 @@ describe("a call's stages", () => {
     expect(sum(stagesOf(queued)) + queueMs).toBeCloseTo(durationMs, 6);
   });
 
-  it("are 0 where the call never came", async () => {
+  it("leave all of a query's time to queueMs when it was cancelled as it waited for a slot", async () => {
+    const done = deferred();
+    const { call, records } = setup([counting({ handler: () => done.promise.then(() => 1) })], {
+      limits: { maxInFlightQueries: 1, maxQueuedQueries: 1 },
+    });
+    const controller = new AbortController();
+    const count = (projectId: string, signal?: AbortSignal) =>
+      call({ method: "count", input: { projectId }, connectionId: "socket-1", signal });
+    const running = count("p1");
+    const waiting = count("p2", controller.signal);
+    // The queue is full: this one waited for nothing.
+    await count("p3");
+    await pause(40);
+    controller.abort();
+    await waiting;
+    done.resolve();
+    await running;
+    const [refused, cancelled] = records;
+    expect(refused).toMatchObject({ outcome: "RATE_LIMITED", queueMs: 0 });
+    expect(cancelled).toMatchObject({ outcome: "CANCELLED", kind: "query" });
+    expect(cancelled?.queueMs).toBeGreaterThanOrEqual(40);
+    expect(cancelled?.queueMs).toBe(cancelled?.durationMs);
+    for (const record of records) {
+      expect(sum(stagesOf(record)) + record.queueMs).toBeCloseTo(record.durationMs, 6);
+    }
+  });
+
+  it("are 0 where the call never came, and add up for every outcome", async () => {
     const { call, records } = setup([
       counting({ version: () => "v1", access: "authenticated" }),
       qd.defineService(
@@ -173,25 +201,29 @@ describe("a call's stages", () => {
         .map(([stage]) => stage),
     ]);
     expect(reached).toEqual([
-      ["NOT_FOUND", []],
+      // Finding the method is part of the first.
+      ["NOT_FOUND", ["input"]],
       ["VALIDATION", ["input"]],
       ["UNAUTHENTICATED", ["input", "access"]],
       ["not-modified", ["input", "access", "version"]],
       ["INTERNAL", ["input", "access", "version", "handler"]],
     ]);
+    for (const record of records) {
+      expect(sum(record.stages) + record.queueMs, record.outcome).toBeCloseTo(record.durationMs, 6);
+    }
   });
 
   it("count until the answer when the time limit stops a stage, not until its work settles", async () => {
-    const limits = { callTimeoutMs: 40 };
-    const access = setup([counting({ access: custom(() => pause(400).then(() => true)) })], {
+    // Far apart, so that a busy machine does not blur which is which.
+    const limits = { callTimeoutMs: 200 };
+    const access = setup([counting({ access: custom(() => pause(2_000).then(() => true)) })], {
       limits,
     });
     expect(await access.call({ method: "count", input })).toMatchObject({ ok: false });
     const [stopped] = access.records;
     expect(stopped?.outcome).toBe("TIMEOUT");
-    // The limit's timer may fire a millisecond early by this clock.
-    expect(stagesOf(stopped).access).toBeGreaterThan(30);
-    expect(stagesOf(stopped).access).toBeLessThan(300);
+    expect(stagesOf(stopped).access).toBeGreaterThan(100);
+    expect(stagesOf(stopped).access).toBeLessThan(1_500);
     expect(stagesOf(stopped)).toMatchObject({ version: 0, handler: 0, output: 0 });
   });
 
@@ -223,20 +255,20 @@ describe("a call's stages", () => {
 
   it("give the output check its own time when the time limit stops the call in it", async () => {
     const slow = defineContract("slowService", {
-      methods: { get: query({ input: z.object({}), output: checkedBy(() => pause(400)) }) },
+      methods: { get: query({ input: z.object({}), output: checkedBy(() => pause(2_000)) }) },
     });
     const service = qd.defineService(slow, {
       methods: { get: { access: "public", handler: () => 1 } },
     });
     const { call, records } = setup([service], {
       outputValidation: true,
-      limits: { callTimeoutMs: 40 },
+      limits: { callTimeoutMs: 200 },
     });
     await call({ service: "slowService", method: "get", input: {} });
     const [stopped] = records;
     expect(stopped?.outcome).toBe("TIMEOUT");
-    expect(stagesOf(stopped).output).toBeGreaterThan(20);
-    expect(stagesOf(stopped).output).toBeLessThan(300);
+    expect(stagesOf(stopped).output).toBeGreaterThan(100);
+    expect(stagesOf(stopped).output).toBeLessThan(1_500);
     expect(stagesOf(stopped).handler).toBeLessThan(stagesOf(stopped).output);
   });
 });
@@ -266,14 +298,12 @@ describe("a slow call's log entry", () => {
     expect(quick.logger.entries[0]?.message).toMatch(/^taskService\.count ok in \d+ ms$/);
   });
 
-  it("names it for a slow call that failed, and says nothing for one that reached no stage", async () => {
-    const service = counting({ handler: () => pause(400).then(() => 1) });
-    const { call, logger } = setup([service], { slowMs: 0, limits: { callTimeoutMs: 40 } });
+  it("names it for a slow call that failed too", async () => {
+    const service = counting({ handler: () => pause(2_000).then(() => 1) });
+    const { call, logger } = setup([service], { slowMs: 0, limits: { callTimeoutMs: 200 } });
     await call({ method: "count", input });
-    await call({ method: "nosuch", input });
     expect(logger.at("error")[0]?.message).toMatch(
       /^taskService\.count TIMEOUT in \d+ ms \(handler \d+ ms\)$/,
     );
-    expect(logger.at("warn")[0]?.message).toMatch(/^taskService\.nosuch NOT_FOUND in \d+ ms$/);
   });
 });
