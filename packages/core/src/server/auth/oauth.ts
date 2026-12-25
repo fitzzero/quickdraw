@@ -80,10 +80,49 @@ function tokenErrorOf(body: unknown): string {
   return typeof description === "string" && description !== "" ? `${error}: ${description}` : error;
 }
 
+/** How long one request to a provider may take, its whole body included. */
+const PROVIDER_TIMEOUT_MS = 10_000;
+
+/** The hosted providers' names as people write them; another provider goes by its `name`. */
+const PROVIDER_LABELS: ReadonlyMap<string, string> = new Map([
+  ["google", "Google"],
+  ["discord", "Discord"],
+  ["github", "GitHub"],
+]);
+
+/**
+ * One request to a provider: what `read` makes of its response. Rejects when
+ * the headers and the body `read` takes are not there within
+ * `PROVIDER_TIMEOUT_MS`, with an error that names the provider. The signal
+ * says whether that limit ended the request, not the error: a replaced `fetch`
+ * may reject with one of its own, or of another realm, and an app's shorter
+ * limit rejects with a `TimeoutError` too.
+ */
+export async function requestProvider<T>(
+  providerName: string,
+  url: string,
+  init: RequestInit,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const signal = AbortSignal.timeout(PROVIDER_TIMEOUT_MS);
+  try {
+    return await read(await fetch(url, { ...init, signal }));
+  } catch (error) {
+    if (signal.aborted) {
+      const label = PROVIDER_LABELS.get(providerName) ?? providerName;
+      throw new Error(`${label} did not answer within ${PROVIDER_TIMEOUT_MS / 1000} s`, {
+        cause: error,
+      });
+    }
+    throw error;
+  }
+}
+
 /**
  * Exchange an OAuth authorization code for tokens and user info. Throws when
  * the provider refuses the code, by its HTTP status or by a response without
- * an `access_token` (GitHub refuses a bad code with HTTP 200 and an `error`).
+ * an `access_token` (GitHub refuses a bad code with HTTP 200 and an `error`),
+ * and when it does not answer one of the two requests within 10 seconds.
  *
  * @param provider - The OAuth provider
  * @param config - OAuth configuration
@@ -95,47 +134,53 @@ export async function exchangeOAuthCode<TUser>(
   code: string,
 ): Promise<{ tokens: OAuthTokenResponse; user: TUser }> {
   // Exchange code for tokens
-  const tokenResponse = await fetch(provider.tokenUrl, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/x-www-form-urlencoded",
-      Accept: "application/json",
+  const body = await requestProvider(
+    provider.name,
+    provider.tokenUrl,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      },
+      body: new URLSearchParams({
+        client_id: config.clientId,
+        client_secret: config.clientSecret,
+        code,
+        grant_type: "authorization_code",
+        redirect_uri: config.redirectUri,
+      }),
     },
-    body: new URLSearchParams({
-      client_id: config.clientId,
-      client_secret: config.clientSecret,
-      code,
-      grant_type: "authorization_code",
-      redirect_uri: config.redirectUri,
-    }),
-  });
-
-  if (!tokenResponse.ok) {
-    const error = await tokenResponse.text();
-    throw new Error(`Token exchange failed: ${error}`);
-  }
-
-  const body: unknown = await tokenResponse.json();
+    async (response): Promise<unknown> => {
+      if (!response.ok) {
+        throw new Error(`Token exchange failed: ${await response.text()}`);
+      }
+      return response.json();
+    },
+  );
   const tokens = (body ?? {}) as Partial<OAuthTokenResponse>;
   if (typeof tokens.access_token !== "string" || tokens.access_token === "") {
     throw new Error(`Token exchange failed: ${tokenErrorOf(body)}`);
   }
 
   // Fetch user info
-  const userResponse = await fetch(provider.userInfoUrl, {
-    headers: {
-      Accept: "application/json",
-      ...provider.userInfoHeaders,
-      Authorization: `Bearer ${tokens.access_token}`,
+  const userData = await requestProvider(
+    provider.name,
+    provider.userInfoUrl,
+    {
+      headers: {
+        Accept: "application/json",
+        ...provider.userInfoHeaders,
+        Authorization: `Bearer ${tokens.access_token}`,
+      },
     },
-  });
-
-  if (!userResponse.ok) {
-    const error = await userResponse.text();
-    throw new Error(`User info fetch failed: ${error}`);
-  }
-
-  const userData = await userResponse.json();
+    async (response): Promise<unknown> => {
+      if (!response.ok) {
+        throw new Error(`User info fetch failed: ${await response.text()}`);
+      }
+      return response.json();
+    },
+  );
   const user = provider.parseUserInfo(userData);
 
   return { tokens: tokens as OAuthTokenResponse, user };
