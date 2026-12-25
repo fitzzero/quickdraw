@@ -110,7 +110,8 @@ Know these before you install it:
   example. Bind such a job to its branch, `github.ref == 'refs/heads/main'`.
 - **A merge by the workflow starts no `on: push` workflow**, so a site that is
   deployed from the base branch updates with the next push. The workflow starts the CI
-  on the base branch itself.
+  on the base branch itself. With `base: main` that includes every job that the CI file
+  binds to `main`, a deployment for example, right after a merge that nobody watched.
 - **Packages from a private registry can't be installed**, because the workflow hands
   over no secret.
 - **`merge-patches: true` trusts all code that runs in the job `upgrade`**: quickdraw's
@@ -145,9 +146,13 @@ job `merge` says why.
 - **Nobody said no.** These are a no: closing an upgrade pull request, turning it into a
   draft, asking for changes in a review, pushing to its branch, and taking an upgrade
   back that was on the base branch. After a no every version waits, until a person
-  brought the base branch that version or a newer one: also after a prerelease that you
-  tried and closed. Reopening the pull request, marking the draft as ready or approving
-  takes it back.
+  brought the base branch that version or a newer one, or took the no back: reopened the
+  pull request, marked the draft as ready, or approved. A draft that the workflow closed
+  since needs "Restore branch" and "Reopen" first. After a prerelease that you tried and
+  closed, reopening doesn't help: as long as it's open, no patch comes at all.
+- **All quickdraw packages of the base branch have the same version.** When they differ,
+  somebody may have taken one back, core alone for example. One merge by a person makes
+  them the same again.
 
 ### Try quickdraw before it's released
 

@@ -380,9 +380,10 @@ What the jobs do is in `scripts/upgrade-app*.sh`, and
 - **A person's no stays until a person says yes.** Closing an upgrade pull request, a
   draft, a review that asks for changes, a push to the branch and a revert are a no.
   After one, a newer version still gets its pull request, but nothing merges by itself
-  until a person brought the base branch the refused version or a newer one. GitHub and
-  the history of `bun.lock` have all of it, so the workflow keeps no list. What the
-  workflow closed itself is nobody's no.
+  until a person brought the base branch the refused version or a newer one, or took the
+  no back. The base branch has a version when all of its quickdraw packages do, because
+  somebody can take back core alone. GitHub, `bun.lock` and its history have all of it, so
+  the workflow keeps no list. What the workflow closed itself is nobody's no.
 - **`merge-patches` trusts the code that runs in `upgrade`.** Whether something is left
   to do by hand comes from that job, and so does `bun.lock`. `merge` can't check either.
   Any other file than those of an upgrade it leaves to a person.

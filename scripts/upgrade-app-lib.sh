@@ -80,9 +80,10 @@ size_from() {
 }
 
 # newest_ever <commit>: the newest version of quickdraw that this branch has had, also
-# when somebody took it back since.
+# when somebody took it back since. With `--text`, because an app's .gitattributes can
+# say that git shows no diff of bun.lock.
 newest_ever() {
-  git log --first-parent -p --format= "$1" -- bun.lock \
+  git log --text --first-parent -p --format= "$1" -- bun.lock \
     | sed -nE 's/^\+.*\["@fitzzero\/quickdraw-[a-z0-9-]+@([0-9][^"]*)".*/\1/p' \
     | sorted | tail -n 1
 }
@@ -245,7 +246,8 @@ critics() {
 #   green    a run that a `workflow_dispatch` started is green
 #
 # A run that still waits for its approval doesn't count, and one that skipped all jobs
-# neither.
+# neither. Nor does one of a fork, which can have a branch of the same name. When that
+# fork is deleted, its runs name no repository.
 ci_of() {
   gh api --paginate -X GET "repos/$GH_REPO/actions/workflows/$CI_FILE/runs" \
     -f per_page=100 -f "branch=$2" \
@@ -258,7 +260,7 @@ ci_of() {
         elif dispatched then "green"
         else "" end;
       map(.workflow_runs // [] | .[])
-      | map(select(.path == $path and .head_branch == $branch and (.head_repository.full_name // $repo) == $repo))
+      | map(select(.path == $path and .head_branch == $branch and .head_repository.full_name == $repo))
       | sort_by(-.id)
       | (map(select(.head_sha == $sha and dispatched))[0].html_url // "-") as $started
       | map(select(.conclusion != "action_required" and .conclusion != "skipped"))

@@ -35,13 +35,15 @@ const permissions = (text) =>
 
 const jobs = ["upgrade", "merge", "open", "try"];
 
+/** The jobs that a job waits for. */
+const waitsFor = (name) => /^ {4}needs: \[?([^\]\n]+)/m.exec(job(name))?.[1].split(", ") ?? [];
+
 /**
  * Whether GitHub starts a job, by its `if`. One that asks for no status, as
  * `!cancelled()` does, also needs every job it waits for to have succeeded.
  */
 function starts(name, inputs, needs = {}) {
   const [, condition] = /^ {4}if: \$\{\{ (.+) \}\}$/m.exec(job(name));
-  const [, waitsFor] = /^ {4}needs: \[?([^\]\n]+)/m.exec(job(name)) ?? [];
   const value = (path) => path.split(".").reduce((from, key) => from?.[key], { inputs, needs });
   const holds = (term) => {
     if (term === "!cancelled()") {
@@ -56,7 +58,7 @@ function starts(name, inputs, needs = {}) {
   return (
     condition.split(" && ").every(holds) &&
     (condition.includes("cancelled()") ||
-      (waitsFor?.split(", ") ?? []).every((needed) => needs[needed].result === "success"))
+      waitsFor(name).every((needed) => needs[needed].result === "success"))
   );
 }
 
@@ -103,6 +105,8 @@ describe("the workflow that upgrades an app", () => {
 
   it("keeps code of packages away from the app's Actions cache", () => {
     assert.match(job("upgrade"), /^ {4}cache-mode: none$/m);
+    // Else setup-bun tries it all the same, and every run has two warnings.
+    assert.match(job("upgrade"), /setup-bun@.+\n {8}with:\n(?: {10}.+\n)*? {10}no-cache: true\b/);
   });
 
   it("writes only from jobs that run its own scripts, git and gh", () => {
@@ -122,6 +126,8 @@ describe("the workflow that upgrades an app", () => {
         ),
       );
       assert.match(text, /^ {10}name: quickdraw-upgrade\n {10}path: upgrade$/m);
+      // What people took back is in the history.
+      assert.match(text, /^ {10}path: app\n {10}fetch-depth: 0$/m);
       assert.deepEqual(
         [...text.matchAll(/uses: ([^@]+)@/g)].map((use) => use[1]),
         ["actions/checkout", "actions/checkout", "actions/download-artifact"],
@@ -165,6 +171,12 @@ describe("the workflow that upgrades an app", () => {
 });
 
 describe("the order of its jobs", () => {
+  it("opens after `merge`, which says whether it merged", () => {
+    assert.deepEqual(jobs.map(waitsFor), [[], ["upgrade"], ["upgrade", "merge"], []]);
+    assert.match(job("merge"), /^ {6}merged: \$\{\{ steps\.merge\.outputs\.merged \}\}$/m);
+    assert.match(job("merge"), /^ {8}id: merge$/m);
+  });
+
   it("merges only in an app that asked for it", () => {
     const upgrade = { result: "success", outputs: { changed: "true" } };
     assert.equal(starts("merge", { "merge-patches": false }, { upgrade }), false);

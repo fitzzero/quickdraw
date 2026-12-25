@@ -61,7 +61,7 @@ if [ -z "$number" ]; then
   # run that starts every day must not undo that. One that this workflow closed, because
   # another version came, may come back.
   for other in "${closed[@]}"; do
-    [[ "$other" != *merged ]] || leave "#${other% *} brought quickdraw $version already, and $BASE doesn't have it any more."
+    [[ "$other" != *merged ]] || leave "#${other% *} brought quickdraw $version already, and $BASE has $(locked "$BASE_SHA" | sorted | paste -sd ' ' -) now."
     who="$(closed_by "$other")" || fail "GitHub did not say who closed #$other, so nothing was opened."
     [ "$who" = "$BOT_NAME" ] || leave "${who:-somebody} closed #$other, which has quickdraw $version. Reopen it to get this upgrade after all."
   done

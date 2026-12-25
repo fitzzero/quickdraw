@@ -79,16 +79,22 @@ esac
 # --- What people say ----------------------------------------------------------
 
 # What a person refused is in every later version too. So a no to any version that the
-# base doesn't have holds, until a person brought it that version or a newer one. A
+# base doesn't have holds, until a person brought it that version or a newer one. It has
+# a version when all of its quickdraw packages do: somebody can take back core alone. A
 # draft that `open` closed is still a draft, and a review stays too.
-has="$(locked "$BASE_SHA" | sorted | tail -n 1)"
+versions="$(locked "$BASE_SHA" | sorted | paste -sd ' ' -)"
+has="${versions%% *}"
 newest="$(newest_ever "$BASE_SHA")"
-if older "$has" "$newest"; then no "$BASE had quickdraw $newest before, and somebody took it back."; fi
+if [ "$has" != "$versions" ]; then
+  no "The quickdraw packages of $BASE have different versions, $versions, so somebody may have taken one back."
+elif older "$has" "$newest"; then
+  no "$BASE had quickdraw $newest before, and somebody took it back."
+fi
 while read -r -u 3 number had state draft _; do
   if ! is_version "$had" || ! older "$has" "$had"; then continue; fi
   pull="#$number (quickdraw $had)"
   if [ "$state" = merged ]; then
-    no "$pull was merged, and $BASE doesn't have it any more."
+    no "$pull was merged, and $BASE has $versions now."
   elif [ "$state" = open ] && [ "$number" != "$own" ]; then
     no "$pull is still open."
   elif [ "$state" = closed ] && who="$(closed_by "$number" || echo somebody)" && [ "$who" != "$BOT_NAME" ]; then
