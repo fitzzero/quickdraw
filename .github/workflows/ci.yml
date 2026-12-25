@@ -458,7 +458,12 @@ jobs:
           [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || exit "$status"
           red="$(awk '$2 == "failed" { print $1 }' lines | paste -sd ' ' -)"
           echo "red=$red" >> "$GITHUB_OUTPUT"
-          # Between the two markers the runner follows no command it reads there.
+          # The verdict is the only annotation. setup-node's patterns would make an
+          # error of each line of tsc and eslint, also when the verdict is a
+          # warning, and between two markers the runner follows no command.
+          for owner in tsc eslint-stylish eslint-compact; do
+            echo "::remove-matcher owner=$owner::"
+          done
           token="$(node -p 'crypto.randomUUID()')"
           for step in $red; do
             echo "::group::What $step printed"
