@@ -181,6 +181,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # The release check below compares with the last release's tag.
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -200,6 +202,11 @@ jobs:
 
       - name: Test scripts/auto-release.sh
         run: bash scripts/auto-release.test.sh
+
+      # What a merge to main would release now. It fails on a changelog the
+      # release would refuse, while the card that wrote it is still open.
+      - name: Check the changelog as a release would
+        run: bash scripts/auto-release.sh --published
 
       - name: Test scripts/carry-release.sh
         run: bash scripts/carry-release.test.sh

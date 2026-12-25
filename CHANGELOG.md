@@ -4,6 +4,13 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **`quickdraw-skills link --check` reports one more link**,
+  `.claude/hooks/no-bare-bun.mjs`, as missing until it is committed. Run
+  `quickdraw-skills link` and commit it (Docs and skills:
+  "`@fitzzero/quickdraw-skills` ships a hook").
+
 ### Docs and skills
 
 - **`@fitzzero/quickdraw-skills` ships a hook, `no-bare-bun.mjs`,** which
@@ -17,8 +24,7 @@ All notable changes to this project will be documented in this file.
   until `.claude/settings.json` names it. An app with its own copy deletes
   `.claude/hooks/disallow-bare-bun.sh` and changes one line in its settings,
   the hook's `command`, to
-  `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`. Commit the
-  new link: `quickdraw-skills link --check` reports it as missing until then.
+  `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`.
 
 ## [5.1.6] - 2026-12-02
 

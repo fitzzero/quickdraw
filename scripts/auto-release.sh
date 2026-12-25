@@ -4,14 +4,20 @@
 # A release is a merge to `main`: .github/workflows/publish.yml asks this
 # script what that merge releases, then publishes it. Two answers do the work:
 #
-#   * the version in the repository is not on npm — somebody bumped it, for a
-#     patch with a CHANGELOG entry or a deliberate minor or major: publish it;
+#   * the version in the repository is not on npm — somebody bumped it, or an
+#     earlier publish failed: publish it;
 #   * it is on npm, and shipped source changed since that release — nobody
-#     bumped, so this script does, by the patch, writing the new version into
-#     every place the repository keeps it.
+#     bumped, so this script does, writing the new version into every place the
+#     repository keeps it.
 #
 # Anything else is nothing to do: a docs- or test-only change never cuts a
 # release, and a prerelease version is never bumped by machine.
+#
+# How far it bumps is what the CHANGELOG says under `## [Unreleased]`: a minor
+# when `### Behavior changes` has an entry, else a patch, so a patch never
+# changes anything for an app. It refuses to release what the changelog says is
+# breaking, or what stands where an app would miss it: docs/releasing.md has
+# the rule. An entry is a line that starts with `- `.
 #
 # rallycry/conveyor's scripts/auto-tag-release.sh is the same idea with the
 # version in the git tag alone, so that its pull request branches never carry
@@ -44,6 +50,7 @@
 #   anchor    the release tag the shipped-source diff compared against, empty
 #             when there is none to compare against yet
 #   changed   shipped-source files changed since the anchor
+#   size      minor or patch, for a bump; empty when there is none
 set -euo pipefail
 export LC_ALL=C
 
@@ -129,11 +136,45 @@ if ! [[ "$version" =~ $semver ]]; then
   fail "'$version' is not a semantic version (MAJOR.MINOR.PATCH with an optional -prerelease)"
 fi
 
+# section <version>: the lines of the CHANGELOG on stdin under
+# `## [<version>]`, the heading included. Nothing when it has no such section.
+section() {
+  awk -v heading="## [$1]" '/^## / { inside = (index($0, heading) == 1) } inside'
+}
+
+# entries <pattern>: how many entries the section on stdin has under the `### `
+# headings that match, in any case.
+entries() {
+  awk -v heading="^### ($1)" '
+    /^### / { on = (tolower($0) ~ heading) }
+    on && /^- / { n++ }
+    END { print n + 0 }
+  '
+}
+
+# Both spellings: the other one would ship a behaviour change as a patch.
+BEHAVIOR='behaviou?r'
+
+unreleased="$(section Unreleased < CHANGELOG.md)" || fail "could not read CHANGELOG.md"
+current="$(section "$version" < CHANGELOG.md)" || fail "could not read CHANGELOG.md"
+
 # `action=publish`: the version in the repository is not on npm, so it is the
-# release, whatever changed. Nothing to decide and nothing to write.
+# release, whatever changed. It ships as it is, so its changelog has to be right
+# already.
 if [ "$published" -eq 0 ]; then
+  case "$version" in
+    *-* | *.0) ;;
+    *)
+      if [ "$(entries "$BEHAVIOR|breaking|upgrading" <<< "$current")" -gt 0 ]; then
+        fail "$version is a patch, and its CHANGELOG section says that it changes something for apps: bump it to the next minor or major by hand on dev (docs/releasing.md)"
+      fi
+      ;;
+  esac
+  if grep -q '^- ' <<< "$unreleased"; then
+    fail "$version is not on npm yet and ships as it is: move the entries under '## [Unreleased]' in CHANGELOG.md to '## [$version]'"
+  fi
   note "$version is not on npm yet: publishing the version the repository is at."
-  printf 'action=publish\nversion=%s\nprevious=%s\nanchor=\nchanged=0\n' "$version" "$version"
+  printf 'action=publish\nversion=%s\nprevious=%s\nanchor=\nchanged=0\nsize=\n' "$version" "$version"
   exit 0
 fi
 
@@ -145,14 +186,27 @@ if ! git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
   # can see what changed since it.
   note "$version is on npm, and there is no $anchor tag to compare against: nothing to release."
   note "The workflow tags it, so the next push to main can see what changed since it."
-  printf 'action=none\nversion=%s\nprevious=%s\nanchor=\nchanged=0\n' "$version" "$version"
+  printf 'action=none\nversion=%s\nprevious=%s\nanchor=\nchanged=0\nsize=\n' "$version" "$version"
   exit 0
+fi
+
+# A card that was in progress during the release can merge its entry under the
+# version that is already out, without a conflict. The size would miss it, and
+# so would the readers of the next release. Counted, not compared: somebody may
+# correct a released entry later. A release that shipped without a section has
+# nothing to count against.
+shipped="$(git show "$anchor:CHANGELOG.md" | section "$version")" || fail "could not read the CHANGELOG of $anchor"
+if [ -n "$shipped" ] \
+  && [ "$(grep -c '^- ' <<< "$current")" -gt "$(grep -c '^- ' <<< "$shipped")" ]; then
+  note "'## [$version]' in CHANGELOG.md has more entries than $version shipped with. Not in $anchor:"
+  grep '^- ' <<< "$current" | grep -vxF -f <(grep '^- ' <<< "$shipped") | sed 's/^/auto-release:   /' >&2 || true
+  fail "$version is out: move the entries it did not ship with under '## [Unreleased]'"
 fi
 
 case "$version" in
   *-*)
     note "$version is on npm and is a prerelease: the next one is cut by hand (bump it on dev)."
-    printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\n' "$version" "$version" "$anchor"
+    printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\nsize=\n' "$version" "$version" "$anchor"
     exit 0
     ;;
 esac
@@ -171,18 +225,31 @@ fi
 
 if [ "$changed_count" -eq 0 ]; then
   note "$version is on npm and no shipped source changed since $anchor: nothing to release."
-  printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\n' "$version" "$version" "$anchor"
+  printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\nsize=\n' "$version" "$version" "$anchor"
   exit 0
 fi
 
+# The size: what the changelog says this release changes for an app.
+if [ "$(entries breaking <<< "$unreleased")" -gt 0 ]; then
+  fail "'## [Unreleased]' has a breaking change, which is a major: bump it by hand on dev (docs/releasing.md)"
+elif [ "$(entries upgrading <<< "$unreleased")" -gt 0 ]; then
+  fail "'## [Unreleased]' has an 'Upgrading' heading: put its entries under '### Behavior changes', which decides the version"
+elif [ "$(entries "$BEHAVIOR" <<< "$unreleased")" -gt 0 ]; then
+  size=minor
+else
+  size=patch
+fi
+
 next="$(node -e '
-  const parts = String(process.argv[1]).split(".");
-  process.stdout.write(`${parts[0]}.${parts[1]}.${Number(parts[2]) + 1}`);
-' "$version")" || fail "could not bump $version"
+  const [major, minor, patch] = process.argv[1].split(".").map(Number);
+  process.stdout.write(
+    process.argv[2] === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`,
+  );
+' "$version" "$size")" || fail "could not bump $version"
 
 note "$version is on npm and $changed_count shipped file(s) changed since $anchor:"
 printf '%s\n' "$changed" | sed 's/^/auto-release:   /' >&2
-note "Releasing $next."
+note "Releasing $next, a $size."
 
 if [ "$write" -eq 1 ]; then
   node -e '
@@ -246,5 +313,5 @@ if [ "$write" -eq 1 ]; then
   ' "$version" "$next" "$date_iso" || fail "could not write the bump"
 fi
 
-printf 'action=bump\nversion=%s\nprevious=%s\nanchor=%s\nchanged=%s\n' \
-  "$next" "$version" "$anchor" "$changed_count"
+printf 'action=bump\nversion=%s\nprevious=%s\nanchor=%s\nchanged=%s\nsize=%s\n' \
+  "$next" "$version" "$anchor" "$changed_count" "$size"

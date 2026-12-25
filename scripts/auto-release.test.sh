@@ -110,11 +110,46 @@ commit() {
   git -C "$repo" commit -qm "change $1"
 }
 
+# changelog <line>...: commits a CHANGELOG with these lines under its title.
+changelog() {
+  commit CHANGELOG.md "$(printf '%s\n' '# Changelog' '' "$@")"
+}
+
+# seed_changed <name> <version>: <version> is out and tagged, and shipped
+# source changed since.
+seed_changed() {
+  seed "$1" "$2"
+  git -C "$repo" tag "core-v$2"
+  commit packages/core/src/feature.ts "export const feature = 1;"
+}
+
 # --- the version in the repository is not on npm: publish it -----------------
 
 seed unpublished 5.0.1
+changelog '## [5.0.1]' '' '### Server' '' '- something'
 run
-expect_plan "an unpublished version is the release" action=publish version=5.0.1 previous=5.0.1
+expect_plan "an unpublished version is the release" action=publish version=5.0.1 previous=5.0.1 size=
+
+seed unpublished-minor 5.1.0
+changelog '## [Unreleased]' '' '## [5.1.0]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_plan "an unpublished minor may change behaviour" action=publish version=5.1.0
+
+seed unpublished-prerelease 5.0.1-rc.1
+changelog '## [5.0.1-rc.1]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_plan "and so may a prerelease" action=publish version=5.0.1-rc.1
+
+seed unpublished-patch 5.0.10
+changelog '## [5.0.10]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_refused "an unpublished patch that changes behaviour" "5.0.10 is a patch"
+
+seed unpublished-leftover 5.0.1
+changelog '## [Unreleased]' '' '- a later fix' '' '## [5.0.1]' '' '- something'
+run
+expect_refused "an unpublished version with entries under Unreleased" "to '## [5.0.1]'"
+if [ -z "$out" ]; then report ok "a refusal prints no plan"; else report fail "a refusal prints no plan"; fi
 
 # --- it is on npm, with no tag to compare against: seed the tag --------------
 
@@ -136,7 +171,7 @@ seed bumped 5.0.1
 git -C "$repo" tag core-v5.0.1
 commit packages/core/src/feature.ts "export const feature = 1;"
 run --published
-expect_plan "shipped source bumps the patch" action=bump version=5.0.2 previous=5.0.1 anchor=core-v5.0.1 changed=1
+expect_plan "shipped source bumps the patch" action=bump version=5.0.2 previous=5.0.1 anchor=core-v5.0.1 changed=1 size=patch
 
 seed manifest 5.0.1
 git -C "$repo" tag core-v5.0.1
@@ -156,6 +191,87 @@ git -C "$repo" tag core-v5.0.1
 commit packages/skills/hooks/no-bare-bun.mjs "export {};"
 run --published
 expect_plan "the skills package's hooks are shipped source" action=bump version=5.0.2 changed=1
+
+# --- the size, from the CHANGELOG -------------------------------------------
+
+older=('## [5.1.6] - 2026-01-01' '' '### Behavior changes' '' '- an older change')
+
+seed_changed behavior 5.1.6
+changelog '## [Unreleased]' '' '### Server' '' '- a fix' '' '### Behavior changes' '' '- a call differs'
+run --published
+expect_plan "a behaviour change is a minor" action=bump version=5.2.0 previous=5.1.6 size=minor
+run --published --write --date 2026-10-10
+expect_file "--write bumps to the minor" packages/core/src/version.ts 'QUICKDRAW_VERSION = "5.2.0"'
+expect_file "--write dates the minor's heading" CHANGELOG.md '## [5.2.0] - 2026-10-10'
+
+seed_changed behavior-suffix 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes for 5.1 apps' '' '- a call differs'
+run --published
+expect_plan "a longer heading counts" version=5.2.0 size=minor
+
+seed_changed behavior-spelling 5.1.6
+changelog '## [Unreleased]' '' '### Behaviour Changes' '' '- a call differs'
+run --published
+expect_plan "the other spelling counts" version=5.2.0 size=minor
+
+seed_changed behavior-crlf 5.1.6
+changelog $'## [Unreleased]\r' $'\r' $'### Behavior changes\r' $'\r' $'- a call differs\r'
+run --published
+expect_plan "Windows line endings count" version=5.2.0 size=minor
+run --published --write --date 2026-10-10
+expect_file "and --write dates their heading" CHANGELOG.md '## [5.2.0] - 2026-10-10'
+
+seed_changed behavior-empty 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes' '' '### Server' '' '- a fix'
+run --published
+expect_plan "a heading with no entry is a patch" version=5.1.7 size=patch
+
+seed_changed behavior-older 5.1.6
+changelog '## [Unreleased]' '' '### Server' '' '- a fix' '' "${older[@]}"
+run --published
+expect_plan "a behaviour change in an older section is a patch" version=5.1.7 size=patch
+
+seed_changed no-unreleased 5.1.6
+changelog "${older[@]}"
+run --published
+expect_plan "no Unreleased section is a patch" version=5.1.7 size=patch
+
+seed_changed breaking 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes' '' '- a call differs' '' '### Breaking changes' '' '- a call is gone'
+run --published
+expect_refused "a breaking change" "which is a major"
+
+seed_changed upgrading 5.1.6
+changelog '## [Unreleased]' '' '### Upgrading from 5.1.6' '' '- a call differs'
+run --published
+expect_refused "an Upgrading heading" "under '### Behavior changes'"
+
+# --- entries under a version that is already out -----------------------------
+
+seed late 5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the second change'
+git -C "$repo" tag core-v5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the late change' '- the second change'
+run --published
+expect_refused "an entry under a released version" "'## [Unreleased]'"
+expect_refused "it names the entry" "- the late change"
+if [[ "$err" != *"- the first change"* ]]; then
+  report ok "and not the ones that shipped"
+else
+  report fail "and not the ones that shipped"
+fi
+
+changelog '## [Unreleased]' '' '- the late change' '' \
+  '## [5.1.6] - 2026-01-01' '' '- the first change, corrected' '- the second change'
+commit packages/core/src/feature.ts "export const feature = 1;"
+run --published
+expect_plan "a corrected entry is not a late one" action=bump version=5.1.7
+
+# 5.1.6 shipped with its entries under another version, moved afterwards.
+seed_changed sectionless 5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change'
+run --published
+expect_plan "a release that shipped without a section is not compared" action=bump version=5.1.7
 
 # --- what it refuses -------------------------------------------------------
 

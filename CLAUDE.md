@@ -196,14 +196,19 @@ push to `main`: it publishes every package npm does not have at the
 repository's version (npm trusted publishing, `latest`, or `next` for a
 prerelease) and tags each `<package>-v<version>`. When that version is already
 on npm and a package's shipped source changed since its tag,
-`scripts/auto-release.sh` takes the next patch and writes it into
+`scripts/auto-release.sh` takes the next version and writes it into
 `packages/*/package.json`, `packages/core/src/version.ts` and `bun.lock` for
 the workflow to commit on `main`, so a release never waits on a bump nobody
 made; its `carry` job then merges that commit into `dev`
 (`scripts/carry-release.sh`). The four packages share one version (a test holds
-them to it), a minor or a major is bumped by hand on `dev`, and a change's
-CHANGELOG entry goes under `## [Unreleased]`, which the release that ships it
-dates. Agents never publish or push tags, and never bump a version except when
+them to it). A change's CHANGELOG entry goes under `## [Unreleased]`, which the
+release that ships it dates, and the heading decides the version: an entry under
+`### Behavior changes` makes the release a minor, anything else a patch. A patch
+changes nothing for an app: when the same app with the same input gets another
+reply, refusal, type error, lint report or default, the entry goes under
+`### Behavior changes`, a security fix's too. `### Breaking changes` stops the
+release: a major is bumped by hand on `dev`. CI runs the script on every pull
+request. Agents never publish or push tags, and never bump a version except when
 the owner asks for that minor or major. The rule, the by-hand run and the
 one-time npm setup are in `docs/releasing.md`.
 
