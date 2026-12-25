@@ -6,7 +6,15 @@
 //   node scripts/changelog.mjs own <version>   <version> is not out yet and ships
 //                                              as it is: prints nothing
 //
-// It exits 1 with the reasons on stderr when it refuses. The rule is in
+// It exits 1 with the reasons on stderr when it refuses. And for CI's template
+// job, which asks whether a change that breaks an app says so:
+//
+//   node scripts/changelog.mjs declares <version> <commit>
+//
+// prints the entries under `### Behavior changes` and `### Breaking changes` that
+// are not released yet and that <commit> does not have. It refuses nothing.
+//
+// <version> is the one the four packages are at. The rule is in
 // docs/releasing.md. What it can't read is never a patch without a word: words
 // that announce a change for apps either count or stop the release, because a
 // version can't be taken back.
@@ -125,9 +133,11 @@ function sort(section) {
   return found;
 }
 
-const [mode, version] = process.argv.slice(2);
-if ((mode !== "next" && mode !== "own") || !version) {
-  console.error("usage: node scripts/changelog.mjs next|own <version>");
+const [mode, version, base] = process.argv.slice(2);
+if (!version || !(mode === "next" || mode === "own" || (mode === "declares" && base))) {
+  console.error(
+    "usage: node scripts/changelog.mjs next|own <version>, or declares <version> <commit>",
+  );
   process.exit(1);
 }
 const [major, minor, patch] = version.split("-")[0].split(".").map(Number);
@@ -143,6 +153,31 @@ const refuse = (why, items = []) =>
 const { sections, openFence } = read(readFileSync("CHANGELOG.md", "utf8"));
 const named = (name) => sections.filter((section) => section.name === name);
 const unreleased = named("unreleased");
+const git = (...args) =>
+  execFileSync("git", args, {
+    encoding: "utf8",
+    maxBuffer: 2 ** 28,
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+const tags = new Set(git("tag", "--list", "core-v*").split("\n"));
+
+if (mode === "declares") {
+  const told = (list) =>
+    list
+      .map(sort)
+      .flatMap((it) => [...it.behavior, ...it.breaking])
+      .filter((it) => it.type === "entry");
+  // As text, not by its line: an entry that was moved or wrapped again is not
+  // new, and one that says more than before is.
+  const then = read(git("show", `${base}:CHANGELOG.md`)).sections;
+  const known = new Set(told(then).map((it) => plain(it.text)));
+  // A major is bumped by hand, and has its entries under its own version.
+  const waiting = tags.has(`core-v${version}`) ? unreleased : [...unreleased, ...named(version)];
+  for (const it of told(waiting)) {
+    if (!known.has(plain(it.text))) console.log(`CHANGELOG.md:${it.line}: ${it.first}`);
+  }
+  process.exit(0);
+}
 
 if (openFence) refuse("this code block never ends:", [{ line: openFence, first: "```" }]);
 
@@ -165,15 +200,8 @@ if (above.length > 0) {
 // a card can stay open over several releases. Counted, not compared: somebody
 // may correct a released entry later. A release that shipped without a section
 // of its own has nothing to count against.
-const git = (...args) =>
-  execFileSync("git", args, {
-    encoding: "utf8",
-    maxBuffer: 2 ** 28,
-    stdio: ["ignore", "pipe", "inherit"],
-  });
 const bullets = (list) =>
   list.flatMap((it) => it.items).filter((it) => it.type === "entry" || it.type === "other bullet");
-const tags = new Set(git("tag", "--list", "core-v*").split("\n"));
 for (const name of new Set(sections.map((section) => section.name))) {
   const tag = `core-v${name}`;
   if (!tags.has(tag)) continue;

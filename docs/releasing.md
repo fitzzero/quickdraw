@@ -52,7 +52,8 @@ tag exists. That version is out, and npm can take a few minutes to show it: run
 the workflow again.
 
 **Shipped source** is what npm hands a consumer, by each package's `files`
-list: `packages/core/src`, `packages/lint/plugin`, `bin` and the two
+list ([`scripts/shipped-source.sh`](../scripts/shipped-source.sh) has it):
+`packages/core/src`, `packages/lint/plugin`, `bin` and the two
 `oxlint.*.jsonc`, `packages/skills/rules`, `skills`, `hooks` and `bin`,
 `packages/codemod/src` and `bin`, and the four manifests. Tests, `dist`, and
 Markdown are not — except under `packages/skills`, whose rules and skills
@@ -130,8 +131,10 @@ It also stops on a second `## [Unreleased]`, on one that is written differently,
 and on a section for a version that is newer than the packages'.
 
 **It can't see a change that is described in other words**, and takes a patch
-for it. The reviewer of a pull request looks for that: what #185 changed for
-apps stood under `### Server` without those words, and only a reviewer found it.
+for it. CI finds one that needs work in the template
+([below](#trying-a-change-on-the-template)). The reviewer of a pull request looks
+for the others: what #185 changed for apps stood under `### Server` without those
+words, and only a reviewer found it.
 
 CI runs the script on every pull request (`--by-tag`), so what it refuses fails
 there, before the release. While a release is running, its version can be on
@@ -172,6 +175,56 @@ because `GITHUB_TOKEN` pushed it. So that commit gets no CI of its own (and
 cannot start a second release); it only moves version strings and a changelog
 heading, and the publish job's install and build are the only check it gets
 before npm.
+
+## Trying a change on the template
+
+CI tries every change to shipped source on an app before it merges. The
+`template` job of `.github/workflows/ci.yml` packs the four packages as npm
+would, installs them in a clone of the template (the public
+`fitzzero/quickdraw-chat`, its `dev`) and runs the template's own `check`,
+`knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`, and
+a change that ships nothing skips it.
+
+A step that is red runs once more in a second clone, with the packages of the
+commit the change goes on. That tells whether this change did it:
+
+| With the change | With its base | An entry for apps | The job                                                                                     |
+| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
+| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
+| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+
+An entry for apps is one that the change adds, or adds to, under
+`### Behavior changes` or `### Breaking changes`. The size of the next version
+wouldn't do: as soon as one behaviour change waits for its release, the next
+version is a minor, and nothing would ever fail.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't, or
+put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
+is in the job's log, and in its artifact `template-logs` together with what the
+same steps printed with the base. When that has nothing to do with the change, a
+test that fails now and then for example, run the job again.
+
+Two things pass it:
+
+- **A second break in a step that is red with the base too.** It only shows in the
+  log. That lasts until the template has taken the release that made the step red.
+- **What the template doesn't use or doesn't test.** It is one app.
+
+To run it by hand, use a scratch clone, because the script rewrites the clone's
+manifests, lockfile and generated files:
+
+```bash
+work="$(mktemp -d)"
+git clone --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git "$work/template"
+bash scripts/pack-packages.sh . "$work/tarballs"
+bash scripts/try-template.sh "$work/template" "$work/tarballs"
+```
+
+It prints a line for each step, such as `check ok 63` (seconds), and what the steps
+print goes to `$work/tarballs/logs`. After another change, run the last two lines
+again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
+that step alone.
 
 ## Bringing the release back to `dev`
 

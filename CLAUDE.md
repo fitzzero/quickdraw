@@ -147,6 +147,13 @@ testing code, its client's peer links or host mode (`src/client/peer`,
 core's sources or tests, its vitest config or manifest, the lockfile, the
 root `package.json` or `tsconfig.base.json`, or the workflow.
 
+A third one, the `template` job, tries a change to shipped source on an app, on
+pull requests and on pushes to `dev`: it installs the packed packages in a clone
+of `fitzzero/quickdraw-chat` (its `dev`) and runs the template's own checks. It
+fails when one of them passes with the base commit and not with the change,
+unless the change adds an entry under `### Behavior changes` or
+`### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").
+
 ## Linting
 
 `packages/lint/oxlint.base.jsonc` is the framework's shipped lint baseline —
@@ -175,7 +182,9 @@ that all quickdraw apps should get, put it in `packages/lint/oxlint.base.jsonc`
 quickdraw-chat depends on the published npm version. For local iteration,
 point the sibling checkout at this repo temporarily (e.g. `bun link`, or for
 lint-config work just extend `../quickdraw/packages/lint/oxlint.base.jsonc`), but always
-verify + commit against a published version.
+verify + commit against a published version. To try the packages on it as CI does,
+from their tarballs and in a scratch clone, run `scripts/try-template.sh`
+(`docs/releasing.md`).
 
 ## Conveyor pods
 

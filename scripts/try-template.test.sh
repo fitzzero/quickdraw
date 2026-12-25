@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+# Tests for the scripts of CI's template job: try-template.sh,
+# template-verdict.sh, shipped-source.sh and `changelog.mjs declares`.
+# Run from anywhere:
+#   bash scripts/try-template.test.sh
+# The template here is a small workspace with the template's script names, and
+# the packages are a file or two each, so nothing is fetched. It needs bun, as
+# the script does.
+set -euo pipefail
+export LC_ALL=C
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tmp="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$tmp"' EXIT
+
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+unset GITHUB_STEP_SUMMARY
+
+failures=0
+status=0
+out=""
+err=""
+
+# run <command>...: captures its status, stdout and stderr.
+run() {
+  status=0
+  "$@" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
+  out="$(cat "$tmp/stdout")"
+  err="$(cat "$tmp/stderr")"
+}
+
+# check <description> <command>...: ok when the command succeeds.
+check() {
+  local description="$1"
+  shift
+  if "$@"; then
+    echo "ok   - $description"
+  else
+    echo "FAIL - $description"
+    echo "       exit $status, stdout: '$out'"
+    echo "       stderr: '$err'"
+    failures=$((failures + 1))
+  fi
+}
+
+exits() { [ "$status" -eq "$1" ]; }
+says() { [[ "$out$err" == *"$1"* ]]; }
+silent() { [ -z "$out" ]; }
+equals() { [ "$1" = "$2" ]; }
+# lines <line>...: stdout is these lines, with every number of seconds as N.
+lines() { [ "$(sed -E 's/ [0-9]+$/ N/' <<< "$out")" = "$(printf '%s\n' "$@")" ]; }
+
+# --- try-template.sh ---------------------------------------------------------
+
+# pack <content of core>: the three tarballs the template installs.
+pack() {
+  rm -rf "$tmp/package"
+  mkdir -p "$tmp/package" "$tarballs"
+  echo '{"name":"@fitzzero/quickdraw-core","version":"5.1.6"}' > "$tmp/package/package.json"
+  echo "$1" > "$tmp/package/made.txt"
+  tar -czf "$tarballs/fitzzero-quickdraw-core-5.1.6.tgz" -C "$tmp" package
+  echo '{"name":"@fitzzero/quickdraw-lint","version":"5.1.6"}' > "$tmp/package/package.json"
+  tar -czf "$tarballs/fitzzero-quickdraw-lint-5.1.6.tgz" -C "$tmp" package
+  echo '{"name":"@fitzzero/quickdraw-skills","version":"5.1.6","bin":{"quickdraw-skills":"cli.mjs"}}' \
+    > "$tmp/package/package.json"
+  cat > "$tmp/package/cli.mjs" << 'JS'
+#!/usr/bin/env node
+import { appendFileSync } from "node:fs";
+appendFileSync("ran", `skills ${process.argv.slice(2).join(" ")}\n`);
+JS
+  chmod +x "$tmp/package/cli.mjs"
+  tar -czf "$tarballs/fitzzero-quickdraw-skills-5.1.6.tgz" -C "$tmp" package
+}
+
+# app <name>: a template and the tarballs for it, $template and $tarballs.
+app() {
+  template="$tmp/$1/template"
+  tarballs="$tmp/$1/tarballs"
+  mkdir -p "$template/packages/shared"
+  cat > "$template/package.json" << 'JSON'
+{
+  "name": "app",
+  "private": true,
+  "workspaces": ["packages/*"],
+  "scripts": {
+    "db:generate": "sh script.sh db",
+    "docs:generate": "sh script.sh docs",
+    "check": "sh script.sh check",
+    "knip": "sh script.sh knip",
+    "build": "sh script.sh build",
+    "test": "sh script.sh test"
+  },
+  "devDependencies": {
+    "@fitzzero/quickdraw-lint": "^5.1.6",
+    "@fitzzero/quickdraw-skills": "^5.1.6"
+  }
+}
+JSON
+  cat > "$template/packages/shared/package.json" << 'JSON'
+{
+  "name": "@project/shared",
+  "dependencies": { "@fitzzero/quickdraw-core": "^5.1.6" }
+}
+JSON
+  # Each script notes that it ran, prints what it sees, and fails when told to.
+  cat > "$template/script.sh" << 'SH'
+echo "$1" >> ran
+echo "urls: $DATABASE_URL ${TEST_DATABASE_URL-unset} actions: ${GITHUB_ACTIONS-unset}"
+(cd packages/shared && node -e '
+  const made = require.resolve("@fitzzero/quickdraw-core/made.txt");
+  console.log("core: " + require("fs").readFileSync(made, "utf8"));
+')
+[ ! -e "fail-$1" ]
+SH
+  git -C "$template" init -q
+  git -C "$template" add -A
+  git -C "$template" commit -qm template
+  pack first
+}
+
+try() { run bash "$here/try-template.sh" "$template" "$tarballs" "$@"; }
+log() { cat "$tarballs/logs/$1.log"; }
+ran() { paste -sd ',' - < "$template/ran"; }
+
+app green
+export DATABASE_URL=postgresql://real/one TEST_DATABASE_URL=postgresql://real/two GITHUB_ACTIONS=true
+try
+unset DATABASE_URL TEST_DATABASE_URL GITHUB_ACTIONS
+check "every step is ok" exits 0
+check "a line for each step" lines "install ok N" "generate ok N" "check ok N" "knip ok N" "build ok N" "test ok N"
+check "in this order" equals "$(ran)" "skills link,db,docs,check,knip,build,test"
+check "the app has the packages of the tarballs" equals "$(log check | grep '^core:')" "core: first"
+check "the caller's databases stay out" equals \
+  "$(log test | grep '^urls:')" "urls: postgresql://nobody:nothing@127.0.0.1:1/none unset actions: unset"
+check "the entry of a nested manifest points at its tarball" grep -qE \
+  '^  "dependencies": \{ "@fitzzero/quickdraw-core": "file:/.*/fitzzero-quickdraw-core-5\.1\.6\.tgz" \}$' \
+  "$template/packages/shared/package.json"
+check "and those of the root at theirs" equals \
+  "$(grep -oE '"file:.*"' "$template/package.json" | sed -E 's/.*(quickdraw-[a-z]+).*/\1/' | paste -sd ',' -)" \
+  "quickdraw-lint,quickdraw-skills"
+check "nothing else in a manifest changes" equals "$(git -C "$template" diff --numstat -- package.json | cut -f 1,2)" $'2\t2'
+
+# The lockfile has the paths of the first run now.
+pack second
+try check
+check "a second run on the clone tries the new packages" equals "$(log check | grep '^core:')" "core: second"
+
+app red
+touch "$template/fail-check" "$template/fail-build"
+try
+check "a step that fails has an exit code of its own" exits 3
+check "and doesn't stop the next ones" lines \
+  "install ok N" "generate ok N" "check failed N" "knip ok N" "build failed N" "test ok N"
+check "it says where the output is" says "$tarballs/logs/check.log"
+: > "$template/ran"
+try knip build
+check "only the named steps run" equals "$(ran)" "skills link,db,docs,knip,build"
+: > "$template/ran"
+try generate
+check "naming a step of the set-up runs none of the others" equals "$(ran)" "skills link,db,docs"
+check "the logs are those of the last run" [ ! -e "$tarballs/logs/check.log" ]
+
+app generate
+touch "$template/fail-db"
+try test
+check "a set-up that fails is red, and the steps still run" lines "install ok N" "generate failed N" "test ok N"
+check "with all of its commands" equals "$(ran)" "skills link,db,docs,test"
+
+app install
+sed -i.bak 's|"devDependencies": {|"devDependencies": { "nowhere": "file:./nowhere.tgz",|' "$template/package.json"
+try
+check "nothing runs when the install fails" lines "install failed N"
+check "which is red too" exits 3
+
+app refused
+rm "$tarballs"/*core*
+try
+check "an entry without a tarball" says "needs @fitzzero/quickdraw-core, and there are 0 tarballs"
+check "is no red step" exits 1
+check "and prints no line" silent
+cp "$tarballs/fitzzero-quickdraw-lint-5.1.6.tgz" "$tarballs/fitzzero-quickdraw-lint-5.1.7.tgz"
+try
+check "two tarballs of one package" says "needs @fitzzero/quickdraw-lint, and there are 2 tarballs"
+try lint
+check "a step that does not exist" says "unknown step 'lint'"
+rm "$tarballs"/*.tgz
+try
+check "a folder without tarballs" says "there is no tarball in $tarballs"
+pack first
+git -C "$template" rm -rq --cached packages package.json
+try
+check "a folder git has no manifest of" says "is no clone of the template"
+echo '{ "name": "@fitzzero/quickdraw-chat" }' > "$template/package.json"
+git -C "$template" add package.json
+try
+check "an app without quickdraw" says "no manifest of the template has"
+template="$tmp/nowhere"
+try
+check "no template" says "there is no folder '$tmp/nowhere'"
+
+# --- template-verdict.sh -----------------------------------------------------
+
+entry='CHANGELOG.md:9: - **A call differs,** within 5% of it'
+# verdict <with the change> <with its base> <entries>: each as printf's %b.
+verdict() {
+  printf '%b' "$1" > "$tmp/change"
+  printf '%b' "$2" > "$tmp/base"
+  printf '%s' "$3" > "$tmp/entries"
+  run bash "$here/template-verdict.sh" "$tmp/change" "$tmp/base" "$tmp/entries"
+}
+setup='install ok 9\ngenerate ok 20\n'
+
+verdict "${setup}check ok 60\n" "" "$entry"
+check "green says nothing" silent
+check "and passes" exits 0
+verdict "${setup}check failed 60\n" "${setup}check failed 50\n" ""
+check "red before is a warning" says "::warning title=The template was red before this change::"
+check "and passes" exits 0
+verdict "${setup}check failed 60\n" "${setup}check ok 50\n" ""
+check "red by this change fails" exits 1
+check "it is an error" says "::error title=This change breaks an app and doesn't say so::"
+check "that names the step" says "red with this change: check."
+check "and says what to do" says "put it under '### Behavior changes' in CHANGELOG.md"
+verdict "${setup}check failed 60\n" "${setup}check ok 50\n" "$entry"$'\n''CHANGELOG.md:12: - another'
+check "red by a change that says so passes" exits 0
+check "with a warning, and the entries in one line" says \
+  "so an app hears of it:%0ACHANGELOG.md:9: - **A call differs,** within 5%25 of it%0ACHANGELOG.md:12: - another"
+verdict "${setup}check failed 60\nknip failed 5\nbuild failed 9\n" "${setup}check ok 50\nknip failed 5\nbuild ok 70\n" ""
+check "a step that was red before excuses no other" exits 1
+check "the error names those of this change" says "red with this change: check, build."
+check "and the warning the other" says "Red with the base commit too: knip."
+verdict "install failed 3\n" "${setup}" ""
+check "an install that this change breaks fails" exits 1
+verdict "${setup}check failed 60\n" "install failed 3\n" ""
+check "an app that could not be installed with the base was red before" exits 0
+verdict "${setup}check failed 60\n" "$setup" ""
+check "a run with the base that broke off is no answer" exits 2
+check "and names the step" says "has no line for 'check'"
+export GITHUB_STEP_SUMMARY="$tmp/summary"
+verdict "${setup}check failed 60\nknip ok 5\n" "${setup}check ok 50\n" "$entry"
+unset GITHUB_STEP_SUMMARY
+check "the summary has the two runs side by side" grep -qxF '| `check` | failed (60 s) | ok (50 s) |' "$tmp/summary"
+check "and the steps that ran once" grep -qxF '| `knip` | ok (5 s) | not run |' "$tmp/summary"
+check "and the entries as they are" grep -qF "$entry" "$tmp/summary"
+
+# --- changelog.mjs declares --------------------------------------------------
+
+repo="$tmp/changelog"
+mkdir "$repo"
+git -C "$repo" init -q
+# changelog <line>...: commits a CHANGELOG with these lines under its title.
+changelog() {
+  printf '%s\n' '# Changelog' '' "$@" > "$repo/CHANGELOG.md"
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm changelog --allow-empty
+}
+# declares <version>: what the last commit declares, against the one before.
+declares() { cd "$repo" && node "$here/changelog.mjs" declares "$1" "${2:-HEAD^}"; }
+
+old=('- an older change' '  over two lines')
+changelog '## [Unreleased]' '' '### Behavior changes' '' "${old[@]}" '' '### Server' '' '- a call differs' \
+  '' '## [5.1.6]' '' '### Behavior changes' '' '- one that is out'
+git -C "$repo" tag core-v5.1.6
+run declares 5.1.6 HEAD
+check "the same changelog declares nothing" silent
+check "which is no error" exits 0
+
+changelog '## [Unreleased]' '' '### Behavior changes' '' "${old[@]}" '- a call differs' '' \
+  '## [5.1.6]' '' '### Behavior changes' '' '- one that is out'
+run declares 5.1.6
+check "an entry that moved under the heading is new" equals "$out" "CHANGELOG.md:9: - a call differs"
+
+changelog '## [Unreleased]' '' '### Server' '' '- **Behavior change: another call differs.**' '' \
+  '### Behaviour changes for apps' '' \
+  '- an **older** change over two lines' '- a call differs' '' \
+  '## [5.1.6]' '' '### Behavior changes' '' '- one that is out' '- one that came late'
+run declares 5.1.6
+check "one under another heading, one that wraps otherwise and one of a release are not" silent
+
+changelog '## [Unreleased]' '' '### Behavior changes' '' "${old[@]}" '- a call differs, and so does another'
+run declares 5.1.6
+check "an entry that says more is" equals "$out" "CHANGELOG.md:9: - a call differs, and so does another"
+
+changelog '## [6.0.0]' '' '### Behavior changes' '' '- a call differs, and so does another' '' \
+  '### Breaking changes' '' '- a call is gone'
+run declares 6.0.0
+check "a major bumped by hand has its entry under its own version" equals \
+  "$out" "CHANGELOG.md:11: - a call is gone"
+
+run declares 6.0.0 nowhere
+check "a base that does not exist is an error" [ "$status" -ne 0 ]
+
+# --- shipped-source.sh -------------------------------------------------------
+
+# put <path>...: commits a change to each file.
+put() {
+  for path in "$@"; do
+    mkdir -p "$(dirname "$repo/$path")"
+    echo x >> "$repo/$path"
+  done
+  git -C "$repo" add -A
+  git -C "$repo" commit -qm "change $*"
+}
+shipped() { cd "$repo/packages" && bash "$here/shipped-source.sh" "${1:-HEAD^}" HEAD; }
+
+put packages/core/src/index.ts packages/skills/rules/a.md packages/lint/package.json packages/core/src/index.test.ts \
+  packages/core/README.md packages/core/test/app.ts docs/a.md bench/run.ts
+run shipped
+check "shipped source, and nothing else that changed" lines \
+  packages/core/src/index.ts packages/lint/package.json packages/skills/rules/a.md
+put packages/core/src/index.test.ts packages/lint/README.md
+run shipped
+check "tests and documents print nothing" silent
+check "and are no error" exits 0
+run shipped nowhere
+check "a commit that does not exist is one" [ "$status" -ne 0 ]
+
+if [ "$failures" -eq 0 ]; then
+  echo "try-template.test: all cases passed"
+else
+  echo "try-template.test: $failures case(s) failed" >&2
+  exit 1
+fi
