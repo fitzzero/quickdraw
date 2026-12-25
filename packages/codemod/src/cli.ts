@@ -1,52 +1,21 @@
-// `quickdraw-codemod v5 <repo> [options]`: moves a quickdraw 4.x app to 5.0.
+// `quickdraw-codemod upgrade <repo>` moves a quickdraw app from one 5.x version to
+// another, and `quickdraw-codemod v5 <repo>` a 4.x app to 5.0.
 
 import { spawnSync } from "node:child_process";
 import { constants, totalmem } from "node:os";
 import { getHeapStatistics } from "node:v8";
-import { parseArgs } from "node:util";
-import {
-  exitCode,
-  exitNote,
-  heapToUse,
-  LARGE_APP,
-  MAX_HEAP,
-  namesHeap,
-  RELAUNCHED_ENV,
-} from "./heap";
+import { type Command, parse, USAGE, UsageError } from "./args";
+import { exitCode, exitNote, heapToUse, namesHeap, RELAUNCHED_ENV } from "./heap";
 import { runCodemod, type RunResult } from "./index";
-import { findLayout, type LayoutOptions } from "./layout";
+import { findLayout } from "./layout";
 import { countSourceFiles } from "./project";
 import { REPORT_FILE } from "./report";
-
-const USAGE = `Usage: quickdraw-codemod v5 <repo> [options]
-
-Moves a quickdraw 4.x app to 5.0: contracts in the shared package, services
-as qd.defineService, the web app's hooks on the typed client. Formats what it
-writes with the app's formatter (oxfmt, prettier or Biome, when installed),
-then writes ${REPORT_FILE} at <repo> with every item left to decide.
-Run it on a clean working tree.
-
-Options:
-  --dry-run             change nothing; print what would change
-  --shared <dir>        the shared package (default packages/shared)
-  --api <dir>           the api app (default apps/api)
-  --web <dir>           the web app (default apps/web)
-  --db-package <name>   the package prisma is imported from (default: packages/db's name)
-  --heap <MiB>          the heap to run with (default: on an app of more than
-                        ${LARGE_APP.toLocaleString("en")} files, 75% of the memory, at most ${String(MAX_HEAP)} MiB)
-  -h, --help            show this help
-`;
+import { countUpgradeFiles, type NoteBook, runUpgrade, SHIPPED } from "./upgrade/command";
 
 /** Where the command writes, so tests can read it. */
 export interface Output {
   out(text: string): void;
   err(text: string): void;
-}
-
-class UsageError extends Error {}
-
-function fail(message: string): never {
-  throw new UsageError(message);
 }
 
 /** What the run's formatting did, as lines of the summary. */
@@ -69,68 +38,7 @@ function formatterLines({ formatter }: RunResult): string[] {
   ];
 }
 
-/** The command's arguments: `help`, or the app's root, its layout options and the run's options. */
-type Command =
-  | { readonly help: true }
-  | {
-      readonly help: false;
-      readonly root: string;
-      readonly layout: LayoutOptions;
-      readonly dryRun: boolean;
-      readonly heap: number | undefined;
-    };
-
-function parse(argv: readonly string[]): Command {
-  let parsed;
-  try {
-    parsed = parseArgs({
-      args: [...argv],
-      allowPositionals: true,
-      options: {
-        "dry-run": { type: "boolean" },
-        shared: { type: "string" },
-        api: { type: "string" },
-        web: { type: "string" },
-        "db-package": { type: "string" },
-        heap: { type: "string" },
-        help: { type: "boolean", short: "h" },
-      },
-    });
-  } catch (error) {
-    fail(error instanceof Error ? error.message : String(error));
-  }
-  const { values, positionals } = parsed;
-  if (values.help === true) {
-    return { help: true };
-  }
-  const [transform, root] = positionals;
-  if (transform !== "v5" || root === undefined || positionals.length > 2) {
-    fail(transform === "v5" ? "name the app's repository root" : "the only transform is v5");
-  }
-  const heap = values.heap === undefined ? undefined : Number(values.heap);
-  if (heap !== undefined && (!Number.isInteger(heap) || heap < 256)) {
-    fail("--heap takes a whole number of MiB, 256 or more");
-  }
-  return {
-    help: false,
-    root,
-    layout: {
-      ...(values.shared === undefined ? {} : { shared: values.shared }),
-      ...(values.api === undefined ? {} : { api: values.api }),
-      ...(values.web === undefined ? {} : { web: values.web }),
-      ...(values["db-package"] === undefined ? {} : { dbPackage: values["db-package"] }),
-    },
-    dryRun: values["dry-run"] === true,
-    heap,
-  };
-}
-
-function run(argv: readonly string[], output: Output): void {
-  const command = parse(argv);
-  if (command.help) {
-    output.out(USAGE);
-    return;
-  }
+function runV5(command: Extract<Command, { transform: "v5" }>, output: Output): void {
   const { dryRun } = command;
   const result = runCodemod({ root: command.root, dryRun, ...command.layout });
   const { stats } = result;
@@ -159,16 +67,29 @@ function warn(output: Output, warnings: readonly string[]): void {
   }
 }
 
-/** Runs the command; returns its exit code (0, 1 on failure, 2 on a usage error). */
+/**
+ * Runs the command; returns its exit code (0, 1 on failure, 2 on a usage error,
+ * and 3 for an upgrade that leaves something to do by hand). The tests give it
+ * upgrade notes of their own.
+ */
 export function main(
   argv: readonly string[],
   output: Output = {
     out: (text) => process.stdout.write(text),
     err: (text) => process.stderr.write(text),
   },
+  book: NoteBook = SHIPPED,
 ): number {
   try {
-    run(argv, output);
+    const command = parse(argv);
+    if (command.transform === "upgrade") {
+      return runUpgrade(command, output, book);
+    }
+    if (command.transform === "v5") {
+      runV5(command, output);
+    } else {
+      output.out(USAGE);
+    }
     return 0;
   } catch (error) {
     if (error instanceof UsageError) {
@@ -186,12 +107,15 @@ export function relaunchHeap(argv: readonly string[]): { heap: number; files: nu
   let files: number;
   try {
     command = parse(argv);
-    if (command.help) {
+    if (command.transform === "help") {
       return undefined;
     }
-    files = countSourceFiles(findLayout(command.root, command.layout));
+    files =
+      command.transform === "upgrade"
+        ? countUpgradeFiles(command.root)
+        : countSourceFiles(findLayout(command.root, command.layout));
   } catch {
-    // main reports the usage error, or the layout it cannot find
+    // main reports the usage error, or the app it cannot find
     return undefined;
   }
   const heap = heapToUse({

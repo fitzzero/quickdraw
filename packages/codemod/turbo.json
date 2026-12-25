@@ -2,10 +2,19 @@
   "$schema": "https://turbo.build/schema.json",
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/CHANGELOG.md",
+        "$TURBO_ROOT$/scripts/read-changelog.mjs"
+      ]
+    },
     "test": {
       "dependsOn": ["^build", "@fitzzero/quickdraw-core#db:generate"],
       "inputs": [
         "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/CHANGELOG.md",
+        "$TURBO_ROOT$/scripts/read-changelog.mjs",
         "$TURBO_ROOT$/packages/lint/oxlint.base.jsonc",
         "$TURBO_ROOT$/packages/lint/plugin/**"
       ]

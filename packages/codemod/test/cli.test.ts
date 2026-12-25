@@ -45,15 +45,22 @@ describe("quickdraw-codemod", () => {
   it("prints its usage", () => {
     const { code, out } = run("--help");
     expect(code).toBe(0);
-    expect(out).toMatch(/^Usage: quickdraw-codemod v5 <repo> \[options\]/u);
+    expect(out).toMatch(
+      /^Usage: quickdraw-codemod upgrade <repo> \[options\]\n {7}quickdraw-codemod v5 <repo> \[options\]\n/u,
+    );
+    expect(run("upgrade", ".", "-h").out).toBe(out);
   });
 
   it("refuses an unknown transform, a missing root and an unknown option", () => {
-    expect(run("v4", ".").err).toMatch(/^quickdraw-codemod: the only transform is v5\n/u);
+    expect(run("v4", ".").err).toMatch(
+      /^quickdraw-codemod: the first argument is upgrade or v5, not "v4"\n/u,
+    );
+    expect(run().err).toMatch(/^quickdraw-codemod: the first argument is upgrade or v5\n/u);
     expect(run("v5").err).toMatch(/^quickdraw-codemod: name the app's repository root\n/u);
     const unknown = run("v5", ".", "--nope");
     expect(unknown.code).toBe(2);
     expect(unknown.err).toMatch(/Unknown option '--nope'/u);
+    expect(run("v5", ".", "--to", "5.1.6").err).toMatch(/Unknown option '--to'/u);
   });
 
   it("fails with a message when the app is not laid out like the template", () => {
@@ -65,7 +72,7 @@ describe("quickdraw-codemod", () => {
   it("reports what a dry run would change, and writes nothing", () => {
     const root = copyFixture("cli");
     const before = readTree(root);
-    const { code, out } = run("v5", root, "--dry-run");
+    const { code, out } = run("--dry-run", "v5", root);
     expect(code).toBe(0);
     expect(out).toContain("quickdraw-codemod v5 (dry run: nothing written)");
     expect(out).toContain("5 services, 31 methods (2 aggregator functions removed), 5 contracts");

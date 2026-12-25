@@ -5198,6 +5198,22 @@ guidance:
 }
 ```
 
+## Upgrading
+
+`quickdraw-codemod upgrade` moves an app from one 5.x version to another. It sets
+the version in every `package.json`, installs it, links the skills and generates
+the API docs again. Then it prints what an app may have to do for the versions in
+between, but only what touches this one, with file and line:
+
+```bash
+bunx @fitzzero/quickdraw-codemod@latest upgrade .
+```
+
+`--dry-run` shows all of it first and writes nothing. A patch release changes
+nothing for an app. What a minor changes stands under "Behavior changes" in the
+[changelog](CHANGELOG.md). The command's options and exit codes are in
+[its README](packages/codemod/README.md).
+
 ## Migrating from 4.x
 
 [`@fitzzero/quickdraw-codemod`](packages/codemod) moves a 4.x app to 5.0:

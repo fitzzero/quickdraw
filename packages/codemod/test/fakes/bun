@@ -1,0 +1,85 @@
+#!/usr/bin/env node
+// Stands in for bun in the tests of `upgrade`. `bun install` gives each quickdraw
+// entry of the manifests in bun.lock what bun does: the version that is locked
+// already when the range allows it, else the newest one of $FAKE_VERSIONS that it
+// allows, and a tarball as it is. `bun run <script>` runs the app's script. Either
+// one fails when $FAKE_FAILS names it, and says $FAKE_SAYS.
+import { spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+
+const args = process.argv.slice(2);
+appendFileSync(process.env.FAKE_LOG, `bun ${args.join(" ")}\n`);
+const failing = process.env.FAKE_FAILS === args.join(" ");
+const json = (file) => JSON.parse(readFileSync(file, "utf8").replaceAll(/,(\s*[}\]])/g, "$1"));
+
+/** Whether `range` allows `version`, for the forms the tests use. */
+function allows(range, version) {
+  const versions = process.env.FAKE_VERSIONS.split(" ");
+  if (range === "latest") return version === versions.at(-1);
+  const [form] = /^(?:[~^]|>=)?/.exec(range);
+  if (range.slice(form.length) === version) return true;
+  if (form === "" || version.includes("-")) return false;
+  const [[major, minor, patch], [least, ...rest]] = [version, range.slice(form.length)].map((it) =>
+    it.split(/[.-]/).map(Number),
+  );
+  const newer = minor > rest[0] || (minor === rest[0] && patch >= rest[1]);
+  return major === least && newer && (form !== "~" || minor === rest[0]);
+}
+
+function install() {
+  const lock = json("bun.lock");
+  const own = Object.entries(lock.workspaces).flatMap(([folder, workspace]) => {
+    const manifest = json(folder === "" ? "package.json" : `${folder}/package.json`);
+    return ["dependencies", "devDependencies"].flatMap((field) => {
+      if (manifest[field] !== undefined) workspace[field] = manifest[field];
+      return Object.entries(manifest[field] ?? {})
+        .filter(([name]) => name.startsWith("@fitzzero/quickdraw-"))
+        .map(([name, range]) => ({
+          workspace: workspace.name,
+          name,
+          range: range === "catalog:" ? json("package.json").workspaces.catalog[name] : range,
+        }));
+    });
+  });
+  const resolved = [];
+  // As in bun's lockfile: a package that gets another version than the first one
+  // that asked has an entry of its own.
+  const hoisted = new Map();
+  for (const { workspace, name, range } of own) {
+    const nested = `${workspace}/${name}`;
+    const locked = (lock.packages[nested] ?? lock.packages[name])[0].slice(name.length + 1);
+    const found = range.startsWith("file:")
+      ? range.slice("file:".length)
+      : [locked, ...process.env.FAKE_VERSIONS.split(" ").toReversed()].find((it) => allows(range, it));
+    if (found === undefined) {
+      console.error(`error: No version matching "${range}" found for specifier "${name}"`);
+      return 1;
+    }
+    hoisted.set(name, hoisted.get(name) ?? found);
+    resolved.push({ nested, name, found });
+  }
+  for (const { nested, name, found } of resolved) {
+    delete lock.packages[nested];
+    lock.packages[found === hoisted.get(name) ? name : nested] = [`${name}@${found}`];
+  }
+  const text = `${JSON.stringify(lock, null, 2)}\n`;
+  if (text !== readFileSync("bun.lock", "utf8")) {
+    console.error("warn: patches/core.patch no longer applies\nSaved lockfile");
+  }
+  writeFileSync("bun.lock", text);
+  mkdirSync("node_modules/.bin", { recursive: true });
+  const link = "node_modules/.bin/quickdraw-skills";
+  writeFileSync(link, '#!/bin/sh\necho "quickdraw-skills $*" >> "$FAKE_LOG"\n');
+  chmodSync(link, 0o755);
+  return 0;
+}
+
+if (failing) {
+  console.error(process.env.FAKE_SAYS ?? `the fake bun fails on purpose: ${args.join(" ")}`);
+  process.exitCode = 1;
+} else if (args[0] === "install") {
+  process.exitCode = install();
+} else {
+  const script = json("package.json").scripts[args[1]];
+  process.exitCode = spawnSync("sh", ["-c", script], { stdio: "inherit" }).status;
+}
