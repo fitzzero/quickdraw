@@ -39,6 +39,10 @@ what decides who may do what: such a note is always left to you. A change that n
 code can show is only in the
 [changelog](https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md).
 
+A patch that the app made of a quickdraw package (`bun patch`) is on the list in
+every upgrade. bun binds it to the version it was made for and leaves it out for the
+new one, often without a word.
+
 | Option            | What it does                                                                  |
 | ----------------- | ----------------------------------------------------------------------------- |
 | `--to <version>`  | The version, `latest` or `next`. The default is `latest`                      |
@@ -47,12 +51,12 @@ code can show is only in the
 | `--dry-run`       | Write nothing; print them, and what would change                              |
 | `--heap <MiB>`    | The heap for a large app, see [Memory on a large app](#memory-on-a-large-app) |
 
-| Exit code | What it means                                                                                   |
-| --------- | ----------------------------------------------------------------------------------------------- |
-| 0         | Nothing is left to do                                                                           |
-| 3         | Something is left by hand: a note, or a command after the install that failed (`docs:generate`) |
-| 1         | It refused, or the install failed: the manifests and `bun.lock` are as they were                |
-| 2         | Wrong usage                                                                                     |
+| Exit code | What it means                                                                                                             |
+| --------- | ------------------------------------------------------------------------------------------------------------------------- |
+| 0         | Nothing is left to do                                                                                                     |
+| 3         | Something is left by hand: a note, a patch of the app's own, or a command after the install that failed (`docs:generate`) |
+| 1         | It refused, or the install failed: the manifests and `bun.lock` are as they were                                          |
+| 2         | Wrong usage                                                                                                               |
 
 It refuses a working tree with changes, an app below 5.0.0 (run `v5` first) and a
 version older than the app's.

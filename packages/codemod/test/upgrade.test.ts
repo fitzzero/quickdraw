@@ -237,6 +237,69 @@ describe("an upgrade", () => {
   });
 });
 
+describe("a patch that the app made of a quickdraw package", () => {
+  /** An app whose manifests get `patchedDependencies`, by the manifest and what the patch is for. */
+  const patchedApp = (label: string, patches: Readonly<Record<string, string>>): string =>
+    upgradeApp(label, (app) => {
+      for (const [file, key] of Object.entries(patches)) {
+        rewrite(app, file, (text) =>
+          text.replace("{\n", `{\n  "patchedDependencies": { "${key}": "patches/own.patch" },\n`),
+        );
+      }
+    });
+
+  it("is left by hand once its version is gone, in whatever manifest it stands", () => {
+    const root = patchedApp("patch", {
+      "package.json": "@fitzzero/quickdraw-core@5.1.2",
+      "apps/api/package.json": "@fitzzero/quickdraw-lint@5.1.4",
+      "apps/web/package.json": "@fitzzero/quickdraw-core",
+      "packages/shared/package.json": "socket.io@4.8.3",
+    });
+    const lines = [
+      "- [ ] `package.json:2` `@fitzzero/quickdraw-core@5.1.2`, with its changes in `patches/own.patch`",
+      "- [ ] `apps/api/package.json:2` `@fitzzero/quickdraw-lint@5.1.4`, with its changes in `patches/own.patch`",
+      // An entry without a version never counted
+      "- [ ] `apps/web/package.json:2` `@fitzzero/quickdraw-core`, with its changes in `patches/own.patch`",
+    ];
+    for (const args of [["--check"], ["--dry-run"], []]) {
+      const { code, out } = runUpgrade(root, args);
+      expect(code).toBe(3);
+      expect(out).toContain(`
+## Left to do by hand
+
+### A patch of the app's own no longer applies
+
+bun binds a patch to one version of a package. With any other one it leaves the patch out, often without a word. When 5.1.6 doesn't have the repair, make it again: `);
+      expect(out).toContain(`\n\n${lines.join("\n")}\n\nEverything that changed`);
+      expect(out).not.toContain("Nothing in the app's code is left");
+    }
+  });
+
+  it("is no trouble when it's for the new version, or for something else", () => {
+    const root = patchedApp("patch-new", {
+      "package.json": "@fitzzero/quickdraw-core@5.1.6",
+      "apps/api/package.json": "socket.io@4.8.3",
+    });
+    const { code, out } = runUpgrade(root);
+    expect(code).toBe(0);
+    expect(out).toContain("\nNothing in the app's code is left to do by hand.\n");
+  });
+
+  it("is found in a root that asks for no quickdraw package itself", () => {
+    const root = patchedApp("patch-root", { "package.json": "@fitzzero/quickdraw-core@5.1.2" });
+    for (const file of ["package.json", "bun.lock"]) {
+      rewrite(root, file, (text) =>
+        text.replaceAll(/ +"@fitzzero\/quickdraw-(?:lint|skills)": "\^5\.1\.2",\n/gu, ""),
+      );
+    }
+    commit(root);
+    const { code, out } = runUpgrade(root);
+    expect(code).toBe(3);
+    expect(out).not.toContain("in `package.json`");
+    expect(out).toContain("- [ ] `package.json:2` `@fitzzero/quickdraw-core@5.1.2`");
+  });
+});
+
 describe("--check and --dry-run", () => {
   it("write nothing, and run nothing but npm view", () => {
     const root = upgradeApp("dry");

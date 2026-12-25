@@ -125,6 +125,24 @@ describe("upgrade --from", () => {
     expect(out).toContain("## quickdraw 5.1.2 to 5.1.1 (packed in ");
   });
 
+  it("leaves a patch by hand that is for the version from npm, and not one for the tarball", () => {
+    const { root, folder } = packedApp("from-patch");
+    const patch = (key: string): void => {
+      rewrite(root, "package.json", (text) =>
+        text
+          .replace(/ {2}"patchedDependencies".*\n/u, "")
+          .replace("{\n", `{\n  "patchedDependencies": { "${key}": "patches/own.patch" },\n`),
+      );
+      commit(root);
+    };
+    patch("@fitzzero/quickdraw-core@5.1.2");
+    const { code, out } = runUpgrade(root, ["--from", folder]);
+    expect(code).toBe(3);
+    expect(out).toContain("- [ ] `package.json:2` `@fitzzero/quickdraw-core@5.1.2`, with");
+    patch(`@fitzzero/quickdraw-core@${tarballOf(root)}`);
+    expect(runUpgrade(root, ["--from", folder]).code).toBe(0);
+  });
+
   it("refuses a folder that hasn't one tarball of one version for each package", () => {
     const { root, folder } = packedApp("from-refused");
     const refusal = (from = folder): string => {

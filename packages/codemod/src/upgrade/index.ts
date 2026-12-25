@@ -8,6 +8,7 @@ import { manifestOf } from "../workspaces";
 import type { OpenApp } from "./app";
 import { applyEdits, detect, type Edit, type Failure, type Hit, previewEdits } from "./edits";
 import { install, manifestsToChange } from "./install";
+import { findPatches, type Patch } from "./manifests";
 import { type Plan, planUpgrade, type UpgradeOptions } from "./plan";
 import { compareVersions } from "./versions";
 
@@ -28,6 +29,11 @@ export interface UpgradeResult {
   readonly edits: readonly Edit[];
   /** The notes left by hand. */
   readonly left: readonly Hit[];
+  /**
+   * The app's own patches that no longer count, because bun binds each one to what it was
+   * made for. No note has them: that can happen in every upgrade.
+   */
+  readonly patches: readonly Patch[];
   readonly failures: readonly Failure[];
 }
 
@@ -86,12 +92,14 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
   };
   const nothing = nothingToDo(options, plan, manifests.length);
   if (nothing !== undefined) {
-    return { ...result, nothing, manifests: [], ran: [], edits: [], left: [], failures: [] };
+    const none = { manifests: [], ran: [], edits: [], left: [], patches: [], failures: [] };
+    return { ...result, nothing, ...none };
   }
+  const patches = findPatches(app.root).filter(({ name, resolved }) => !target.is(name, resolved));
   const hits = detect(app, notes);
   if (mode !== "run") {
     const ran = [...linkSkills(app), ...generateDocs(app)].map(({ command }) => command);
-    return { ...result, ran, ...previewEdits(app, hits, progress), failures: [] };
+    return { ...result, ran, ...previewEdits(app, hits, progress), patches, failures: [] };
   }
 
   const ran: string[] = [];
@@ -112,5 +120,5 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
   failures.push(...edited.failures);
   // After the edits, because the pages are made from the code they change.
   generateDocs(app).forEach(follow);
-  return { ...result, ran, edits: edited.edits, left: edited.left, failures };
+  return { ...result, ran, edits: edited.edits, left: edited.left, patches, failures };
 }
