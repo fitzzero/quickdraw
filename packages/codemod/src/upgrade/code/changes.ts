@@ -348,11 +348,7 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   }
   // What a function makes counts as shown only when each use of it is known to change nothing.
   const isKnown = path.length > 0 || Node.isSpreadAssignment(parent) || isGivenBack(top);
-  return isMade && !isKnown
-    ? [{ ...any, isMaybe: false }]
-    : isHeld(box)
-      ? [{ ...any, isMaybe: true }]
-      : [];
+  return isHeld(box) || (isMade && !isKnown) ? [{ ...any, isMaybe: false }] : [];
 }
 
 /** Where the app names `variable` again, in other files too when it's exported. */
