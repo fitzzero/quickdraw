@@ -8,16 +8,7 @@ import type { UpgradeApp } from "../app";
 import { laterSet } from "./changes";
 import { declarationOf, importedBy, wholeModule } from "./names";
 import { coreName } from "./quickdraw";
-import {
-  optionOf,
-  plain,
-  propertyName,
-  resultOf,
-  returnOf,
-  setTo,
-  textsOf,
-  valueOf,
-} from "./values";
+import { nameIn, optionOf, plain, resultOf, returnOf, setTo, textsOf, valueOf } from "./values";
 
 /** `hidden`: the schema is built in a way that this can't read. */
 export type Answer = "yes" | "no" | "hidden";
@@ -77,7 +68,8 @@ function shapeHas(app: UpgradeApp, shape: Node | undefined, key: string, depth: 
       return shapeHas(app, property.getExpression(), key, depth - 1);
     }
     // ArkType writes a key that can be left out as `"id?"`.
-    return propertyName(property).replace(/\?$/u, "") === key ? "yes" : "no";
+    const name = nameIn(app, property)?.replace(/\?$/u, "");
+    return name === undefined ? "hidden" : name === key ? "yes" : "no";
   });
   return anyOf(parts);
 }

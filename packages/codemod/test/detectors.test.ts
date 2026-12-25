@@ -3,7 +3,7 @@
 // `// here` (noteApp.ts).
 
 import { describe, expect, it } from "vitest";
-import { NOTES } from "../src/upgrade/notes";
+import { NOTES, type UpgradeNote } from "../src/upgrade/notes";
 import { adminEditable } from "../src/upgrade/notes/admin-editable";
 import { callRecordStages } from "../src/upgrade/notes/call-record-stages";
 import { channelRequires } from "../src/upgrade/notes/channel-requires";
@@ -124,6 +124,42 @@ export const sure = resolver({ ...shared, reads: "none" });
     );
   });
 
+  it("is found under a key in brackets, and asked for when that isn't shown", () => {
+    expectPlaces(
+      resolverReads,
+      `import { resolver } from "@fitzzero/quickdraw-core/server";
+import { NAMES } from "@acme/shared";
+const READS = "reads";
+resolver({ levelsFor, [READS]: "none" });
+resolver({ levelsFor, ["reads"]: "none" });
+resolver({ levelsFor, [\`reads\`]: "none" });
+resolver({ ["levelsFor"]: levelsFor }); // here: \`resolver\` without \`reads\`
+resolver({ levelsFor, [NAMES.reads]: "none" }); // here: look inside
+resolver({ levelsFor, [NAMES.reads]: "none", reads: "none" });
+`,
+    );
+    const contract = (methods: string): string => `const POST = "post";
+export const messageContract = defineContract("messageService", { methods: { ${methods} } });`;
+    const access = "access: custom(isMember), handler";
+    const before = 'const POST = "post";';
+    for (const [methods, method, words] of [
+      ["[POST]: mutation({ input: base })", `[POST]: { ${access} },`, "`post` of"],
+      ["post: mutation({ input: base })", `[outside.POST]: { ${access} },`, "`post` of"],
+      ['post: mutation({ input: z.object({ ["id"]: text }) })', `post: { ${access} },`, "takes an"],
+      ["post: mutation({ input: z.object({ [key]: text }) })", `post: { ${access} },`, "may take"],
+    ] as const) {
+      const found = service(`${method} // here: ${words}`, { contract: contract(methods), before });
+      expectPlaces(rowlessMethods, found);
+    }
+    expectPlaces(
+      rowlessMethods,
+      service(`[POST]: { ${access}, rowless: true },`, {
+        contract: contract("[POST]: mutation({ input: base })"),
+        before,
+      }),
+    );
+  });
+
   it("is read out of a frozen object", () => {
     expectPlaces(
       resolverReads,
@@ -183,13 +219,14 @@ import * as helpers from "./helpers";
 import { harden } from "./helpers";
 `;
   const HELPERS = `export function harden(given) { given.keyPrefix ??= "app"; }
+export function named(this: void, name, given) { given.keyPrefix = name; }
 export const label = ({ tags }) => { tags.name = "app"; };
 export const both = (given) => { harden(given); };
 export function other(given) { given = { ...given, keyPrefix: "app" }; return given; }
 `;
-  /** An app where \`options\`, \`{ url }\` at first, goes to the adapter after \`change\`. */
-  const app = (change: string, mark: string, first = "{ url }"): Files => ({
-    [API]: `${HEAD}const options = ${first};\n${change}\nawait setupRedisAdapter(io, options);${mark}\n`,
+  /** An app where `options`, `{ url }` at first, goes to the adapter after `change`. */
+  const app = (change: string, mark: string, first = "{ url }", given = "options"): Files => ({
+    [API]: `${HEAD}const options = ${first};\n${change}\nawait setupRedisAdapter(io, ${given});${mark}\n`,
     "apps/api/src/helpers.ts": HELPERS,
   });
   const HIDDEN = " // here: `keyPrefix` may be there: look inside";
@@ -202,20 +239,37 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
       'const set = () => { options["keyPrefix"] ??= "app"; };',
       "options[name] = value;",
       "for (const name of names) { options[name] = env[name]; }",
+      "for (options.keyPrefix of prefixes) { start(); }",
       "({ prefix: options.keyPrefix } = env);",
+      "[options.url, options.keyPrefix] = urls;",
       "Object.assign(options, { keyPrefix });",
+      "const more = { url, keyPrefix };\nObject.assign(options, { url }, more);",
+      "Object.assign(options, { ...overrides });",
+      "Object.assign(options, { [name]: value });",
       "Object.assign(options, overrides);",
-      'Object.defineProperty(options, "keyPrefix", { value });',
+      ...["defineProperty", "defineProperties", "setPrototypeOf"].map(
+        (name) => `Object.${name}(options, "keyPrefix", { value });`,
+      ),
+      ...["set", "defineProperty", "deleteProperty"].map(
+        (name) => `Reflect.${name}(options, "keyPrefix", value);`,
+      ),
       'const same = options;\nsame.keyPrefix = "app";',
       "harden(options);",
-      "both(options);",
+      'helpers.named("app", options);',
+      "helpers.both(options);",
       "helpers.harden(options);",
       // Functions that the code doesn't show, called for what they do
       "applyDefaults(options);",
       "if (isCluster) { await applyDefaults(options); }",
+      "isCluster && (applyDefaults(options), start());",
       "plugins.forEach((plugin) => plugin(options));",
     ]) {
-      expectPlaces(redisKeyPrefix, app(change.replace("both", "helpers.both"), HIDDEN));
+      expectPlaces(redisKeyPrefix, app(change, HIDDEN));
+    }
+    // The other way round: what is given on is another name for it
+    for (const change of ["const same = options;", "let more;\nconst same = options!;"]) {
+      const set = `${change}\noptions.keyPrefix = "app";`;
+      expectPlaces(redisKeyPrefix, app(set, HIDDEN, "{ url }", "same"));
     }
   });
 
@@ -223,18 +277,65 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
     for (const change of [
       "options.url = env.REDIS_URL;",
       "Object.assign(options, { url });",
+      "const more = { url };\nObject.assign(options, more);",
       "options.tags = {};\nhelpers.label(options);",
       "helpers.other(options);",
       "logger.info(options);",
       "console.log(options, options.keyPrefix);",
+      "qd.createServer(options);\nqd.defineService(contract, options);\ncreateTestApp(options);",
       "const client = createClient(options);",
       'const copy = { ...options };\ncopy.keyPrefix = "app";',
-      'if (options.url === "") { throw new Error("no url"); }',
+      'if (options.keyPrefix === undefined || options.url === "") { throw new Error("no url"); }',
       "Object.freeze(options);",
       '{ const options = {};\n  options.keyPrefix = "app"; }',
     ]) {
       expectPlaces(redisKeyPrefix, app(change, SURE));
       expectPlaces(redisKeyPrefix, app(change, "", '{ url, keyPrefix: "app" }'));
+    }
+  });
+
+  it("counts for a part of an object too, however the code gets there", () => {
+    const head = 'import { createQuickdrawConnection } from "@fitzzero/quickdraw-core/client";\n';
+    for (const change of [
+      "options.socketOptions.retries = 3;",
+      "Object.assign(options.socketOptions, limits);",
+      "const { socketOptions } = options;\nsocketOptions.retries = 3;",
+      "const { socketOptions: socket } = options;\nsocket.retries = 3;",
+      "const socket = options.socketOptions;\nsocket.retries = 3;",
+      "const tune = ({ socketOptions }) => { socketOptions.retries = 3; };\ntune(options);",
+      "const tune = ({ socketOptions: { ...rest }, socketOptions }) => { socketOptions.retries = 3; };\ntune(options);",
+      "const tune = (socket) => { socket.retries = 3; };\ntune(options.socketOptions);",
+    ]) {
+      expectPlaces(socketRetries, {
+        [WEB]: `${head}const options = {
+  url,
+  socketOptions: { ackTimeout: 500 }, // here: look for \`retries\` in it
+};
+${change}
+createQuickdrawConnection(options);
+`,
+      });
+    }
+    // Another object in its place is looked into as well
+    expectPlaces(socketRetries, {
+      [WEB]: `${head}const options = { url, socketOptions: { ackTimeout: 500 } }; // here: look for \`retries\`
+options.socketOptions = limits; // here: look for \`retries\` in it
+createQuickdrawConnection(options);
+`,
+    });
+    for (const change of [
+      "options.socketOptions.timeout = 5;",
+      "options.retries = 3;",
+      "const { url } = options;\nurl.retries = 3;",
+      "const tune = ({ socketOptions: { ...rest } }) => { rest.retries = 3; };\ntune(options);",
+      "const tune = ({ socketOptions }) => { socketOptions.timeout = 5; };\ntune(options);",
+    ]) {
+      expectPlaces(socketRetries, {
+        [WEB]: `${head}const options = { url, socketOptions: { ackTimeout: 500 } };
+${change}
+createQuickdrawConnection(options);
+`,
+      });
     }
   });
 
@@ -320,6 +421,50 @@ qd.defineService(chatContract, { access: policy, collections: lists });
 export const chatContract = defineContract("chatService", { methods: {}, collections: { mine: {}, starred: {}, recent: {} } });
 `,
     });
+  });
+
+  it("is hidden when another package's part is set on it, for the notes that ask who made it", () => {
+    const head = `import { presets } from "@acme/shared";
+import { createQuickdrawConnection } from "@fitzzero/quickdraw-core/client";
+import { socketAuth, validateRedirectOrigin } from "@fitzzero/quickdraw-core/server/auth";
+`;
+    const calls: [UpgradeNote, string][] = [
+      [connectionRecovery, "qd.createServer(options);"],
+      [socketRetries, "createQuickdrawConnection(options);"],
+      [codespacesOrigin, "validateRedirectOrigin(origin, options);"],
+      [devSignInEnv, "socketAuth(options);"],
+    ];
+    for (const [note, call] of calls) {
+      for (const set of ["presets", "{ cors }, presets.local"]) {
+        expectPlaces(
+          note,
+          `${head}const options = { cors };
+Object.assign(options, ${set});
+${call} // here: look inside
+`,
+        );
+      }
+      expectPlaces(
+        note,
+        `${head}const options = {};
+Object.assign(options, { cors });
+options.cors = presets.cors;
+${call}
+`,
+      );
+    }
+    for (const [socket, mark] of [
+      ["presets.socket", " // here: look inside"],
+      ["{ cors }", ""],
+    ] as const) {
+      expectPlaces(
+        connectionRecovery,
+        `${head}const options = { services };
+options.socket = ${socket};
+qd.createServer(options);${mark}
+`,
+      );
+    }
   });
 
   it("is looked for in every file that has it", () => {
@@ -2284,8 +2429,28 @@ app.post("/mcp", handle);
     expectPlaces(
       ownMcpRoute,
       `${router}const mcp = createMcpHttpRouter({ registry });
+app.post("/mcp", handle);
 app.use(mcp);
 app.post("/mcp", handle); // here: \`post("/mcp")\`
+`,
+    );
+    // Where it's mounted decides, once or several times
+    expectPlaces(ownMcpRoute, {
+      [API]: `${router}export const mcp = createMcpHttpRouter({ registry });
+app.use("/api", mcp);
+app.post("/api/mcp", handle); // here
+app.post("/mcp", handle);
+`,
+      "apps/api/src/admin.ts": `import { mcp } from "./app";
+admin.use("/admin", mcp);
+admin.post("/admin/mcp", handle); // here
+`,
+    });
+    expectPlaces(
+      ownMcpRoute,
+      `${router}export const mcp = () => createMcpHttpRouter({ registry });
+app.post("/mcp", handle); // here
+app.post("/tasks", handle);
 `,
     );
   });

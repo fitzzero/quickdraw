@@ -77,7 +77,8 @@ export function callsOf(app: UpgradeApp, name: string): CallExpression[] {
  * `undefined` for what the app's own code makes, and for what a function of it is given.
  */
 export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): string | undefined {
-  let root = plain(node);
+  // options.socket = presets.socket
+  let root = plain(Node.isBinaryExpression(node) ? node.getRight() : node);
   while (
     Node.isCallExpression(root) ||
     Node.isPropertyAccessExpression(root) ||

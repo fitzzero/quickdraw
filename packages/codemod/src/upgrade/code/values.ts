@@ -6,8 +6,10 @@
 import {
   type CallExpression,
   Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
+  type SpreadAssignment,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { laterOn, laterSet } from "./changes";
@@ -321,6 +323,17 @@ function setBy(
   return set.state === "there" ? { ...set, node: property } : set;
 }
 
+/** The name of a property, `undefined` for a key in brackets that the code doesn't show: `[name]: value`. */
+export function nameIn(
+  app: UpgradeApp,
+  property: Exclude<ObjectLiteralElementLike, SpreadAssignment>,
+): string | undefined {
+  const name = property.getNameNode();
+  return Node.isComputedPropertyName(name)
+    ? textOf(app, name.getExpression())
+    : propertyName(property);
+}
+
 function inLiteral(
   app: UpgradeApp,
   object: ObjectLiteralExpression,
@@ -328,7 +341,7 @@ function inLiteral(
   from: Entered | undefined,
   depth: number,
 ): Option {
-  const spreads: Option[] = [];
+  const others: Option[] = [];
   // From the last one, which wins.
   for (const property of object.getProperties().toReversed()) {
     if (Node.isSpreadAssignment(property)) {
@@ -336,12 +349,18 @@ function inLiteral(
       if (spread.state === "there") {
         return spread;
       }
-      spreads.push(spread);
-    } else if (propertyName(property) === name) {
+      others.push(spread);
+      continue;
+    }
+    const key = nameIn(app, property);
+    if (key === name) {
       return setBy(app, property, writtenValue(property), from, depth);
     }
+    if (key === undefined) {
+      others.push(hidden(property));
+    }
   }
-  return anyOf(spreads);
+  return anyOf(others);
 }
 
 /** What a call of the app's own function gives, when that is one expression in the function. */

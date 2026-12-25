@@ -2,6 +2,7 @@
 
 import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
+import { usesOf } from "../code/changes";
 import { callsOf, filesWith } from "../code/quickdraw";
 import { isFunction, optionOf, plain, resultOf, textOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
@@ -61,12 +62,20 @@ function routeOf(app: UpgradeApp, call: CallExpression): Route | undefined {
 
 /** A router of quickdraw's, and where it answers. */
 interface Router {
+  /** The call that mounts it, or that makes it when the code doesn't show the other one. */
   readonly call: CallExpression;
   readonly path: Path;
 }
 
+/** The calls that get the router which `call` makes, itself or through the `const` that holds it. */
+function usersOf(app: UpgradeApp, call: CallExpression): CallExpression[] {
+  const holder = call.getParentIfKind(SyntaxKind.VariableDeclaration);
+  const places = holder === undefined ? [call] : usesOf(app, holder);
+  return places.flatMap((it) => it.getParentIfKind(SyntaxKind.CallExpression) ?? []);
+}
+
 function routersOf(app: UpgradeApp): Router[] {
-  return callsOf(app, "createMcpHttpRouter").map((call) => {
+  return callsOf(app, "createMcpHttpRouter").flatMap((call) => {
     const option = optionOf(app, call.getArguments()[0], "path");
     const own =
       option.state === "missing"
@@ -75,13 +84,15 @@ function routersOf(app: UpgradeApp): Router[] {
           ? pathOf(app, option.value)
           : { text: "", isShown: false };
     // app.use("/api", createMcpHttpRouter({ ... }))
-    const user = call.getParentIfKind(SyntaxKind.CallExpression);
-    const mount = user === undefined ? undefined : routeOf(app, user)?.path;
-    const path =
-      mount === undefined
-        ? own
-        : { text: normal(mount.text, own.text), isShown: mount.isShown && own.isShown };
-    return { call, path };
+    const mounted = usersOf(app, call).map((user) => {
+      const mount = routeOf(app, user)?.path;
+      const path =
+        mount === undefined
+          ? own
+          : { text: normal(mount.text, own.text), isShown: mount.isShown && own.isShown };
+      return { call: user, path };
+    });
+    return mounted.length > 0 ? mounted : [{ call, path: own }];
   });
 }
 

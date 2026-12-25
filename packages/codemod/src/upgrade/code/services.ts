@@ -9,10 +9,10 @@ import { declarationOf } from "./names";
 import { callsNamed, callsOf, coreName } from "./quickdraw";
 import {
   type Entered,
+  nameIn,
   type Option,
   optionOf,
   plain,
-  propertyName,
   type Setting,
   shownAs,
   textOf,
@@ -122,13 +122,13 @@ function partsOf(
     if (Node.isSpreadAssignment(property)) {
       return membersOf(app, property.getExpression(), from, depth - 1);
     }
-    const member = {
-      name: propertyName(property),
-      node: property,
-      value: writtenValue(property),
-      from,
-    };
-    return { ...NOTHING, members: [member] };
+    const name = nameIn(app, property);
+    return name === undefined
+      ? { ...NOTHING, hidden: [property] }
+      : {
+          ...NOTHING,
+          members: [{ name, node: property, value: writtenValue(property), from }],
+        };
   });
   // The last one of a name wins.
   const members = new Map(parts.flatMap((part) => part.members.map((it) => [it.name, it])));

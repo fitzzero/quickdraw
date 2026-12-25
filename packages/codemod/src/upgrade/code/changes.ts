@@ -54,8 +54,8 @@ const LOOKS = new Set([
 ]);
 
 /**
- * Methods that change nothing of what they get, by their names: those that keep it or log it,
- * and quickdraw's own, which are members of what an app calls `initQuickdraw()`.
+ * Functions that change nothing of what they get, by their names: those that keep it or log
+ * it, and quickdraw's own, which an app has from its `initQuickdraw()`.
  */
 const KEEPS = new Set([
   ...["add", "push", "unshift", "debug", "error", "fatal", "info", "log", "trace", "warn"],
@@ -125,11 +125,14 @@ function namesIn(app: UpgradeApp, source: Node): (string | undefined)[] {
   const value = Node.isVariableDeclaration(declaration)
     ? plain(declaration.getInitializer())
     : name;
-  return Node.isObjectLiteralExpression(value)
-    ? value
-        .getProperties()
-        .map((it) => (Node.isSpreadAssignment(it) ? undefined : propertyName(it)))
-    : [undefined];
+  if (!Node.isObjectLiteralExpression(value)) {
+    return [undefined];
+  }
+  return value.getProperties().map((property) => {
+    const isShown =
+      !Node.isSpreadAssignment(property) && !Node.isComputedPropertyName(property.getNameNode());
+    return isShown ? propertyName(property) : undefined;
+  });
 }
 
 /** The changes to an object that something else has too, as `holder`: a parameter, another `const`, or a pattern. */
@@ -206,11 +209,11 @@ function isHarmless(app: UpgradeApp, callee: Node | undefined): boolean {
   }
   const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
   const from = importedBy(declaration)?.module ?? wholeModule(declaration);
-  const isOwn = declaration !== undefined && from === undefined;
+  const name = Node.isPropertyAccessExpression(callee) ? callee.getName() : callee?.getText();
   return (
     (from !== undefined && isCore(from)) ||
-    (Node.isPropertyAccessExpression(callee) && KEEPS.has(callee.getName())) ||
-    (!isOwn && LOOKS.has(root?.getText() ?? ""))
+    KEEPS.has(name ?? "") ||
+    LOOKS.has(root?.getText() ?? "")
   );
 }
 

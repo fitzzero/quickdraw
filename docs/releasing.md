@@ -227,7 +227,9 @@ export const resolverReads: UpgradeNote = {
   syntax and imports.
 - **`packages/codemod/src/upgrade/code` has what the notes share.** `callsOf` finds the
   calls of a function of quickdraw's, whatever the app named it. `optionOf` looks for
-  an option through constants, imports, spreads and the app's own functions.
+  an option through constants, imports, spreads and the app's own functions. It reads
+  what this call gives such a function, and what the code sets on the object later. For
+  an option of an option take `within`, which remembers the call that led there.
 - **Name every place at once.** An error at start-up shows only the first one.
 - **When the code doesn't show enough, name the place and say so in `detail`.** Silence
   would tell the app that nothing is left. So `optionOf` answers `there`, `missing` or
@@ -246,6 +248,10 @@ who upgrades. After a change to `code/`, `node scripts/try-history.mjs` (it need
 build) runs all notes on the template as it was at 5.0.0, and compares the places with
 those that its upgrade took. With a repository and a commit it tries any other app,
 and prints how often each note came up.
+
+An app's own patch of a quickdraw package (`bun patch`) needs no note.
+`upgrade` lists each one that is bound to another version than the new one, whatever the
+release has in it.
 
 ## Trying a change on the template
 
