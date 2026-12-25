@@ -58,31 +58,6 @@ export LC_ALL=C
 
 PACKAGES=(core lint skills codemod)
 
-# A package's shipped source: what npm would hand a consumer, by the `files`
-# list of each package.json. Tests, generated output and documentation are cut
-# out below, with one exception — @fitzzero/quickdraw-skills ships its rules
-# and skills AS Markdown, so .md is shipped source there (conveyor makes the
-# same exception for @rallycry/conveyor-skills, whose payload is also
-# Markdown). A manifest counts: it carries the dependencies and the export map.
-SHIPPED_PATHS=(
-  packages/core/src
-  packages/core/package.json
-  packages/lint/plugin
-  packages/lint/bin
-  packages/lint/oxlint.base.jsonc
-  packages/lint/oxlint.template.jsonc
-  packages/lint/package.json
-  packages/skills/rules
-  packages/skills/skills
-  packages/skills/hooks
-  packages/skills/bin
-  packages/skills/package.json
-  packages/codemod/src
-  packages/codemod/bin
-  packages/codemod/package.json
-)
-NOT_SHIPPED='(\.test\.tsx?$|\.test-d\.ts$|/__tests__/|/test/|/dist/)'
-
 fail() {
   echo "auto-release: $*" >&2
   exit 1
@@ -112,6 +87,8 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "$date_iso" ] || date_iso="$(date -u +%F)"
 
+# The files beside this one, found before the `cd`: the path to it may be relative.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 root="$(git rev-parse --show-toplevel 2> /dev/null)" || fail "not inside a git repository"
 cd "$root"
 
@@ -142,7 +119,7 @@ fi
 
 # The changelog is read by a file of its own: `next <version>` prints the size
 # of the release after <version>, `own <version>` checks one that is not out.
-changelog="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/changelog.mjs"
+changelog="$here/changelog.mjs"
 
 anchor="core-v$version"
 tagged=0
@@ -194,12 +171,7 @@ case "$version" in
 esac
 
 # What of the published packages changed since the release the anchor tags.
-changed="$(
-  git diff --name-only "$anchor" HEAD -- "${SHIPPED_PATHS[@]}" \
-    | grep -Ev "$NOT_SHIPPED" \
-    | awk '!/\.md$/ || /^packages\/skills\//' \
-    || true
-)"
+changed="$(bash "$here/shipped-source.sh" "$anchor" HEAD)" || fail "could not compare with $anchor"
 changed_count=0
 if [ -n "$changed" ]; then
   changed_count="$(printf '%s\n' "$changed" | grep -c . || true)"
