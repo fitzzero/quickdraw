@@ -14,7 +14,9 @@
 #   bash scripts/try-template.sh <template dir> <tarball dir> [<step>...]
 #
 #   <template dir>  a scratch clone of the template. Its manifests, lockfile,
-#                   links and generated files are rewritten.
+#                   links and generated files are rewritten. What it has changed
+#                   already, by a run before this one or by hand, becomes a
+#                   commit of the clone.
 #   <tarball dir>   what `npm pack` made of the packages, one tarball for each.
 #   <step>          run only these of check, knip, build and test. install and
 #                   generate always run, so naming one of them adds nothing.
@@ -22,20 +24,25 @@
 # stdout is one line for each step, `<step> ok|failed <seconds>`, and nothing
 # else. The steps:
 #
-#   install   bun install, with every @fitzzero/quickdraw-* entry of the
-#             template's manifests pointed at its tarball
+#   install   `quickdraw-codemod upgrade --from <tarball dir>`, the packed one:
+#             what an app runs to try packages that aren't released
 #   generate  the skill links, the Prisma client and the API pages
 #   check, knip, build, test
 #             the template's own scripts of these names
 #
 # The first two do what an upgrade does by itself: what they rewrite is no edit
-# by hand, so only a command of theirs that fails counts. A step that fails runs
-# once more, and is `failed` when it fails again: the registry, or a test with a
-# time limit, can fail by chance. It doesn't stop the next steps, except install,
-# which they all need.
+# by hand, so only a command of theirs that fails counts. Upgrade notes that are
+# left by hand, `upgrade`'s exit code 3, are no failure: what the template needs
+# shows in the next steps. A step that fails runs once more, and is `failed` when
+# it fails again: the registry, or a test with a time limit, can fail by chance.
+# It doesn't stop the next steps, except install, which they all need.
+#
+# A codemod from before `upgrade`, which a base commit can still have, is no use
+# for the install. Then this script points the manifests at the tarballs itself.
 #
 # What a step printed is in <tarball dir>/logs/<step>.log, and in
-# <step>.first.log what it printed when it failed at first. Exit codes:
+# <step>.first.log what it printed when it failed at first. What `upgrade` did and
+# what it leaves is in logs/upgrade.md, and on stderr. Exit codes:
 #
 #   0  every step is ok
 #   1  it could not run (bad arguments, no template, no tarball for an entry)
@@ -71,7 +78,7 @@ done < <(git -C "$template" ls-files -- ':(glob)**/package.json')
 
 logs="$tarballs/logs"
 mkdir -p "$logs"
-rm -f "$logs"/{install,generate,check,knip,build,test}{,.first}.log
+rm -f "$logs"/{install,generate,check,knip,build,test}{,.first}.log "$logs/upgrade.md"
 
 # Each run gets copies of its own: when the lockfile has a tarball's path, bun
 # installs what it unpacked from there before, so a second run on the same clone
@@ -79,11 +86,22 @@ rm -f "$logs"/{install,generate,check,knip,build,test}{,.first}.log
 copies="$(mktemp -d "$tarballs/run.XXXXXX")"
 cp "$tarballs"/*.tgz "$copies"/ 2> /dev/null || fail "there is no tarball in $tarballs"
 
-# As text, so that the formatter still finds the manifests as they were.
+codemod=("$copies"/fitzzero-quickdraw-codemod-[0-9]*.tgz)
+[ -f "${codemod[0]}" ] && [ "${#codemod[@]}" -eq 1 ] \
+  || fail "there has to be one tarball of @fitzzero/quickdraw-codemod in $tarballs"
+# Told by the message of a codemod from before `upgrade`. If it were told by
+# something that a newer one has, a fault in that would go unseen here.
+upgrades=yes
+case "$(tar -xzOf "${codemod[0]}" package/dist/cli.js)" in
+  *"the only transform is v5"*) upgrades=no ;;
+esac
+
+# Every entry needs a tarball. Without `upgrade`, it's pointed at it too: as text,
+# so that the formatter still finds the manifests as they were.
 # shellcheck disable=SC2016
 node -e '
   const fs = require("fs");
-  const [folder, ...manifests] = process.argv.slice(1);
+  const [upgrades, folder, ...manifests] = process.argv.slice(1);
   const tarballs = fs.readdirSync(folder);
   const pointed = new Set();
   for (const manifest of manifests) {
@@ -100,13 +118,21 @@ node -e '
       pointed.add(name);
       return `"@fitzzero/${name}"${colon}${JSON.stringify(`file:${folder}/${found[0]}`)}`;
     });
-    if (next !== text) fs.writeFileSync(manifest, next);
+    if (upgrades === "no" && next !== text) fs.writeFileSync(manifest, next);
   }
   if (pointed.size === 0) {
     console.error("try-template: no manifest of the template has a @fitzzero/quickdraw-* entry");
     process.exit(1);
   }
-' "$copies" "${manifests[@]}" || fail "the template's manifests could not be pointed at the tarballs"
+' "$upgrades" "$copies" "${manifests[@]}" || fail "the template's manifests don't fit the tarballs"
+
+# `upgrade` wants a tree without changes, and a run before this one leaves some.
+# As a commit they stay, also an edit that somebody tries in the clone.
+if [ "$upgrades" = yes ] && [ -n "$(git -C "$template" status --porcelain --untracked-files=no)" ]; then
+  git -C "$template" -c user.name=try-template -c user.email=try-template@localhost -c commit.gpgSign=false \
+    commit --quiet --no-verify --all --message "What the clone had before a run of try-template.sh"
+  echo "try-template: committed the changes in $template" >&2
+fi
 
 # The template's tests run on PGlite. Prisma wants a URL to generate its client,
 # and nothing here may reach the database that the caller's shell names.
@@ -115,6 +141,20 @@ unset TEST_DATABASE_URL
 # On GitHub's runners the tools would annotate this repository's pull request
 # with the template's files.
 unset GITHUB_ACTIONS
+
+# The packed command, installed as an app gets it and not run from this
+# repository: a file that its `files` list forgets has to be missed here.
+upgrade() {
+  local status=0
+  # What a try of this step that failed has changed.
+  git reset --quiet --hard || return 1
+  mkdir -p "$copies/codemod"
+  echo '{}' > "$copies/codemod/package.json"
+  (cd "$copies/codemod" && bun add --ignore-scripts "${codemod[0]}") || return 1
+  "$copies/codemod/node_modules/.bin/quickdraw-codemod" upgrade . --from "$tarballs" \
+    | tee "$logs/upgrade.md" || status=$?
+  [ "$status" -eq 0 ] || [ "$status" -eq 3 ]
+}
 
 generate() {
   local failed=0
@@ -145,7 +185,12 @@ step() {
   [ "$result" = ok ]
 }
 
-step install bun install --ignore-scripts || exit 3
+if [ "$upgrades" = yes ]; then
+  step install upgrade || exit 3
+  cat "$logs/upgrade.md" >&2
+else
+  step install bun install --ignore-scripts || exit 3
+fi
 step generate generate || true
 for gate in "${GATES[@]}"; do
   if [[ "$wanted" == *" $gate "* ]]; then

@@ -37,10 +37,12 @@ packages/
 ├── skills/      # @fitzzero/quickdraw-skills — agent rules (rules/*.md), skills
 │                #   (skills/*/SKILL.md), hooks (hooks/*.mjs) and the
 │                #   `quickdraw-skills link` bin (bin/cli.mjs)
-└── codemod/     # @fitzzero/quickdraw-codemod — the 4.x→5.0 codemod (ts-morph, src/ built by
-                 #   tsup → dist/, the `quickdraw-codemod` bin); its tests run it on a 4.1
-                 #   fixture app (test/fixtures/v4-app, snapshot in v4-app.expected) and
-                 #   typecheck the guide's 4.x examples (test/guide-v4) against 4.1.0
+└── codemod/     # @fitzzero/quickdraw-codemod — the `quickdraw-codemod` bin (ts-morph, src/
+                 #   built by tsup → dist/): `upgrade` moves an app between 5.x versions
+                 #   (src/upgrade; its tests run it on test/fixtures/v5-app with the fake npm
+                 #   and bun of test/fakes) and `v5` a 4.x app to 5.0; that one's tests run it
+                 #   on a 4.1 fixture app (test/fixtures/v4-app, snapshot in v4-app.expected)
+                 #   and typecheck the guide's 4.x examples (test/guide-v4) against 4.1.0
 examples/godot/  # the GDScript reference client for protocol v5 (private workspace, never
                  #   published): addons/quickdraw/quickdraw_client.gd, its Node wire test
                  #   (`test`) and its Godot check (`check:godot`, CI's godot job)
@@ -149,7 +151,8 @@ root `package.json` or `tsconfig.base.json`, or the workflow.
 
 A third one, the `template` job, tries a change to shipped source on an app, on
 pull requests and on pushes to `dev`: it installs the packed packages in a clone
-of `fitzzero/quickdraw-chat` (its `dev`) and runs the template's own checks. It
+of `fitzzero/quickdraw-chat` (its `dev`), with the packed `quickdraw-codemod
+upgrade`, and runs the template's own checks. It
 fails when one of them passes with the base commit and not with the change,
 unless the change adds an entry under `### Behavior changes` or
 `### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").

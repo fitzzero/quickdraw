@@ -1,0 +1,10 @@
+{
+  "name": "@project/shared",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "dependencies": {
+    "zod": "^4.2.0",
+    "@fitzzero/quickdraw-core": "^5.1.2"
+  }
+}
