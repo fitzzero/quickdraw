@@ -22,6 +22,22 @@ places of that change in an app, or makes the edit.
   ignores it has no limit. (note: none, a test that compares the options of
   `fetch` fails by itself)
 
+### Fixed
+
+- **A call's answer reaches its caller before the frames that arrived after
+  it.** An app keeps a list from two sources: a join's answer sets it
+  (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
+  read of the socket held both, the event's handler ran first and the older
+  answer then replaced its list, so a member who had just joined did not show.
+  That happened on Node, in tests for example, and over Socket.IO's polling,
+  which a browser falls back to where WebSockets are blocked. There, the
+  frames behind an answer, whatever they carry, are now handed over once its
+  caller heard it, as they always were over a browser's WebSocket. That holds
+  for `onJoined`, a mutation's callbacks, `.call()`, `call` and what a query's
+  answer writes into the cache. It does not for a list that an effect copies
+  from `data`. New credentials, of the same user too, drop the frames that
+  still wait, also as over a browser's WebSocket, where nothing changes.
+
 ### Codemod
 
 - **`quickdraw-codemod upgrade` moves an app from one 5.x version to another.**
