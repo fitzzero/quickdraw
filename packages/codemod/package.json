@@ -1,12 +1,13 @@
 {
   "name": "@fitzzero/quickdraw-codemod",
   "version": "5.2.0",
-  "description": "Moves a quickdraw 4.x app to 5.0 (contracts, defineService, the typed client) and reports what is left to decide",
+  "description": "Upgrades a quickdraw app: from one 5.x version to another, or from 4.x to 5.0, with a list of what is left to do by hand",
   "keywords": [
     "codemod",
     "migration",
     "quickdraw",
-    "ts-morph"
+    "ts-morph",
+    "upgrade"
   ],
   "license": "MIT",
   "repository": {

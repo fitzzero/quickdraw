@@ -185,6 +185,11 @@ would, installs them in a clone of the template (the public
 `knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
 change that reaches no package, to documents or tests for example, skips it.
 
+The install is what an app runs to try packages that aren't released: the packed
+`quickdraw-codemod upgrade --from <folder>`
+([its README](../packages/codemod/README.md)). The job's log has what it did and
+which upgrade notes it leaves to a person. Such a note doesn't make the job red.
+
 A step is red when it fails twice in a row, so a test that fails by chance does
 not count. A red step then runs in a second clone, with the packages of the
 commit the change goes on. That tells whether this change did it:
@@ -212,7 +217,7 @@ Two things pass it:
 - **What the template doesn't use or doesn't test.** It is one app.
 
 To run it by hand, use a scratch clone, because the script rewrites the clone's
-manifests, lockfile and generated files:
+manifests, lockfile and generated files, and commits there:
 
 ```bash
 work="$(mktemp -d)"
@@ -223,7 +228,9 @@ bash scripts/try-template.sh "$work/template" "$work/tarballs"
 
 It prints a line for each step, such as `check ok 63` (seconds), and what the steps
 print goes to `$work/tarballs/logs`. After another change, run the last two lines
-again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
+again. What the clone has changed by then becomes a commit there, so an edit of the
+template that you try stays in effect.
+`bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
 that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
 two at once.
 

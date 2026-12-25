@@ -77,9 +77,9 @@ describe("an upgrade", () => {
         `- Set 5.1.6 in ${MANIFESTS.map((file) => `\`${file}\``).join(", ")}`,
         "- Installed it and ran `quickdraw-skills link` and `bun run docs:generate`",
         "",
-        "Nothing is left to do by hand.",
+        "This version of the command has no upgrade notes, so only the changelog says what is left to do.",
         "",
-        "Everything that changed: https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md",
+        "Everything that changed, also what no code can show: https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md",
         "",
       ].join("\n"),
     );

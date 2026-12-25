@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Codemod
+
+- **`quickdraw-codemod upgrade` moves an app from one 5.x version to another.**
+  An upgrade meant editing every `package.json`, linking the skills, generating
+  the API docs and reading a long changelog. One command does what it can now:
+  `bunx @fitzzero/quickdraw-codemod@latest upgrade .`. It sets the version in every
+  manifest that the root's `workspaces` name, with `^`, `~` and exact versions kept,
+  installs it with bun, links the skills and runs the app's `docs:generate`. When
+  the install fails, the manifests and `bun.lock` are put back. It ends with what
+  is left to do by hand, with file and line, and only with what touches this app:
+  exit code 0 for nothing, 3 for something. `--to` names a version, also one that
+  isn't the newest, `--dry-run` and `--check` write nothing, and `--from <folder>`
+  takes packed packages, which is how an app tries a version that isn't released
+  yet. The upgrade notes it reads that list from are still to be written. Until
+  then it says so, and the changelog has to be read.
+
+### Releasing
+
+- **The template is upgraded as an app is, before every change to the packages
+  merges.** CI's `template` job installs the packages with the packed
+  `quickdraw-codemod upgrade --from`, and its log says what the command did.
+
 ## [5.2.0] - 2026-12-25
 
 ### Behavior changes

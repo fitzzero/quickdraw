@@ -149,7 +149,7 @@ describe("the notes an upgrade shows", () => {
     const check = (...args: string[]): string => runUpgrade(root, ["--check", ...args], all).out;
     expect(left(check("--to", "5.1.6"))).toEqual(["share", "editable"]);
     expect(left(check("--to", "5.1.5"))).toEqual(["share"]);
-    expect(check("--to", "5.1.4")).toContain("Nothing is left to do by hand.");
+    expect(check("--to", "5.1.4")).toContain("Nothing in the app's code is left to do by hand.");
     rewrite(root, "bun.lock", (text) =>
       text.replaceAll("quickdraw-core@5.1.2", "quickdraw-core@5.0.1"),
     );
@@ -171,7 +171,7 @@ describe("the notes an upgrade shows", () => {
         "",
         "- [ ] `packages/shared/src/contracts/task.ts:11` `admin.contract` without `editable`",
         "",
-        "Everything that changed: ",
+        "Everything that changed, ",
       ].join("\n"),
     );
   });

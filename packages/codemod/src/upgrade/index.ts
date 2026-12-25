@@ -19,6 +19,8 @@ export interface UpgradeResult {
   readonly version: string;
   /** The folder the packages came from, when not from npm. */
   readonly folder: string | undefined;
+  /** Whether the command knows upgrade notes at all. Without any it can't say that nothing is left. */
+  readonly known: boolean;
   /** Why there is nothing to do. Everything below is empty then. */
   readonly nothing?: string;
   /** The manifests it changed. */
@@ -77,7 +79,14 @@ export function upgrade(options: UpgradeOptions): UpgradeResult {
   const plan = planUpgrade(options);
   const { app, oldest, target, notes } = plan;
   const manifests = manifestsToChange(app, target).map(({ file }) => file);
-  const result = { mode, had: oldest, version: target.version, folder: target.folder, manifests };
+  const result = {
+    mode,
+    had: oldest,
+    version: target.version,
+    folder: target.folder,
+    known: options.book.notes.length > 0,
+    manifests,
+  };
   const nothing = nothingToDo(options, plan, manifests.length);
   if (nothing !== undefined) {
     return { ...result, nothing, manifests: [], ran: [], edits: [], left: [], failures: [] };

@@ -1,5 +1,71 @@
 # @fitzzero/quickdraw-codemod
 
+Moves a quickdraw app to a newer version. `upgrade` takes an app from one 5.x
+version to another, and [`v5`](#v5-from-4x-to-50) takes a 4.x app to 5.0.
+
+## `upgrade`: from one 5.x version to another
+
+```bash
+bunx @fitzzero/quickdraw-codemod@latest upgrade . --dry-run   # what it would change
+bunx @fitzzero/quickdraw-codemod@latest upgrade .
+```
+
+Run it from the app's repository root, on a clean working tree (files that git
+doesn't have are no obstacle). It needs bun, and an app with a `bun.lock`, which
+says what version the app has. In this order it:
+
+1. **Sets the new version in every `package.json`**: the root's and those of all
+   its `workspaces`, in dependencies, `overrides` and catalogs. `^`, `~` and an
+   exact version keep their form. A range of another form (`>=5.1.0`) stays as it
+   is.
+2. **Installs it** with `bun install --ignore-scripts`, so no script of a package
+   runs, and links the skills (`quickdraw-skills link`). When the install fails,
+   the manifests and `bun.lock` are put back as they were.
+3. **Makes the edits that an upgrade note can make safely**, and formats them with
+   the app's formatter.
+4. **Runs the app's `docs:generate`**, when the root `package.json` has that
+   script.
+5. **Prints what is left to do by hand**, with file and line, as Markdown that a
+   pull request can take as it is.
+
+An upgrade note is a change in a release that an app may have to follow. The
+command knows the notes of every release up to its own version, so run it at the
+version you want (`@latest`). It refuses to go further than that. It shows only the
+notes that came after the app's version and that touch this app. It never writes
+what decides who may do what: such a note is always left to you. A change that no
+code can show is only in the
+[changelog](https://github.com/fitzzero/quickdraw/blob/main/CHANGELOG.md).
+
+| Option            | What it does                                                                  |
+| ----------------- | ----------------------------------------------------------------------------- |
+| `--to <version>`  | The version, `latest` or `next`. The default is `latest`                      |
+| `--from <folder>` | Take the packed packages in this folder instead of npm's                      |
+| `--check`         | Write nothing; print the notes that touch the app                             |
+| `--dry-run`       | Write nothing; print them, and what would change                              |
+| `--heap <MiB>`    | The heap for a large app, see [Memory on a large app](#memory-on-a-large-app) |
+
+| Exit code | What it means                                                                                   |
+| --------- | ----------------------------------------------------------------------------------------------- |
+| 0         | Nothing is left to do                                                                           |
+| 3         | Something is left by hand: a note, or a command after the install that failed (`docs:generate`) |
+| 1         | It refused, or the install failed: the app has the version it had                               |
+| 2         | Wrong usage                                                                                     |
+
+It refuses a working tree with changes, an app below 5.0.0 (run `v5` first) and a
+version older than the app's.
+
+**To try a version that isn't released yet**, pack the packages and name the folder.
+Run the codemod of the same checkout, because only that one knows its notes:
+
+```bash
+bash scripts/pack-packages.sh . ../tarballs   # in a checkout of quickdraw
+node ../quickdraw/packages/codemod/bin/cli.mjs upgrade . --from ../tarballs   # in the app
+```
+
+`git checkout .` in the app takes it back.
+
+## `v5`: from 4.x to 5.0
+
 Moves a quickdraw 4.x app to 5.0: contracts in the shared package, services
 as `qd.defineService(...)`, the web app's hooks on the typed client. It does
 the mechanical part, never changes who may call a method, and marks
@@ -21,20 +87,6 @@ ignores the report) are left as written. When the formatter fails, the
 codemod prints its exit code, the formatter's own error and the files it
 left unformatted.
 
-It holds the whole app in one TypeScript program, which needs more than
-Node's default heap on a large app. With more than 1,500 source files (the
-`.ts` and `.tsx` files it reads, outside `node_modules`, `dist`, `generated`
-and other build output), it starts itself again in a Node with a larger heap:
-three quarters of the memory it may use (the container's limit, else the
-machine's), at most 16384 MiB. It says so first:
-`quickdraw-codemod: 4270 source files: running with a 10752 MiB heap (--heap to change)`.
-Pass `--heap <MiB>` to choose the heap on any app, for example on a machine
-shared with other work. A heap you give Node yourself
-(`NODE_OPTIONS=--max-old-space-size=...`) is kept, and under `bun --bun`,
-which ignores V8's heap flags, nothing changes. When the system stops the
-run (SIGKILL), the machine most likely ran out of memory: pass a smaller
-`--heap`. When it runs out of heap, pass a larger one.
-
 It expects the quickdraw template's layout; the options move each part:
 
 | Option                | Default                                       |
@@ -46,7 +98,7 @@ It expects the quickdraw template's layout; the options move each part:
 | `--dry-run`           | write nothing; list the files it would change |
 | `--heap <MiB>`        | over 1,500 files: 75% of memory, ≤ 16384 MiB  |
 
-## What it does
+### What it does
 
 - **Contracts.** One `defineContract("<serviceName>", { ... })` per 4.x
   service in `packages/shared/src/contracts/`, from the service's method map
@@ -172,7 +224,7 @@ ChatService(prisma)`, a parameter `pushService: PushService`) imports the
   for the fork script that deletes the carve-out's files. An entity key the
   DTO declares inside a carve-out keeps its comments in the contract.
 
-## What it leaves
+### What it leaves
 
 Wherever a person has to decide, a marker on its own line above the code
 says what to do:
@@ -205,9 +257,33 @@ typecheck report the same work; adopt lint on the output with
 4.x code it keeps for review breaks rules (unused functions) until its
 markers are done.
 
+## Memory on a large app
+
+Both transforms hold the whole app in one TypeScript program, which needs more
+than Node's default heap on a large app. With more than 1,500 source files (the
+`.ts` and `.tsx` files they read, outside `node_modules`, `dist`, `generated`
+and other build output), the command starts itself again in a Node with a larger
+heap: three quarters of the memory it may use (the container's limit, else the
+machine's), at most 16384 MiB. It says so first:
+`quickdraw-codemod: 4270 source files: running with a 10752 MiB heap (--heap to change)`.
+Pass `--heap <MiB>` to choose the heap on any app, for example on a machine
+shared with other work. A heap you give Node yourself
+(`NODE_OPTIONS=--max-old-space-size=...`) is kept, and under `bun --bun`,
+which ignores V8's heap flags, nothing changes. When the system stops the
+run (SIGKILL), the machine most likely ran out of memory: pass a smaller
+`--heap`. When it runs out of heap, pass a larger one.
+
 ## Development
 
-The tests run the codemod on a 4.1 app laid out like the template
+`src/upgrade/` is `upgrade`, and `src/upgrade/notes.ts` says what an upgrade note
+is. A note doesn't name its version. Its entry in the repository's `CHANGELOG.md`
+ends with `(note: <id>)`, the heading above that entry is the version, and the build
+writes both into `dist/note-versions.json`. The tests run the command on a 5.x app
+(`test/fixtures/v5-app`) with a small `npm` and `bun` of their own (`test/fakes`),
+so they never reach the network. CI's `template` job runs the packed command on
+the real template.
+
+The tests of `v5` run the codemod on a 4.1 app laid out like the template
 (`test/fixtures/v4-app`, modeled on quickdraw-chat; it typechecks against
 the published 4.1.0) and check that the output matches the committed
 snapshot (`test/fixtures/v4-app.expected`; `bun run test -u` rewrites it),

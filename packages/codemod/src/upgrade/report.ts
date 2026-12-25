@@ -43,9 +43,13 @@ function noteLines({ note, version, findings }: Hit): string[] {
   ];
 }
 
-function left({ version, left: notes, failures }: UpgradeResult): string[] {
+function left({ version, left: notes, failures, known }: UpgradeResult): string[] {
   if (notes.length === 0 && failures.length === 0) {
-    return ["Nothing is left to do by hand."];
+    return [
+      known
+        ? "Nothing in the app's code is left to do by hand."
+        : "This version of the command has no upgrade notes, so only the changelog says what is left to do.",
+    ];
   }
   return [
     "## Left to do by hand",
@@ -77,7 +81,7 @@ export function reportText(result: UpgradeResult): string {
     ...(did.length === 0 ? [] : [...did, ""]),
     ...left(result),
     "",
-    `Everything that changed: ${CHANGELOG}`,
+    `Everything that changed, also what no code can show: ${CHANGELOG}`,
     "",
   ].join("\n");
 }
