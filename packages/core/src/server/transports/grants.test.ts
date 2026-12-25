@@ -46,6 +46,18 @@ afterEach(async () => {
 const NONE: ServiceGrants = {};
 const ADMIN: ServiceGrants = { taskService: "Admin" };
 
+/** Has `app` hear from another node that it reloaded di's grants and found `serviceAccess`; its answer. */
+function hear(
+  { server }: { readonly server: Pick<TestApp["server"], "io"> },
+  serviceAccess: ServiceGrants,
+): Promise<unknown> {
+  const sockets = server.io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
+  return new Promise((resolve) => {
+    const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
+    sockets._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
+  });
+}
+
 /** A node with a socket of di's that holds `held`, whose reads of the grants the test finishes. */
 async function node(held: ServiceGrants, options: { readonly loads?: false } = {}) {
   /** The reads that are out, in the order they began. */
@@ -65,7 +77,6 @@ async function node(held: ServiceGrants, options: { readonly loads?: false } = {
   apps.push(app as unknown as TestApp);
   const di = await app.connect(as(board.di, held));
   const { io } = app.server;
-  const other = io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
   return {
     app,
     di,
@@ -74,13 +85,7 @@ async function node(held: ServiceGrants, options: { readonly loads?: false } = {
     told: frames<{ serviceAccess: ServiceGrants }>(di, "qd:access"),
     revoked: frames(di, "qd:revoked"),
     holds: () => io.sockets.sockets.get(di.socket.id ?? "")?.data.principal?.serviceAccess,
-    /** Another node's message that it reloaded di's grants and found `serviceAccess`; its answer. */
-    hears(serviceAccess: ServiceGrants): Promise<unknown> {
-      return new Promise((resolve) => {
-        const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
-        other._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
-      });
-    },
+    hears: (serviceAccess: ServiceGrants) => hear(app, serviceAccess),
   };
 }
 
@@ -411,6 +416,35 @@ describe("a socket that connects while grants change", () => {
     });
   });
 
+  it("ends with the stored grants when another node's message came during its handshake", async () => {
+    const { app, reads, begins, holds } = await handshaking(() => NONE);
+    const { connecting, signIn } = await begins(as(board.di, ADMIN));
+    expect(await hear(app, NONE)).toBe(true);
+    // No socket of di's is here yet, so the node read nothing for the message itself.
+    expect(reads).toEqual([]);
+    signIn();
+    const connection = await connecting;
+    await vi.waitFor(() => {
+      expect(holds(connection)).toEqual(NONE);
+    });
+    expect(reads).toEqual([board.di]);
+  });
+
+  it("reads them again for itself alone: its second read counts for no other handshake", async () => {
+    const { app, reads, begins } = await handshaking(() => NONE);
+    const first = await begins(as(board.di, NONE));
+    await app.server.access.refresh(board.di);
+    // This handshake began after the change, so what it brings is not older.
+    const second = await begins(as(board.di, NONE));
+    first.signIn();
+    await settle(await first.connecting);
+    // The refresh's read, and the second one of the socket whose handshake it met.
+    expect(reads).toEqual([board.di, board.di]);
+    second.signIn();
+    await settle(await second.connecting);
+    expect(reads).toHaveLength(2);
+  });
+
   it("does not make an in-process caller read its grants again", async () => {
     const { app, reads, begins } = await handshaking(() => NONE);
     const caller = app.server.dispatcher.caller({ userId: board.ada }) as unknown as {
@@ -470,7 +504,6 @@ describe("an open row's level", () => {
     });
     apps.push(app as unknown as TestApp);
     const { io } = app.server;
-    const other = io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
     return {
       app,
       passes,
@@ -485,11 +518,7 @@ describe("an open row's level", () => {
           gate.resolve();
         }
       },
-      hears: (serviceAccess: ServiceGrants): Promise<unknown> =>
-        new Promise((resolve) => {
-          const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
-          other._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
-        }),
+      hears: (serviceAccess: ServiceGrants) => hear(app, serviceAccess),
       levels: () =>
         (["Read", "Admin"] as const).filter(
           (level) =>

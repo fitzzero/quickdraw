@@ -50,15 +50,13 @@ function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
 
 /**
  * Puts the grants `next` makes of what each socket holds in the principal of
- * this process's sockets of `userId`; true when that changed any. Their
- * handshakes under way hear of it.
+ * this process's sockets of `userId`; true when that changed any.
  */
 function regrant(
-  { io, handshakes }: NodeGrants,
+  { io }: NodeGrants,
   userId: string,
   next: (held: HeldGrants) => ServiceGrants,
 ): boolean {
-  handshakes.applied(userId);
   let changed = false;
   for (const socket of socketsOf(io, userId)) {
     const { principal } = socket.data;
@@ -132,7 +130,8 @@ async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promi
  * nothing they do not hold, so a slow read holds up no removal.
  */
 async function applySent(node: NodeGrants, userId: string, sent: ServiceGrants): Promise<boolean> {
-  const { io, passes, reads } = node;
+  const { io, handshakes, passes, reads } = node;
+  handshakes.applied(userId);
   countRegrant(io);
   regrant(node, userId, (held) => lowerGrants(held, sent));
   const resolved = passes.now(userId);
@@ -176,9 +175,9 @@ export function listenForGrants(node: NodeGrants): void {
 
 /**
  * `resolve`, which authenticates `node`'s handshakes, with a second read for
- * a socket whose own user's grants were applied during its handshake: the
- * ones it loaded may be older (`Handshakes` in `grantState.ts`). A socket
- * keeps what it brought when that read fails.
+ * a socket whose own user's grants were reloaded, here or on another node,
+ * during its handshake: the ones it loaded may be older (`Handshakes` in
+ * `grantState.ts`). A socket keeps what it brought when that read fails.
  */
 export function followHandshakes(node: NodeGrants, resolve: ResolvePrincipal): ResolvePrincipal {
   const { io, load, handshakes } = node;
@@ -214,10 +213,11 @@ export async function refreshGrants(
   context: GrantsContext,
   userId: string,
 ): Promise<ServiceGrants> {
-  const { io, load, passes, probe, reads } = context;
+  const { handshakes, io, load, passes, probe, reads } = context;
   if (load === undefined) {
     throw new TypeError("access.refresh needs auth.loadServiceAccess to reload a user's grants");
   }
+  handshakes.applied(userId);
   const read = reads.begin(userId);
   let found: ServiceGrants;
   try {

@@ -3,11 +3,12 @@
 //
 // - Handshakes: a socket is in no room until it connected, so grants applied
 //   to its user meanwhile miss it, and the ones its handshake loaded may be
-//   older. Each handshake notes whether that happened to its own user, whom
-//   it knows once `authenticate` answered. Every application counts, the one
-//   of another socket's second read too: the read it overtook applies
-//   nothing. Another user's grants never count, so a socket keeps what
-//   `authenticate` gave it.
+//   older. Each handshake notes whether that can have happened to its own
+//   user, whom it knows once `authenticate` answered. A reload on this node
+//   and another node's message count, each as it begins, and nothing else: a
+//   handshake that begins later loads what was stored by then, so a socket's
+//   second read counts for no other one. Another user's grants never count,
+//   so a socket keeps what `authenticate` gave it.
 // - Passes over a user's subscriptions (`LiveData.regranted`): of two that
 //   overlap, the one that ends first may be the older, and the other is then
 //   dropped (`../emit/revocation.ts`). So one that began beside another is
@@ -19,7 +20,7 @@ import { createGrantReads, type GrantReads } from "./grantReads";
 import type { LiveData } from "./pushes";
 import type { QuickdrawIo } from "./types";
 
-/** One socket's handshake under way: the users whose grants were applied since it began, its own alone once known. */
+/** One socket's handshake under way: the users `applied` named since it began, its own alone once known. */
 interface Handshake {
   userId: string | undefined;
   readonly applied: Set<string>;
@@ -28,11 +29,11 @@ interface Handshake {
 
 /** The handshakes under way on one node. */
 export interface Handshakes {
-  /** Notes that grants of `userId` were applied on this node. */
+  /** Notes that a reload of `userId`'s grants begins on this node, or that another node's message about one arrived. */
   applied(userId: string): void;
   /** `resolve`, which authenticates a handshake, with each handshake followed from before it. */
   following(resolve: ResolvePrincipal): ResolvePrincipal;
-  /** Ends the handshake of `socket`: true when grants of its user were applied since it began. */
+  /** Ends the handshake of `socket`: true when `applied` named its user since it began. */
   connected(socket: object): boolean;
 }
 
