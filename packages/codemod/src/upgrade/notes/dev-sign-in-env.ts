@@ -6,7 +6,7 @@ import { posix } from "node:path";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
 import { packageFolder } from "../code/names";
-import { callsOf, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
+import { assignmentsTo, callsOf, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
 import { optionOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -25,6 +25,7 @@ const TOGETHER = [".env", ".env.local", ".env.development", ".env.development.lo
 function signIns(app: UpgradeApp): Finding[] {
   const places = [
     ...propertiesCalled(app, "devCredentials"),
+    ...assignmentsTo(app, "devCredentials"),
     ...MOCKS.flatMap((name) => callsOf(app, name)),
   ].map((node) => app.at(node));
   const hidden = callsOf(app, "socketAuth")
@@ -72,16 +73,36 @@ function envFiles(app: UpgradeApp): EnvFile[] {
   });
 }
 
+/** The scripts of a package.json, by their names: none when it's broken. */
+function scriptsIn(manifest: string): [string, unknown][] {
+  try {
+    const { scripts } = (JSON.parse(manifest) ?? {}) as { readonly scripts?: unknown };
+    return typeof scripts === "object" && scripts !== null ? Object.entries(scripts) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a script that starts a server for development sets `NODE_ENV`: `dev`, `dev:api`, `watch`. */
+function setsInScript(manifest: string): boolean {
+  const starts = ["dev", "local", "serve", "start", "watch"];
+  return scriptsIn(manifest).some(
+    ([name, script]) =>
+      name.split(/[:_-]/u).some((part) => starts.includes(part)) &&
+      typeof script === "string" &&
+      /NODE_ENV=["']?development/u.test(script),
+  );
+}
+
 /** The files that set `NODE_ENV=development`: env files, a `dev` script and compose. */
 function settersOf(app: UpgradeApp, envs: readonly EnvFile[]): string[] {
-  const script = /"(?:[\w-]+:)*dev(?::[\w-]+)*"\s*:\s*"[^"]*NODE_ENV=development/u;
   const compose = /NODE_ENV["']?\s*[:=]\s*["']?(?:\$\{\w+:?-)?development/u;
-  const having = (name: RegExp, setting: RegExp): string[] =>
-    app.files.filter((file) => name.test(file) && setting.test(app.read(file) ?? ""));
+  const having = (name: RegExp, sets: (text: string) => boolean): string[] =>
+    app.files.filter((file) => name.test(file) && sets(app.read(file) ?? ""));
   return [
     ...envs.filter(({ nodeEnv }) => nodeEnv === "development").map(({ file }) => file),
-    ...having(/(?:^|\/)package\.json$/u, script),
-    ...having(/(?:^|\/)(?:docker-)?compose[^/]*\.ya?ml$/u, compose),
+    ...having(/(?:^|\/)package\.json$/u, setsInScript),
+    ...having(/(?:^|\/)(?:docker-)?compose[^/]*\.ya?ml$/u, (text) => compose.test(text)),
   ];
 }
 

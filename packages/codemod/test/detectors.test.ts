@@ -1303,10 +1303,36 @@ export const make = (options: Options) => socketAuth(options);
     });
   });
 
+  it("reads a script as the shell gets it, whatever its name for development is", () => {
+    const scripts: Record<string, string>[] = [
+      { dev: 'concurrently "tsc -w" "NODE_ENV=development tsx src/server.ts"' },
+      { dev: 'cross-env NODE_ENV="development" tsx src/server.ts' },
+      { build: 'echo "}"', watch: "NODE_ENV=development tsx watch src" },
+      { "start:dev": "NODE_ENV=development node ." },
+      { "api-local": "NODE_ENV=development node ." },
+    ];
+    for (const own of scripts) {
+      expectPlaces(devSignInEnv, {
+        [API]: code,
+        "package.json": JSON.stringify({ name: "app", scripts: own }),
+        "apps/api/.env.example": "ENABLE_DEV_CREDENTIALS=true\n",
+      });
+    }
+    // One that nobody finished says nothing, and stops nothing
+    for (const manifest of [
+      '{ "scripts": { "dev": "NODE_ENV=development',
+      "null",
+      '{ "scripts": 1 }',
+    ]) {
+      expectPlaces(devSignInEnv, { [API]: found, "package.json": manifest });
+    }
+  });
+
   it("does not count a script that isn't for development, or a comment", () => {
     expectPlaces(devSignInEnv, {
       [API]: found,
-      "package.json": '{ "name": "app", "scripts": { "start": "NODE_ENV=production node ." } }',
+      "package.json":
+        '{ "name": "app", "scripts": { "start": "NODE_ENV=production node .", "build": "NODE_ENV=development vite build" } }',
       ".env.example": "# NODE_ENV=development\n",
     });
   });
@@ -1416,6 +1442,95 @@ export function Gate() {
 export const known = useQuickdraw().isKnown;
 `,
     });
+  });
+
+  it("takes two variables of one name for two things, and one for one", () => {
+    const from = `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+import { Component } from "react";
+`;
+    for (const code of [
+      // The props of two components
+      `export function Gate(props) {
+  return props.isKnown ? <p /> : <Loading />; // here
+}
+export const Badge = (props) => <p>{props.status}</p>;
+`,
+      `export function Gate({ session }) {
+  return session.isKnown ? <p /> : <Loading />; // here
+}
+export function Badge({ session }) {
+  return <p>{session.status}</p>;
+}
+`,
+      // The session in one of them, a row in the other
+      `export function Gate() {
+  const session = useQuickdraw();
+  return session.isKnown ? <p /> : <Loading />; // here
+}
+export function Row({ id }) {
+  const session = qd.session.useEntity(id).data;
+  return <p>{session.status}</p>;
+}
+`,
+      `export class Gate extends Component {
+  render() { return this.props.isKnown ? <p /> : <Loading />; } // here
+}
+export class Badge extends Component {
+  render() { return <p>{this.props.status}</p>; }
+}
+`,
+      // Another member of the same thing
+      `export const Gate = (props) =>
+  props.session.isKnown ? <p>{props.task.status}</p> : <Loading />; // here
+`,
+    ]) {
+      expectPlaces(sessionEndedScreen, { [WEB]: `${from}${code}` });
+    }
+    for (const code of [
+      `export const Gate = (props) => (props.isKnown ? <p /> : <p>{props.status}</p>);
+`,
+      `export function Gate(props) {
+  const { isKnown, status } = props.session;
+  return isKnown ? <p /> : <p>{status}</p>;
+}
+`,
+      `export function Gate(props) {
+  const { isKnown } = props.session;
+  return isKnown ? <p /> : <p>{props.session.status}</p>;
+}
+`,
+      `export class Gate extends Component {
+  render() { return this.props.isKnown ? <p /> : <p>{this.props.status}</p>; }
+}
+`,
+    ]) {
+      expectPlaces(sessionEndedScreen, { [WEB]: `${from}${code}` });
+    }
+  });
+
+  it("knows the session under the names that the app has for it", () => {
+    const gate = `import { useSession } from "./useSession";
+export const Gate = () => (useSession().isKnown ? <p /> : <Loading />);
+`;
+    for (const hook of [
+      "export const useSession = () => useQuickdraw();",
+      "export function useSession() { return useQuickdraw(); }",
+      "export function useSession() { const session = useQuickdraw(); return session; }",
+    ]) {
+      const files = {
+        [WEB]: gate,
+        "apps/web/src/useSession.ts": `import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+${hook}
+`,
+      };
+      expectPlaces(sessionEndedScreen, {
+        ...files,
+        "apps/web/src/ended.ts": `import { useSession } from "./useSession";
+export const useEnded = () => useSession().status === "refused";
+`,
+      });
+      expectPlaces(sessionEndedScreen, { ...files, [WEB]: gate.replace(/(?=\n$)/u, " // here") });
+    }
   });
 });
 
