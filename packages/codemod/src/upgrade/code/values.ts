@@ -116,6 +116,11 @@ export type Option =
   /** The object, or a part of it, is built where this can't see it. */
   | { readonly state: "hidden" };
 
+/** What an option is set to, `undefined` when it isn't there. */
+export function setTo(option: Option): Node | undefined {
+  return option.state === "there" ? option.value : undefined;
+}
+
 const MISSING: Option = { state: "missing" };
 const HIDDEN: Option = { state: "hidden" };
 

@@ -41,11 +41,17 @@ While `isKnown` is false, show the sign-in when `status` is `"disconnected"` or 
 
 - [ ] `apps/web/src/app/[locale]/page.tsx:4` reads `isKnown`, and nothing here reads `status`
 
+### A user's own list has only the rows that they may read (`self-list-policy`, 5.1.6)
+
+Look whether everybody still sees all of their list: a row that the service's policy gives them no `Read` on is left out now. A budget for opening the list (`expectBudget`) can be a statement higher, for what the policy reads: accept that with `QD_ALLOW_BUDGET_GROWTH=1`.
+
+- [ ] `apps/api/src/services/message.ts:31` `mine` of `messageService`
+
 ### A channel says who may send to it (`channel-requires`, 5.1.6)
 
 Declare in the contract what a sender must hold (`requires`). If any user may send, say so on the service: `channels: { name: { access: "authenticated", handler } }`. Without either, the server warns, and a test app with `strictWarnings` doesn't start.
 
-- [ ] `packages/shared/src/contracts/message.ts:18` `typing` of `messageService` has no `requires`, and its service no `access` for it
+- [ ] `packages/shared/src/contracts/message.ts:31` `typing` of `messageService` has no `requires`, and its service no `access` for it
 
 ### The Redis adapter has another key by default (`redis-key-prefix`, 5.1.6)
 

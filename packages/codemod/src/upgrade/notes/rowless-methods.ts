@@ -16,7 +16,7 @@ import {
   type Service,
   servicesOf,
 } from "../code/services";
-import { isFunction, type Option, optionOf, textOf, textsOf, valueOf } from "../code/values";
+import { isFunction, optionOf, setTo, textOf, textsOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The kits' methods whose input has `id` and that leave the check of that row to their form. */
@@ -26,23 +26,18 @@ const KITS: ReadonlyMap<string, readonly string[]> = new Map([
   ["admin.handlers", ["adminGet", "adminUpdate", "adminDelete", "adminSubscribers", "adminReemit"]],
 ]);
 
-/** The value of an option, `undefined` when it isn't there. */
-function set(option: Option): Node | undefined {
-  return option.state === "there" ? option.value : undefined;
-}
-
 /** What `{ scope, of, id }` checks, `undefined` for the row that `id` names. */
 function scoped(app: UpgradeApp, form: Node, { contract }: Service): string | undefined {
-  const of = set(optionOf(app, form, "of"));
+  const of = setTo(optionOf(app, form, "of"));
   const isOwn = contract !== undefined && contractOf(app, of) === contract;
-  return isOwn && textOf(app, set(optionOf(app, form, "id"))) === "id"
+  return isOwn && textOf(app, setTo(optionOf(app, form, "id"))) === "id"
     ? undefined
     : `checks a row of \`${of?.getText() ?? "another contract"}\``;
 }
 
 /** What `{ entry, id }` checks, `undefined` for the row that `id` names. */
 function keyed(app: UpgradeApp, form: Node): string | undefined {
-  const key = set(optionOf(app, form, "id"));
+  const key = setTo(optionOf(app, form, "id"));
   // A function names the row in code, which quickdraw takes as it is.
   if (key === undefined || isFunction(valueOf(app, key))) {
     return undefined;
@@ -95,8 +90,8 @@ function written(app: UpgradeApp, service: Service, { name, value }: Member): Me
 function made(app: UpgradeApp, service: Service, call: CallExpression): Method[] {
   const names = KITS.get(coreName(app, call.getExpression()) ?? "") ?? [];
   const [, options] = call.getArguments();
-  const forms = set(optionOf(app, options, "access"));
-  const rowless = textsOf(app, set(optionOf(app, options, "rowless"))) ?? [];
+  const forms = setTo(optionOf(app, options, "access"));
+  const rowless = textsOf(app, setTo(optionOf(app, options, "rowless"))) ?? [];
   return names
     .filter((name) => !rowless.includes(name))
     .flatMap((name): Method[] => {
@@ -118,7 +113,7 @@ function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
   const value = valueOf(app, method?.value);
   if (!Node.isCallExpression(value)) {
     // Of the kits' methods only those in KITS are asked about, and they all have it.
-    return method === undefined && !hidden ? "yes" : "hidden";
+    return method === undefined && hidden.length === 0 ? "yes" : "hidden";
   }
   const input = optionOf(app, value.getArguments()[0], "input");
   return input.state === "there"
@@ -135,8 +130,8 @@ function findingsOf(app: UpgradeApp, service: Service): Finding[] {
   }
   const owner = service.contract === undefined ? service.named?.getText() : undefined;
   const of = `of \`${owner ?? (service.contract && contractName(app, service.contract)) ?? ""}\``;
-  const { members, calls } = definedIn(app, service.call, "methods");
-  return [
+  const { members, calls, hidden } = definedIn(app, service.call, "methods");
+  const found = [
     ...members.flatMap((member) => written(app, service, member)),
     ...calls.flatMap((call) => made(app, service, call)),
   ].flatMap(({ name, at, access }) => {
@@ -144,6 +139,8 @@ function findingsOf(app: UpgradeApp, service: Service): Finding[] {
     const input = id === "yes" ? "takes an `id`" : "may take an `id`: its input can't be read here";
     return id === "no" ? [] : [app.at(at, `\`${name}\` ${of} ${input}, and its access ${access}`)];
   });
+  const unseen = `the code doesn't show which methods ${of} are here: look for one that takes an \`id\``;
+  return [...found, ...hidden.map((node) => app.at(node, unseen))];
 }
 
 export const rowlessMethods: UpgradeNote = {

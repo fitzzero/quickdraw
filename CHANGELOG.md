@@ -39,7 +39,7 @@ places of that change in an app, or makes the edit.
 - **`upgrade` knows what the releases since 5.0.0 ask of an app.** Some of it
   came to light one start of the server at a time: a second method without
   `rowless` only once the first one had it. The command reads the app's code and
-  lists every place at once. It has 18 upgrade notes, for the changes that made
+  lists every place at once. It has 19 upgrade notes, for the changes that made
   apps do work and for those that the code shows for certain. Two of them it does
   itself: `share: "caller"` on a kit's method, and `connectionStateRecovery` taken
   out. It never writes `rowless`, `requires`, `reads` or `editable`, which decide
@@ -1743,7 +1743,7 @@ already been declared`), lint found 15 more `no-redeclare` and
   user id only (no grants, kind, claims or app fields), so a row read only
   through a service-wide grant goes out `removed`, and a `resolver` that
   needs more of the principal must cope with that one; a regained row comes
-  back at its next change or the list's next load.
+  back at its next change or the list's next load. (note: self-list-policy)
 - **`reorder` keeps to the rows its caller may write.** A neighbor the
   caller cannot write at the method's row level is `NOT_FOUND`, as a
   missing one is, and the list a move reads and renumbers is the caller's

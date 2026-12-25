@@ -6,10 +6,13 @@ import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { callsOf, coreName, filesWith } from "./quickdraw";
 import {
+  isFunction,
   type Option,
   optionOf,
   plain,
   propertyName,
+  returnedBy,
+  setTo,
   textOf,
   valueOf,
   writtenValue,
@@ -26,22 +29,30 @@ export interface Member {
 /** What an object is made of. */
 export interface Members {
   readonly members: readonly Member[];
-  /** The calls whose results are spread into it: `...crud.handlers(task, { ... })`. */
+  /** The calls of quickdraw's whose results are spread into it: `...crud.handlers(task, { ... })`. */
   readonly calls: readonly CallExpression[];
-  /** Whether something is spread into it that the code doesn't show. */
-  readonly hidden: boolean;
+  /** What is spread into it, or it itself, where the code doesn't show what that is. */
+  readonly hidden: readonly Node[];
 }
 
-const NOTHING: Members = { members: [], calls: [], hidden: false };
+const NOTHING: Members = { members: [], calls: [], hidden: [] };
 
 /** What `object` is made of, through what is spread into it. */
-export function membersOf(app: UpgradeApp, object: Node | undefined, depth = 6): Members {
+export function membersOf(app: UpgradeApp, object: Node, depth = 6): Members {
   const value = valueOf(app, object);
   if (Node.isCallExpression(value)) {
-    return { ...NOTHING, calls: [value] };
+    if (coreName(app, value.getExpression()) !== undefined) {
+      return { ...NOTHING, calls: [value] };
+    }
+    // A function of the app's that makes a part: ...methodsFor("task")
+    const maker = valueOf(app, value.getExpression());
+    const made = isFunction(maker) ? returnedBy(maker) : [];
+    return made.length === 1 && made[0] !== undefined && depth > 0
+      ? membersOf(app, made[0], depth - 1)
+      : { ...NOTHING, hidden: [object] };
   }
   if (!Node.isObjectLiteralExpression(value) || depth === 0) {
-    return { ...NOTHING, hidden: object !== undefined };
+    return { ...NOTHING, hidden: [object] };
   }
   const parts = value.getProperties().map((property): Members => {
     if (Node.isSpreadAssignment(property)) {
@@ -59,7 +70,7 @@ export function membersOf(app: UpgradeApp, object: Node | undefined, depth = 6):
   return {
     members: [...members.values()],
     calls: parts.flatMap(({ calls }) => calls),
-    hidden: parts.some(({ hidden }) => hidden),
+    hidden: parts.flatMap(({ hidden }) => hidden),
   };
 }
 
@@ -119,7 +130,9 @@ export function definitionOf(app: UpgradeApp, call: CallExpression, name: string
 /** What the definition has under `name`: `methods`, `channels`. */
 export function definedIn(app: UpgradeApp, call: CallExpression, name: string): Members {
   const option = definitionOf(app, call, name);
-  return option.state === "there"
-    ? membersOf(app, option.value)
-    : { ...NOTHING, hidden: option.state === "hidden" };
+  const value = setTo(option);
+  if (value !== undefined) {
+    return membersOf(app, value);
+  }
+  return { ...NOTHING, hidden: option.state === "hidden" ? [call] : [] };
 }

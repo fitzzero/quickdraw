@@ -22,6 +22,7 @@ import { ownMcpRoute } from "./notes/own-mcp-route";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
 import { rowlessMethods } from "./notes/rowless-methods";
+import { selfListPolicy } from "./notes/self-list-policy";
 import { sessionEndedScreen } from "./notes/session-ended-screen";
 import { socketRetries } from "./notes/socket-retries";
 import { trackedType } from "./notes/tracked-type";
@@ -66,6 +67,7 @@ export const NOTES: readonly UpgradeNote[] = [
   resolverReads,
   codespacesOrigin,
   sessionEndedScreen,
+  selfListPolicy,
   channelRequires,
   redisKeyPrefix,
   mcpOrigins,

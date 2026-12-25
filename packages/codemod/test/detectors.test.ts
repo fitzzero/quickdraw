@@ -17,6 +17,7 @@ import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
+import { selfListPolicy } from "../src/upgrade/notes/self-list-policy";
 import { sessionEndedScreen } from "../src/upgrade/notes/session-ended-screen";
 import { socketRetries } from "../src/upgrade/notes/socket-retries";
 import { trackedType } from "../src/upgrade/notes/tracked-type";
@@ -329,6 +330,30 @@ export const messageContract = defineContract("messageService", {
     }
   });
 
+  it("follows a function of the app's that makes methods, and names what it can't follow", () => {
+    expectPlaces(rowlessMethods, {
+      ...(service("") as Record<string, string>),
+      "apps/api/src/posting.ts": `import { chatContract } from "@project/shared";
+export const posting = (level: string) => ({
+  post: { access: { scope: level, of: chatContract, id: "chatId" }, handler }, // here: takes an \`id\`
+});
+`,
+      [API]: `import { messageContract } from "@project/shared";
+import { extra, methodsOf } from "@acme/methods";
+import { posting } from "./posting";
+qd.defineService(messageContract, {
+  access,
+  methods: {
+    ...posting("Read"),
+    ...extra, // here: doesn't show which methods of \`messageService\` are here
+    ...methodsOf("post"), // here
+  },
+});
+export const define = (definition: Definition) => qd.defineService(messageContract, definition); // here
+`,
+    });
+  });
+
   it("finds a method in a file of its own, once, whatever services take it", () => {
     expectPlaces(rowlessMethods, {
       ...(service("...posting,") as Record<string, string>),
@@ -508,6 +533,46 @@ export const known = useQuickdraw().isKnown;
   });
 });
 
+describe("self-list-policy", () => {
+  /** A service with two lists of a user's own, by `userId` and by `teamId`. */
+  const lists = (access: string, mark = "", second = mark): Files => ({
+    [SHARED]: `import { defineContract } from "@fitzzero/quickdraw-core";
+export const chatContract = defineContract("chatService", {
+  methods: {},
+  collections: { mine: { scope: "userId" }, starred: { scope: "teamId" }, byTeam: { scope: "teamId" } },
+});
+`,
+    [API]: `import { anyOf, inherit, owner } from "@fitzzero/quickdraw-core/server";
+import { chatContract, teamContract } from "@project/shared";
+const self = { scopeAccess: "self" } as const;
+qd.defineService(chatContract, {
+  ${access}
+  collections: {
+    mine: { scopeAccess: "self", requires: { service: "Read" } },${mark}
+    starred: self,${second}
+    byTeam: { anchor: teamContract },
+  },
+  methods,
+});
+`,
+  });
+  const found = " // here: of `chatService`";
+
+  it("finds the lists of a user's own on a service with a policy", () => {
+    expectPlaces(
+      selfListPolicy,
+      lists('access: inherit({ from: teamContract, via: "teamId" }),', found),
+    );
+    expectPlaces(selfListPolicy, lists('access: anyOf(owner("userId"), other),', found));
+    expectPlaces(selfListPolicy, lists('access: ownersOf("userId"),', found));
+    expectPlaces(selfListPolicy, lists('model: "chat",'));
+  });
+
+  it("leaves a list alone that is by the column of the policy's `owner`", () => {
+    expectPlaces(selfListPolicy, lists('access: owner("userId"),', "", found));
+  });
+});
+
 describe("kit-share-all", () => {
   const methods = `import { crud, search } from "@fitzzero/quickdraw-core/server";
 import { taskContract } from "@project/shared";
@@ -529,6 +594,20 @@ export const taskService = qd.defineService(taskContract, {
 
   it("finds the kit's methods that answer each caller for themselves", () => {
     expectPlaces(kitShareAll, methods);
+  });
+
+  it("says so when the code doesn't show what method that is", () => {
+    expectPlaces(
+      kitShareAll,
+      `import { feed } from "@fitzzero/quickdraw-core/server";
+const own = { access, handler };
+export const methods = (kit: Kit) => ({
+  list: { ...kit.list, share: "all" }, // here: doesn't show whether this is a kit's method
+  count: { ...own, share: "all" },
+  news: { ...feed.handlers(contract).news, share: "all" },
+});
+`,
+    );
   });
 
   it("writes `caller` there and nowhere else", () => {
@@ -613,6 +692,20 @@ qd.defineService(chatContract, { methods, channels });
 `,
       });
     }
+  });
+
+  it("says so when a channel, or all of them, are built somewhere else", () => {
+    expectPlaces(channelRequires, {
+      [SHARED]: `import { defineContract } from "@fitzzero/quickdraw-core";
+import { typing } from "@acme/channels";
+export const chatContract = defineContract("chatService", {
+  methods: {},
+  channels: { typing }, // here: is built somewhere else
+});
+export const make = (channels: Channels) =>
+  defineContract("other", { methods: {}, channels }); // here: doesn't show which channels of \`other\`
+`,
+    });
   });
 
   it("says so when it finds no service of the contract", () => {
@@ -768,6 +861,16 @@ app.use("/mcp", (req, res, next) => { next(); });
 `,
     );
     expectPlaces(ownMcpRoute, 'app.post("/mcp", handle);\n');
+  });
+
+  it("says so when the code doesn't show the router's path", () => {
+    expectPlaces(
+      ownMcpRoute,
+      `${router}app.use(createMcpHttpRouter({ registry, path: env.MCP_PATH }));
+app.post("/mcp", handle); // here: if the router has this \`path\`
+app.post("/tasks", handle);
+`,
+    );
   });
 
   it("says that the order decides when the two are in different files", () => {
@@ -963,6 +1066,21 @@ export const log = (read) => save(read); // here: \`onCollectionRead\` returns t
 const save = (read) => db.read.create({ data: read });
 `,
     });
+  });
+
+  it("says so when it can't see the hook, unless that comes from another package", () => {
+    expectPlaces(
+      hookReturnsQuery,
+      `import { otelOnCall } from "@fitzzero/quickdraw-core/server/otel";
+import * as meters from "@acme/meters";
+const meter = meters.create();
+export const start = (options: Options, record: Record) => [
+  qd.createServer({ ...options, services }), // here: \`onCall\` may be there: look inside
+  qd.createServer({ services, onCall: record }), // here: doesn't show what \`onCall\` returns
+  qd.createServer({ services, onCall: otelOnCall({ meter }), onCollectionRead: meter.read }),
+];
+`,
+    );
   });
 
   it("leaves a hook alone that returns nothing, is async or only logs", () => {

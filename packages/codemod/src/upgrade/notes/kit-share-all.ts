@@ -10,6 +10,7 @@ import {
 import type { UpgradeApp } from "../app";
 import { bindingOf } from "../code/names";
 import { coreName, propertiesCalled } from "../code/quickdraw";
+import { membersOf } from "../code/services";
 import { plain, textOf, valueOf } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
@@ -52,10 +53,22 @@ function kitMethod(app: UpgradeApp, spread: Node | undefined): string | undefine
     : undefined;
 }
 
+/** Whether the code shows what is spread: a method of the app's own, or something else of quickdraw's. */
+function isShown(app: UpgradeApp, spread: Node): boolean {
+  const value = plain(spread);
+  const owner = Node.isPropertyAccessExpression(value)
+    ? valueOf(app, value.getExpression())
+    : undefined;
+  const isOther =
+    Node.isCallExpression(owner) && coreName(app, owner.getExpression()) !== undefined;
+  return isOther || membersOf(app, spread).hidden.length === 0;
+}
+
 /** A `share: "all"` beside a kit's method, and the method's name. */
 interface Shared {
   readonly property: PropertyAssignment;
-  readonly method: string;
+  /** `undefined` when the code doesn't show what method that is. */
+  readonly method: string | undefined;
 }
 
 function sharedMethods(app: UpgradeApp): Shared[] {
@@ -67,10 +80,21 @@ function sharedMethods(app: UpgradeApp): Shared[] {
     return object
       .getProperties()
       .filter((it) => Node.isSpreadAssignment(it))
-      .map((it) => kitMethod(app, it.getExpression()))
-      .filter((method) => method !== undefined && !ALLOWED.has(method))
-      .map((method) => ({ property, method: method ?? "" }));
+      .map((it) => ({ spread: it.getExpression(), method: kitMethod(app, it.getExpression()) }))
+      .filter(({ spread, method }) =>
+        method === undefined ? !isShown(app, spread) : !ALLOWED.has(method),
+      )
+      .map(({ method }) => ({ property, method }));
   });
+}
+
+function detailOf(method: string | undefined): string {
+  if (method === undefined) {
+    return "the code doesn't show whether this is a kit's method";
+  }
+  return REFUSED.has(method)
+    ? `on \`${method}\``
+    : `on \`${method}\`, a name of the contract's own: only \`get\` may stay \`"all"\``;
 }
 
 export const kitShareAll: UpgradeNote = {
@@ -78,19 +102,12 @@ export const kitShareAll: UpgradeNote = {
   title: "A kit's method can't be `share: \"all\"` when its answer depends on who asks",
   todo: 'Write `share: "caller"`, which still runs the same call of one user only once. With `"all"` the server doesn\'t start.',
   detect: (app) =>
-    sharedMethods(app).map(({ property, method }) =>
-      app.at(
-        property,
-        REFUSED.has(method)
-          ? `on \`${method}\``
-          : `on \`${method}\`, a name of the contract's own: only \`get\` may stay \`"all"\``,
-      ),
-    ),
+    sharedMethods(app).map(({ property, method }) => app.at(property, detailOf(method))),
   fix: (app) => {
     for (const { property, method } of sharedMethods(app)) {
       const written = plain(property.getInitializer());
       // A constant that holds "all" can be used for other methods too.
-      if (REFUSED.has(method) && Node.isStringLiteral(written)) {
+      if (REFUSED.has(method ?? "") && Node.isStringLiteral(written)) {
         written.setLiteralValue("caller");
       }
     }

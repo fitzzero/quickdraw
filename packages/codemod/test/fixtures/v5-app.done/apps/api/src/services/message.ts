@@ -24,12 +24,13 @@ export const messageService = defineService(messageContract, {
       access: { scope: "Read", of: taskContract, id: "taskId" },
       // `id` is the new message's own, made by its sender
       rowless: true,
-      handler: async ({ input, db }) =>
+      handler: async ({ input, ctx, db }) =>
         await db.$transaction(async (tx) => {
           await count(tx, input.taskId);
-          return await tx.message.create({ data: input });
+          return await tx.message.create({ data: { ...input, authorId: ctx.principal.userId } });
         }),
     },
   },
+  collections: { mine: { scopeAccess: "self" } },
   channels: { typing: () => undefined },
 });

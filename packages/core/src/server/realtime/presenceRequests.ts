@@ -32,10 +32,10 @@
 // nothing from the others. Either way it
 // warns how many nodes answered, at most once every 10 minutes for
 // presence and once for counts, and never throws: a job that counts to skip
-// work counts again on its next round. A node of a version before 5.1.1
+// work counts again on its next round. A node of a version before 5.1.2
 // does not know the event and never answers, so during a rolling deploy
-// from one its users are missing from presence until it is replaced (5.1.1
-// to 5.1.3 read every node's sockets for 30 s instead, which threw after
+// from one its users are missing from presence until it is replaced (5.1.2
+// and 5.1.3 read every node's sockets for 30 s instead, which threw after
 // the adapter's timeout while a node stayed frozen).
 
 import { STREAM_ROOM_PREFIX, userRoom } from "../../contract/names";
@@ -202,7 +202,7 @@ function warnUnanswered(
     warnedAt = at;
     const count = Array.isArray(answers) ? answers.length : 0;
     hub.logger.warn(
-      `A node did not answer ${what} in time: ${count} other ${count === 1 ? "node" : "nodes"} answered, and ${holds} (a node that stopped answering, a node of a quickdraw version before 5.1.1 during a rolling deploy, or an adapter that does not answer server-side events)`,
+      `A node did not answer ${what} in time: ${count} other ${count === 1 ? "node" : "nodes"} answered, and ${holds} (a node that stopped answering, a node of a quickdraw version before 5.1.2 during a rolling deploy, or an adapter that does not answer server-side events)`,
       {
         category: "quickdraw.presence",
         answered: count,

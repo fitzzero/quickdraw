@@ -21,12 +21,13 @@ export const messageService = defineService(messageContract, {
     list: { ...kit.list, share: "all" },
     post: {
       access: { scope: "Read", of: taskContract, id: "taskId" },
-      handler: async ({ input, db }) =>
+      handler: async ({ input, ctx, db }) =>
         await db.$transaction(async (tx) => {
           await count(tx, input.taskId);
-          return await tx.message.create({ data: input });
+          return await tx.message.create({ data: { ...input, authorId: ctx.principal.userId } });
         }),
     },
   },
+  collections: { mine: { scopeAccess: "self" } },
   channels: { typing: () => undefined },
 });

@@ -61,6 +61,11 @@ function answers(app: UpgradeApp, { call, method }: Route): boolean {
   return isFunction(handler) && handler.getParameters().length < 3;
 }
 
+/** Whether `route` can have the router's path. */
+function isSamePath(route: Route, { path }: Router): boolean {
+  return path === undefined ? /mcp/iu.test(route.path) : path === route.path;
+}
+
 /** A route before the router in the same file still gets its requests. */
 function comesFirst(route: Route, router: Router): boolean {
   return (
@@ -85,20 +90,19 @@ export const ownMcpRoute: UpgradeNote = {
         if (route === undefined || !answers(app, route)) {
           return [];
         }
-        const router = routers.find((it) => it.path === route.path && !comesFirst(route, it));
+        const router = routers.find((it) => isSamePath(route, it) && !comesFirst(route, it));
         if (router === undefined) {
           return [];
         }
         const isSameFile = router.call.getSourceFile() === call.getSourceFile();
-        const text = `\`${route.method}("${route.path}")\``;
-        return [
-          app.at(
-            call,
-            isSameFile
-              ? text
-              : `${text}, unless it's mounted before the router: that is in another file`,
-          ),
+        const detail = [
+          `\`${route.method}("${route.path}")\``,
+          ...(router.path === undefined
+            ? ["if the router has this `path`, which isn't shown"]
+            : []),
+          ...(isSameFile ? [] : ["unless it's mounted before the router: that is in another file"]),
         ];
+        return [app.at(call, detail.join(", "))];
       });
   },
 };

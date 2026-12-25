@@ -100,6 +100,16 @@ describe("the changelog", () => {
   });
 });
 
+describe("docs/releasing.md", () => {
+  it("shows a note as it is", () => {
+    const [guide, note] = [
+      "docs/releasing.md",
+      "packages/codemod/src/upgrade/notes/resolver-reads.ts",
+    ].map((file) => readFileSync(join(REPO, file), "utf8"));
+    expect(guide).toContain(`\n\`\`\`ts\n${note ?? ""}\`\`\`\n`);
+  });
+});
+
 /** The notes that ship, all from one version, so that a release changes nothing here. */
 const SHIPPED: NoteBook = {
   version: "5.1.6",
@@ -139,8 +149,13 @@ describe("an app with one place of each note", () => {
     const root = upgradeApp("ships-done", (app) => {
       cpSync(DONE_V5, app, { recursive: true });
     });
-    const { code, out } = runUpgrade(root, ["--check"], SHIPPED);
+    // It only asks to look at a list, and no code can show that somebody did.
+    const looks = "self-list-policy";
+    const notes = NOTES.filter(({ id }) => id !== looks);
+    const { code, out } = runUpgrade(root, ["--check"], { ...SHIPPED, notes });
     expect(out).toContain("Nothing in the app's code is left to do by hand.");
     expect(code).toBe(0);
+    const all = runUpgrade(root, ["--check"], SHIPPED).out;
+    expect(all.match(/^### .*$/gmu)).toEqual([expect.stringContaining(`(\`${looks}\`, `)]);
   });
 });

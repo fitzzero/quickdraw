@@ -238,13 +238,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           paths='^(examples/godot/|packages/core/src/(protocol|server/realtime|server/transports|testing|client/peer|client/host)/|packages/core/package\.json|docs/protocol-v5\.md|bun\.lock|package\.json|\.github/workflows/ci\.yml)'
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD | grep -qE "$paths"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # The whole list first. In a pipe `grep -q` stops at its first match, git
+            # fails on what it can't write any more, and the job would be skipped.
+            changed="$(git diff --name-only "$BASE" HEAD)"
+            grep -qE "$paths" <<< "$changed" || run=false
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # The GDScript reference client (examples/godot), run by Godot itself against
   # a real server: the session of examples/godot/test/smoke.gd, whose frames
@@ -313,13 +314,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           paths='^(packages/core/(src|test)/|packages/core/(vitest\.config\.ts|package\.json)|bun\.lock|package\.json|tsconfig\.base\.json|\.github/workflows/ci\.yml)'
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD | grep -qE "$paths"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # The whole list first. In a pipe `grep -q` stops at its first match, git
+            # fails on what it can't write any more, and the job would be skipped.
+            changed="$(git diff --name-only "$BASE" HEAD)"
+            grep -qE "$paths" <<< "$changed" || run=false
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # The multi-node proof (pack H): the end-to-end suite and the realtime,
   # collection and revocation tests with every test app booted as two servers
