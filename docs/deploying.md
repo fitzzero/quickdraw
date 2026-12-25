@@ -296,7 +296,15 @@ statements and bytes) and the split end-to-end suite:
 - a stream's subscriber count (`qd.stream(...).subscribers(scope)`) is one
   request on the same event, each node answering with how many of its
   sockets are in the feed's room: a number per node, never a socket.
-  Concurrent counts of one feed share it, as presence's reads do.
+  Concurrent counts of one feed share it, as presence's reads do;
+- the first presence read, count and access change after a node's start wait
+  until the node's own subscription reached Valkey, usually one round trip and
+  at most `cluster.timeoutMs`: the Redis adapter counts the nodes it waits for
+  there, and would miss one before that. With a cluster client (ioredis's
+  `Cluster`, node-redis's `createCluster`) or another adapter nothing is
+  waited for, so a count right after the start can miss a node;
+- a node that runs alone behind the adapter pays one more publish for each
+  access change, which no other node hears, and does not wait for it.
 
 ## When a node stops answering
 
@@ -397,6 +405,17 @@ users on those nodes are missing from presence until they are replaced.
   Valkey down nothing comes back, and the read answers with this node's
   own users once its deadline passed. `lastSeen` answers from the node's
   own records.
+- **Only a node's own subscription is away.** The Redis adapter holds two
+  connections, and the one that listens can drop while the one that publishes
+  is up. The node's access changes, reloaded grants and removals from a room
+  still reach every other node. With two nodes they go out without waiting.
+  With three or more the first one waits `cluster.timeoutMs`, because the
+  answers come over the connection that is away. The node then logs "A node
+  did not answer a broadcast in time; ..." and stops waiting ("When a node
+  stops answering") until its subscription is back and every node answers.
+  Sent without waiting, a change can still be overtaken by an update sent in
+  the same moment, as above. Until the subscription is back, presence reads
+  and counts on that node hold its own users and sockets only.
 
 ## Cloud Run
 

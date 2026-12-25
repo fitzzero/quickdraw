@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Fixed
+
+- **An access change reaches every other node while a node's own Valkey
+  subscription is away.** With two nodes, a node whose listening connection
+  had dropped, and whose publishing one was up, did not send its access
+  changes, reloaded grants and `rooms.leave(room, { userId })` to the other
+  node. They go out now, without waiting for an answer. A node that runs alone
+  behind the Redis adapter pays one more publish per change. What holds
+  meanwhile, also with three nodes or more, is in `docs/deploying.md` ("When
+  Valkey stops answering").
+- **A count or a presence read right after a node's start counts the other
+  nodes.** `stream(...).subscribers()`, `presence.users`, `count` and
+  `isOnline` could miss a node until the starting node's own subscription had
+  reached Valkey. The first ones, and the first access change, now wait for
+  it, at most `cluster.timeoutMs`; later ones go out at once, as before.
+
 ## [5.2.0] - 2026-12-25
 
 ### Behavior changes

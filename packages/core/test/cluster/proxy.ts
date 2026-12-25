@@ -1,6 +1,7 @@
 // A TCP proxy in front of the cluster projects' Valkey that a test can cut
 // and restore: Valkey "stops" for the nodes behind it, and for no other test
-// running on the same Valkey at the same time.
+// running on the same Valkey at the same time. It can also be a slow line:
+// what a node sends then reaches Valkey later, in the order it was sent.
 
 import net from "node:net";
 import { VALKEY_URL } from "./valkey";
@@ -26,8 +27,14 @@ function listen(server: net.Server, port: number): Promise<number> {
   });
 }
 
-/** Starts a proxy to the cluster projects' Valkey on a free port. */
-export async function startValkeyProxy(): Promise<ValkeyProxy> {
+/**
+ * Starts a proxy to the cluster projects' Valkey on a free port. With
+ * `delayMs`, what a client sends reaches Valkey that much later.
+ */
+export async function startValkeyProxy(
+  options: { readonly delayMs?: number } = {},
+): Promise<ValkeyProxy> {
+  const { delayMs = 0 } = options;
   const target = new URL(VALKEY_URL);
   const sockets = new Set<net.Socket>();
   const pipe = (client: net.Socket): void => {
@@ -41,7 +48,16 @@ export async function startValkeyProxy(): Promise<ValkeyProxy> {
         upstream.destroy();
       });
     }
-    client.pipe(upstream).pipe(client);
+    if (delayMs === 0) {
+      client.pipe(upstream);
+    } else {
+      client.on("data", (chunk) => {
+        setTimeout(() => {
+          upstream.write(chunk);
+        }, delayMs);
+      });
+    }
+    upstream.pipe(client);
   };
   let server = net.createServer(pipe);
   const port = await listen(server, 0);

@@ -16,6 +16,24 @@
 //   (one error logged, "degraded"), and a probe is broadcast every second
 //   until every node answers one, which ends it (one info logged).
 //
+// A broadcast also has to reach the other nodes while this node's own
+// subscription is away (its subscribing connection dropped, its publishing one
+// is up). The Redis adapter waits for as many answers as Valkey counts
+// subscribers, less one for this node, and then takes off a node that is not
+// this one:
+//
+// - with two nodes that leaves none, and the adapter answers "nobody" before
+//   it sends anything. So a broadcast answered by nobody goes out again,
+//   unanswered. A node that really is alone pays one publish for it, and does
+//   not wait;
+// - with more, the broadcast does go out, but the answers come over the
+//   subscription that is away: it times out once, and the node is degraded
+//   until its subscription is back and every node answers a probe.
+//
+// Right after a start the same count is short until the node's subscription
+// reached Valkey, so the first broadcasts wait for that, at most `timeoutMs`
+// (`acks.ts`).
+//
 // Broadcasts sent unanswered stay fail-open, as a timed-out wait always was:
 // a slower node may hold a revoked socket in a room until it applies the
 // change, and that socket may get the flush's frames meanwhile.
@@ -28,7 +46,7 @@
 import type { Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
 import type { QuickdrawIo } from "../transports/types";
-import { answerOf, DEFAULT_CLUSTER_TIMEOUT_MS, within } from "./acks";
+import { answerOf, DEFAULT_CLUSTER_TIMEOUT_MS, ownSubscription, within } from "./acks";
 import { watchAdapterClients } from "./adapterClients";
 import { clusterClientOf } from "./counter";
 import { tagged } from "./deployment";
@@ -44,8 +62,11 @@ export interface ClusterBroadcasts {
   /**
    * Broadcasts `event` with `payload` and resolves once every other node
    * answered, at most `timeoutMs`; at once, unanswered, while the publishing
-   * client is not connected or the broadcasts are degraded. The payload
-   * goes out tagged with the server's deployment.
+   * client is not connected or the broadcasts are degraded, and once sent
+   * again, unanswered, when the adapter counted no other node. Right after a
+   * start it first waits for this node's own subscription, at most
+   * `timeoutMs` too. The payload goes out tagged with the server's
+   * deployment.
    */
   broadcast(event: string, payload: object): Promise<void>;
   /** True while broadcasts do not wait for answers. */
@@ -123,15 +144,31 @@ export function createClusterBroadcasts(options: ClusterBroadcastsOptions): Clus
     }
   };
 
+  /**
+   * Sends `event` and resolves once every other node the adapter counted
+   * answered. When it counted none it sent nothing, so the event goes out
+   * unanswered: also when that comes after the broadcast's deadline.
+   */
+  const answered = async (event: string, sent: object): Promise<void> => {
+    const answers: unknown = await io.serverSideEmitWithAck(event, sent);
+    if (Array.isArray(answers) && answers.length === 0) {
+      io.serverSideEmit(event, sent);
+    }
+  };
+
   return Object.freeze({
     async broadcast(event: string, payload: object): Promise<void> {
       const sent = tagged(io, payload);
+      const subscribing = publisherReady(io) ? ownSubscription(io, timeoutMs) : undefined;
+      if (subscribing !== undefined) {
+        await subscribing;
+      }
       if (down || !publisherReady(io)) {
         io.serverSideEmit(event, sent);
         return;
       }
       try {
-        await within(io.serverSideEmitWithAck(event, sent), timeoutMs);
+        await within(answered(event, sent), timeoutMs);
       } catch (error) {
         degrade(error);
       }

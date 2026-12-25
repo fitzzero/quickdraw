@@ -13,6 +13,15 @@
 // trailing request every caller that arrives meanwhile shares, sent once the
 // one in flight settles, so no caller gets an answer read before it asked.
 //
+// The Redis adapter waits for as many answers as Valkey counts subscribers,
+// less one for this node. Right after a node's start its own subscription may
+// not be counted yet, and the one taken off would be another node, whose users
+// and sockets would be missing. So the first requests wait until it is there
+// (`../cluster/acks.ts`), at most `cluster.timeoutMs`; after that
+// a request goes out in the tick it is made in. A subscription that drops
+// later is not waited for: the other nodes' answers come over it too, so
+// until it is back a read counts this node alone.
+//
 // A stream's subscriber count (`StreamHandle.subscribers`) asks the same
 // way with `{ sockets }`, a stream room, answered with how many of that
 // node's sockets are in it: one number per node crosses Valkey, never a
@@ -39,7 +48,13 @@
 // the adapter's timeout while a node stayed frozen).
 
 import { STREAM_ROOM_PREFIX, userRoom } from "../../contract/names";
-import { answersOf, requestDeadlineOf, within } from "../cluster/acks";
+import {
+  answersOf,
+  DEFAULT_CLUSTER_TIMEOUT_MS,
+  ownSubscription,
+  requestDeadlineOf,
+  within,
+} from "../cluster/acks";
 import { onNodeEvent, tagged } from "../cluster/deployment";
 import type { Hub } from "../emit/hub";
 import type { QuickdrawIo } from "../transports/types";
@@ -170,8 +185,16 @@ interface Answered {
   readonly error?: unknown;
 }
 
-/** Asks the other nodes with `payload`, tagged with this server's deployment, and keeps what they answered. */
+/**
+ * Asks the other nodes with `payload`, tagged with this server's deployment,
+ * and keeps what they answered. Right after a start it first waits for this
+ * node's own subscription; from then on it asks in the same tick.
+ */
 async function askNodes(hub: Hub, io: QuickdrawIo, payload: object): Promise<Answered> {
+  const subscribing = ownSubscription(io, hub.cluster?.timeoutMs ?? DEFAULT_CLUSTER_TIMEOUT_MS);
+  if (subscribing !== undefined) {
+    await subscribing;
+  }
   try {
     const answers: unknown = await within(
       io.serverSideEmitWithAck(PRESENCE_EVENT, tagged(io, payload)),

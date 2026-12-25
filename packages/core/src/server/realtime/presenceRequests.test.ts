@@ -7,7 +7,7 @@
 // Two real servers on one bus are `presence.test.ts`'s.
 
 import { describe, expect, it, vi } from "vitest";
-import { captureLogger, deferred, type Deferred } from "../__tests__/fixtures";
+import { captureLogger, deferred, tick, type Deferred } from "../__tests__/fixtures";
 import { ADAPTER_MARGIN_MS, CLUSTER_ADAPTER_TIMEOUT_MS, requestDeadlineOf } from "../cluster/acks";
 import { registerDeployment } from "../cluster/deployment";
 import type { Hub } from "../emit/hub";
@@ -89,6 +89,57 @@ describe("presence requests", () => {
     asked[3]?.resolve([false, true]);
     expect(await other).toEqual([]);
     expect(await online).toBe(true);
+  });
+
+  it("wait for this node's own subscription right after its start, then go out in the same tick", async () => {
+    const { io, hub, asked } = fakeServer();
+    const pong = deferred<string>();
+    let pings = 0;
+    const ping = () => {
+      pings += 1;
+      return pong.promise;
+    };
+    Object.assign(io.sockets.adapter, { subClient: { ping } });
+    const requests = createPresenceRequests(hub, new PresenceRecords());
+    const users = requests.users("lobby");
+    const count = requests.sockets("qd:stream:feed");
+    await tick();
+    expect(asked).toHaveLength(0);
+    pong.resolve("PONG");
+    await vi.waitFor(() => {
+      expect(asked).toHaveLength(2);
+    });
+    asked[0]?.resolve([["ada"]]);
+    asked[1]?.resolve([1]);
+    expect(await users).toEqual(["ada"]);
+    expect(await count).toBe(1);
+    void requests.online("cy");
+    expect(asked).toHaveLength(3);
+    expect(pings).toBe(1);
+  });
+
+  it("wait for it at most cluster.timeoutMs, once, and not at all with a client that may ask another node", async () => {
+    for (const ping of [() => deferred<string>().promise, () => Promise.reject(new Error("no"))]) {
+      const { io, hub, asked } = fakeServer();
+      Object.assign(io.sockets.adapter, { subClient: { ping } });
+      const requests = createPresenceRequests(hub, new PresenceRecords());
+      const users = requests.users("lobby");
+      await vi.waitFor(() => {
+        expect(asked).toHaveLength(1);
+      });
+      asked[0]?.resolve([["ada"]]);
+      expect(await users).toEqual(["ada"]);
+      void requests.users("world");
+      expect(asked).toHaveLength(2);
+    }
+    for (const cluster of [{ isCluster: true }, { masters: [] }]) {
+      const { io, hub, asked } = fakeServer();
+      const ping = vi.fn();
+      Object.assign(io.sockets.adapter, { subClient: { ping, ...cluster } });
+      void createPresenceRequests(hub, new PresenceRecords()).users("lobby");
+      expect(asked).toHaveLength(1);
+      expect(ping).not.toHaveBeenCalled();
+    }
   });
 
   it("count ids alone: another deployment's null and anything not an id count for nothing", async () => {
