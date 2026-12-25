@@ -4037,7 +4037,9 @@ nothing is cached:
   makes two requests, with GitHub three, so a person waits on the provider
   for 20 seconds at most, 30 with GitHub. `exchangeOAuthCode` and
   `fetchGitHubEmails` keep the same limit; an app's own provider whose
-  `profile` calls `fetch` itself sets its own.
+  `profile` calls `fetch` itself sets its own. On Node 26, run 26.15 or
+  newer: earlier ones keep sending requests over an HTTP/2 connection that
+  died silently for as long as new ones keep coming, so sign-ins keep failing.
 - A guest's `createUser` may return `{ userId, name }` when the name it gave
   differs from the one asked (a numbered one after a collision), and the
   route answers it; `guest({ createUser, token: true })` also answers the
