@@ -1,31 +1,28 @@
 // `allowCodespaces`, which `validateRedirectOrigin` ignores: it refuses a Codespace.
 
 import { Node } from "ts-morph";
-import type { UpgradeApp } from "../app";
-import { callsOf, propertiesCalled } from "../code/quickdraw";
+import { callsOf, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
 import { optionOf, plain } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 const NAME = "allowCodespaces";
-
-/** The places where the app hands the option to `validateRedirectOrigin`. */
-function handedOver(app: UpgradeApp): Set<Node> {
-  const options = callsOf(app, "validateRedirectOrigin").map((call) =>
-    optionOf(app, call.getArguments()[1], NAME),
-  );
-  return new Set(options.flatMap((it) => (it.state === "there" ? [it.node] : [])));
-}
 
 export const codespacesOrigin: UpgradeNote = {
   id: "codespaces-origin",
   title: "The origin of a GitHub Codespace is refused",
   todo: `Take \`${NAME}\` out: \`validateRedirectOrigin\` ignores it, because anybody can open a Codespace. If development needs one, list a pattern for it in \`allowedPatterns\`, and never in production.`,
   detect: (app) => {
-    if (callsOf(app, "validateRedirectOrigin").length === 0) {
+    const calls = callsOf(app, "validateRedirectOrigin").map((call) => ({
+      call,
+      option: optionOf(app, call.getArguments()[1], NAME),
+    }));
+    if (calls.length === 0) {
       return [];
     }
-    const sure = handedOver(app);
-    return propertiesCalled(app, NAME)
+    const sure = new Set(
+      calls.flatMap(({ option }) => (option.state === "there" ? [option.node] : [])),
+    );
+    const written = propertiesCalled(app, NAME)
       .filter((it) => !Node.isPropertyAssignment(it) || !isFalse(it.getInitializer()))
       .map((it) =>
         app.at(
@@ -35,6 +32,8 @@ export const codespacesOrigin: UpgradeNote = {
             : "`allowCodespaces`; the code doesn't show whether it goes to `validateRedirectOrigin`",
         ),
       );
+    const outside = calls.filter(({ option }) => isOutside(app, option));
+    return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
   },
 };
 

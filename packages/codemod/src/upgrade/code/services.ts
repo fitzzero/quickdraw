@@ -2,16 +2,16 @@
 // `qd.defineService(contract, { ... })`, and what stands in their `methods` and
 // `channels`, also what a kit or another file puts there.
 
-import { type CallExpression, Node, SyntaxKind } from "ts-morph";
+import { type CallExpression, Node } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { callsOf, coreName, filesWith } from "./quickdraw";
+import { declarationOf } from "./names";
+import { callsNamed, callsOf, coreName } from "./quickdraw";
 import {
-  isFunction,
   type Option,
   optionOf,
   plain,
   propertyName,
-  returnedBy,
+  resultOf,
   setTo,
   textOf,
   valueOf,
@@ -26,33 +26,65 @@ export interface Member {
   readonly value: Node | undefined;
 }
 
+/** A call of quickdraw's whose result is spread: `...crud.handlers(task, { ... })`. */
+export interface SpreadCall {
+  readonly call: CallExpression;
+  /**
+   * The names that don't come from it, because something after it sets them again, or
+   * because a pattern took them out: `const { get, ...rest } = kit`.
+   */
+  readonly without: ReadonlySet<string>;
+}
+
 /** What an object is made of. */
 export interface Members {
   readonly members: readonly Member[];
-  /** The calls of quickdraw's whose results are spread into it: `...crud.handlers(task, { ... })`. */
-  readonly calls: readonly CallExpression[];
+  readonly calls: readonly SpreadCall[];
   /** What is spread into it, or it itself, where the code doesn't show what that is. */
   readonly hidden: readonly Node[];
 }
 
 const NOTHING: Members = { members: [], calls: [], hidden: [] };
 
+function without({ call, without: names }: SpreadCall, more: readonly string[]): SpreadCall {
+  return { call, without: new Set([...names, ...more]) };
+}
+
+/** The rest of an object that a pattern took apart, `rest` in `const { get, ...rest } = kit`. */
+function restOf(app: UpgradeApp, object: Node, depth: number): Members | undefined {
+  const name = plain(object);
+  const element = Node.isIdentifier(name) ? declarationOf(app, name) : undefined;
+  if (!Node.isBindingElement(element) || element.getDotDotDotToken() === undefined) {
+    return undefined;
+  }
+  const pattern = element.getParent();
+  const variable = pattern.getParent();
+  const whole = Node.isVariableDeclaration(variable) ? variable.getInitializer() : undefined;
+  if (whole === undefined || !Node.isObjectBindingPattern(pattern)) {
+    return undefined;
+  }
+  const taken = pattern
+    .getElements()
+    .filter((it) => it !== element)
+    .map((it) => it.getPropertyNameNode()?.getText() ?? it.getName());
+  const { members, calls, hidden } = membersOf(app, whole, depth - 1);
+  return {
+    members: members.filter((member) => !taken.includes(member.name)),
+    calls: calls.map((it) => without(it, taken)),
+    hidden,
+  };
+}
+
 /** What `object` is made of, through what is spread into it. */
 export function membersOf(app: UpgradeApp, object: Node, depth = 6): Members {
-  const value = valueOf(app, object);
-  if (Node.isCallExpression(value)) {
-    if (coreName(app, value.getExpression()) !== undefined) {
-      return { ...NOTHING, calls: [value] };
-    }
-    // A function of the app's that makes a part: ...methodsFor("task")
-    const maker = valueOf(app, value.getExpression());
-    const made = isFunction(maker) ? returnedBy(maker) : [];
-    return made.length === 1 && made[0] !== undefined && depth > 0
-      ? membersOf(app, made[0], depth - 1)
-      : { ...NOTHING, hidden: [object] };
+  // A function of the app's can make a part: ...methodsFor("task")
+  const value = depth > 0 ? resultOf(app, object) : undefined;
+  if (Node.isCallExpression(value) && coreName(app, value.getExpression()) !== undefined) {
+    return { ...NOTHING, calls: [{ call: value, without: new Set() }] };
   }
-  if (!Node.isObjectLiteralExpression(value) || depth === 0) {
-    return { ...NOTHING, hidden: [object] };
+  if (!Node.isObjectLiteralExpression(value)) {
+    const rest = depth > 0 ? restOf(app, object, depth) : undefined;
+    return rest ?? { ...NOTHING, hidden: [object] };
   }
   const parts = value.getProperties().map((property): Members => {
     if (Node.isSpreadAssignment(property)) {
@@ -67,9 +99,13 @@ export function membersOf(app: UpgradeApp, object: Node, depth = 6): Members {
   });
   // The last one of a name wins.
   const members = new Map(parts.flatMap((part) => part.members.map((it) => [it.name, it])));
+  const calls = parts.flatMap((part, index) => {
+    const later = parts.slice(index + 1).flatMap((it) => it.members.map(({ name }) => name));
+    return part.calls.map((it) => without(it, later));
+  });
   return {
     members: [...members.values()],
-    calls: parts.flatMap(({ calls }) => calls),
+    calls,
     hidden: parts.flatMap(({ hidden }) => hidden),
   };
 }
@@ -107,24 +143,34 @@ export interface Service {
 
 /** Every service of the app, those of its tests too. */
 export function servicesOf(app: UpgradeApp): Service[] {
-  return filesWith(app, "defineService")
-    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
-    .filter((call) => {
-      const callee = plain(call.getExpression());
-      // A member of what an app calls `initQuickdraw()`, so it counts by its name.
-      return Node.isPropertyAccessExpression(callee)
-        ? callee.getName() === "defineService"
-        : callee?.getText() === "defineService";
-    })
-    .map((call) => {
-      const [named] = call.getArguments();
-      return { call, named, contract: contractOf(app, named) };
-    });
+  return callsNamed(app, "defineService").map((call) => {
+    const [named] = call.getArguments();
+    return { call, named, contract: contractOf(app, named) };
+  });
+}
+
+/** What to call a service in a finding: its contract's name, or the text that stands for the contract. */
+export function serviceName(app: UpgradeApp, { contract, named }: Service): string {
+  return contract === undefined ? (named?.getText() ?? "") : contractName(app, contract);
 }
 
 /** An option of a service's or a contract's definition, its second argument. */
 export function definitionOf(app: UpgradeApp, call: CallExpression, name: string): Option {
   return optionOf(app, call.getArguments()[1], name);
+}
+
+/**
+ * The words that a finding on a service with a policy ends with: none when the code shows
+ * the policy. `undefined` for a service without one, which such a finding isn't about.
+ */
+export function aboutPolicy(app: UpgradeApp, { call }: Service): string | undefined {
+  const { state } = definitionOf(app, call, "access");
+  if (state === "missing") {
+    return undefined;
+  }
+  return state === "there"
+    ? ""
+    : "; it matters only if the service has a policy, which the code doesn't show";
 }
 
 /** What the definition has under `name`: `methods`, `channels`. */
