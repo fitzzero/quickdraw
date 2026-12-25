@@ -28,12 +28,12 @@ All notable changes to this project will be documented in this file.
   answer then replaced its list, so a member who had just joined did not show.
   That happened on Node, in tests for example, and over Socket.IO's polling,
   which a browser falls back to where WebSockets are blocked. There, the
-  client now hands over what it receives as it always did over a browser's
-  WebSocket: one frame after the other, whatever each carries, and the frames
-  behind an answer once its caller heard it. That holds for `onJoined`, a
-  mutation's callbacks, `.call()`, `call` and what a query's answer writes into
-  the cache. It does not for a list that an effect copies from `data`. Over a
-  browser's WebSocket nothing changes.
+  frames behind an answer, whatever they carry, are now handed over once its
+  caller heard it, as they always were over a browser's WebSocket. That holds
+  for `onJoined`, a mutation's callbacks, `.call()`, `call` and what a query's
+  answer writes into the cache. It does not for a list that an effect copies
+  from `data`. New credentials, of the same user too, drop the frames that
+  still wait, also as over a browser's WebSocket, where nothing changes.
 
 ## [5.2.0] - 2026-12-25
 

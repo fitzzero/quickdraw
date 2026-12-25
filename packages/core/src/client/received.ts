@@ -1,5 +1,6 @@
-// What a socket received, handed over one frame after the other, each after
-// the answer before it reached its caller (RFC 0003 sections 8.2 and 8.3).
+// What a socket received, in the order it arrived, each frame handed over
+// after the answer before it reached its caller (RFC 0003 sections 8.2 and
+// 8.3).
 //
 // A browser's WebSocket gives every message a task of its own, so whatever an
 // answer sets off in promises (`callData`, TanStack Query's own steps,
@@ -26,14 +27,13 @@
 //   end of the transport. An answer that waits has not arrived yet: its call
 //   can still be aborted, or time out.
 // - A client that disconnects by itself drops what waits, as a browser's
-//   socket does. Before `qd:rotate` replaces the socket everything takes its
-//   turn (`after`), and before new credentials do it is handed over at once
-//   (`flush`), while the connection is still the last session's.
+//   socket does, and so do new credentials, of the same user too (`drop`):
+//   nothing the last session received is heard once they are set. Before
+//   `qd:rotate` replaces the socket, everything takes its turn (`after`).
 //
 // React-free.
 
 import { PacketType, type Packet } from "socket.io-parser";
-import { notifyEach } from "./watch";
 
 type Run = () => void;
 
@@ -48,12 +48,8 @@ interface Turn {
 export interface Received {
   /** Runs `run` once everything received by now was handed over: at once when nothing waits. */
   after(run: Run): void;
-  /**
-   * Hands over everything that waits, now and in its order: for new
-   * credentials, which must not wait. A frame then does overtake the caller
-   * of an answer that waited with it.
-   */
-  flush(): void;
+  /** Forgets everything that waits: for new credentials, whose user must not hear it. */
+  drop(): void;
 }
 
 /** The parts of Socket.IO's manager this works on, `private` in its type declarations. */
@@ -71,9 +67,6 @@ interface ManagerParts {
 interface HasManager {
   readonly io: object;
 }
-
-/** A message port as Node has it: one that listens keeps the process alive, unless `unref`. */
-type NodePort = MessagePort & { ref?(): void; unref?(): void };
 
 /** True for a timer function a test replaced: fake timers (Vitest's, Jest's, Sinon's) mark theirs so. */
 const isFake = (timer: object): boolean => "clock" in timer;
@@ -107,26 +100,15 @@ function createTasks(): (run: Run) => void {
       timeout(run, 0);
     };
   }
-  const waiting: Run[] = [];
-  let ports: { readonly listening: NodePort; readonly posting: MessagePort } | undefined;
   return (run) => {
-    if (ports === undefined) {
-      const { port1, port2 } = new MessageChannel();
-      const listening: NodePort = port1;
-      listening.onmessage = () => {
-        const next = waiting.shift();
-        if (waiting.length === 0) {
-          listening.unref?.();
-        }
-        next?.();
-      };
-      ports = { listening, posting: port2 };
-    }
-    if (waiting.length === 0) {
-      ports.listening.ref?.();
-    }
-    waiting.push(run);
-    ports.posting.postMessage(null);
+    // A channel for each: Firefox asks for a port's next message only once the last one ran, behind
+    // its renders.
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      run();
+    };
+    port2.postMessage(null);
   };
 }
 
@@ -142,7 +124,6 @@ function inMicrotask(run: Run): void {
 interface Turns extends Received {
   readonly isEmpty: () => boolean;
   add(run: Run, isAnswer: boolean): void;
-  drop(): void;
 }
 
 function createTurns(): Turns {
@@ -199,11 +180,6 @@ function createTurns(): Turns {
         run();
       } else {
         add(run, false);
-      }
-    },
-    flush() {
-      for (let turn = turns[0]; turn !== undefined; turn = turns[0]) {
-        notifyEach([turn], next);
       }
     },
     drop() {

@@ -855,8 +855,8 @@ export function createQuickdrawConnection(
       if (authKey(next) === authKey(auth)) {
         return false;
       }
-      // What waits was sent to the user the connection still acts for: it is heard now, not lost.
-      receivedOf(socket).flush();
+      // What waits was sent to the last session: dropped, as a browser's WebSocket drops it.
+      receivedOf(socket).drop();
       auth = next;
       renewSession(session);
       retry.stop();

@@ -91,6 +91,11 @@ const wait = (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
+const immediate = (): Promise<void> =>
+  new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+
 /** Keeps this thread busy, so a timer set before is due when it returns. */
 function block(ms: number): void {
   const end = performance.now() + ms;
@@ -225,6 +230,7 @@ describe("the end of a socket with frames that wait", () => {
     return {
       ...made,
       first,
+      second,
       send: () => {
         feed(connection, ...before, first.answer, came("bo"), second.answer, came("cy"));
       },
@@ -233,52 +239,40 @@ describe("the end of a socket with frames that wait", () => {
 
   const all = ["first", "bo", "second", "cy"];
 
-  it("loses nothing to a qd:rotate that comes due meanwhile", async () => {
-    const { connection, heard, send } = await waiting(frame("qd:rotate", { withinMs: 1 }));
-    await new Promise<void>((resolve) => {
-      setTimeout(() => {
-        send();
-        void Promise.resolve().then(() => {
-          block(5);
-          resolve();
-        });
-      }, 1);
-    });
+  it("loses nothing to a qd:rotate that comes due in the answer's caller", async () => {
+    const { connection, first, heard, send } = await waiting(frame("qd:rotate", { withinMs: 1 }));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      void first.reply.then(() => {
+        vi.advanceTimersByTime(5);
+      });
+      send();
+      await immediate();
+      await immediate();
+    } finally {
+      vi.useRealTimers();
+    }
     await until(() => heard.length === 5);
     expect(heard).toEqual([...all, "io client disconnect"]);
     await whenStatus(connection, "connected");
   });
 
-  it("loses nothing when the answer's caller refreshes the same user's token", async () => {
-    const { connection, first, heard, send } = await waiting();
+  it.each([
+    ["another user's", { principal: bob }, bob.userId],
+    ["the same user's", { principal: alice, refreshed: true }, alice.userId],
+  ])("drops what waits when %s new credentials are set", async (_whose, auth, userId) => {
+    const { connection, first, second, heard, send } = await waiting();
+    const last = connection.getState().hello;
     void first.reply.then(() => {
-      connection.setAuth({ principal: alice, refreshed: true });
+      connection.setAuth(auth);
     });
     send();
-    await until(() => connection.getState().hello?.userId === alice.userId && heard.length === 5);
-    expect(heard.filter((name) => name !== "second")).toEqual([
-      "first",
-      "bo",
-      "cy",
-      "io client disconnect",
-    ]);
-    expect(heard).toContain("second");
-  });
-
-  it("hands over what waits as the last user when another user's credentials replace them", async () => {
-    const { connection, events, first, heard, send } = await waiting();
-    events.on("hallService", "came", () => {
-      heard.push(`as ${String(connection.getState().hello?.userId)}`);
-    });
-    void first.reply.then(() => {
-      connection.setAuth({ principal: bob });
-    });
-    send();
-    await until(() => connection.getState().hello?.userId === bob.userId);
-    expect(heard.filter((name) => name.startsWith("as "))).toEqual([
-      `as ${alice.userId}`,
-      `as ${alice.userId}`,
-    ]);
+    await until(() => ![null, last].includes(connection.getState().hello));
+    expect(connection.getState().hello?.userId).toBe(userId);
+    await wait(20);
+    expect(heard).toEqual(["first", "io client disconnect", "second failed"]);
+    // The open call ends as one whose connection dropped.
+    await expect(second.reply).rejects.toMatchObject({ code: "INTERNAL" });
   });
 
   it("drops what waits when the app closes the connection", async () => {
