@@ -1,7 +1,7 @@
 // The order of the reads of one user's grants on one node. A node reads a
 // user's grants when `server.access.refresh` is called on it, when another
 // node says it reloaded them, and when a socket of theirs connects while they
-// change (`pushes.ts`). Reads overlap, and may finish in another order than
+// change (`grants.ts`). Reads overlap, and may finish in another order than
 // they began in. A read holds what was stored when it began or later, so the
 // one that began last is the one to believe:
 //

@@ -1,7 +1,7 @@
 // A user's grants across nodes behind a real Valkey, changed twice while the
 // first change is held up on its way: whatever order the two reach the other
 // node in, it ends with the grants the database has (it reads them itself:
-// `src/server/transports/pushes.ts`). The first change is held up in the
+// `src/server/transports/grants.ts`). The first change is held up in the
 // three ways a node can be: Valkey hangs past `cluster.timeoutMs` with the
 // node's subscription up, and with it away, and the publishing connection
 // drops while the first change after a start waits for the subscription.

@@ -33,11 +33,11 @@ import {
   adapterProbe,
   disconnectUser,
   listenForDisconnects,
+  followHandshakes,
   listenForGrants,
   nodeGrants,
   refreshGrants,
   regrantsOf,
-  rereadAfterHandshake,
   registerBinary,
   registerClusterDeployment,
   registerClusterTimeout,
@@ -192,9 +192,8 @@ export function createSocketServer(
   });
   listenForGrants(grants);
   listenForDisconnects(io, settings.logger);
-  rereadAfterHandshake(grants);
   io.use(protocolMiddleware(settings.legacyWire !== undefined, context));
-  io.use(authMiddleware(settings.resolvePrincipal, context));
+  io.use(authMiddleware(followHandshakes(grants, settings.resolvePrincipal), context));
   // Before the connection handler: the limiter's `socket.use` middleware must
   // come before the legacy shim's, so it counts each 4.x call before it runs.
   if (settings.rateLimit !== false) {

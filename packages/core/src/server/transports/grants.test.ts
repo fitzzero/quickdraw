@@ -1,20 +1,25 @@
 // The order in which messages and reads about one user's grants may finish on
-// a node (`grants.ts`, `grantReads.ts`): whatever it is, the node ends with
+// a node (`grants.ts`, `grantReads.ts`, `grantState.ts`): whatever it is, the node ends with
 // the grants that are stored, a message never gives any, and what a message
 // lacks is gone at once, whether the node reads the grants slowly or not at
 // all. The messages are handed to the node as another one's would be, and
 // the test decides when each read finishes. The ways a message comes late
 // behind a real Valkey are `test/cluster/grants.test.ts`'s.
 
+import { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { defineContract, type EntityFrame } from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, type TestApp } from "../../testing/index";
 import { captureLogger, deferred, tick, type Deferred } from "../__tests__/fixtures";
 import { as, seedBoard, type Board } from "../access/__tests__/board";
-import { defineTaskService, projectService, sub } from "../emit/__tests__/live";
-import type { ServiceGrants } from "../index";
+import { defineTaskService, projectService, qd as liveQd, sub } from "../emit/__tests__/live";
+import { resolver, type Principal, type ServiceGrants } from "../index";
+import { entityRoom } from "../../contract/names";
 import { frames, settle } from "../realtime/__tests__/fixture";
 import { createGrantReads, lowerGrants, sameGrants } from "./grantReads";
+import { createHandshakes } from "./grantState";
 import { GRANTS_EVENT } from "./pushes";
 
 let h: Harness;
@@ -98,6 +103,19 @@ describe("another node's message about a user's grants", () => {
     reads[0]?.resolve(ADMIN);
     expect(await answered).toBe(true);
     expect(holds()).toEqual(ADMIN);
+  });
+
+  it("is followed by a notice to the client once this node gave its sockets the grants", async () => {
+    const { hears, holds, reads, told, di } = await node(NONE);
+    const answered = hears(ADMIN);
+    await settle(di);
+    // The writer's own notice may be there already; a page that loaded again on it was refused here.
+    expect(told).toEqual([]);
+    reads[0]?.resolve(ADMIN);
+    await answered;
+    expect(holds()).toEqual(ADMIN);
+    await settle(di);
+    expect(told).toEqual([{ serviceAccess: ADMIN }]);
   });
 
   it("that is older than what the sockets hold gives nothing back, not for a moment", async () => {
@@ -265,21 +283,184 @@ describe("reads of a user's grants that overlap", () => {
     expect(await both[0]).toEqual(NONE);
     expect(holds()).toEqual(NONE);
   });
+});
 
-  it("a socket that connected while the grants changed reads them again", async () => {
-    const entered = deferred();
-    const proceed = deferred();
+/** A server whose sockets sign in as the principal they connect with, once the test lets each. */
+async function handshaking(stored: (userId: string) => ServiceGrants | Promise<ServiceGrants>) {
+  const entered: Deferred<void>[] = [];
+  const reads: string[] = [];
+  const app = await createTestApp({
+    services: [projectService, defineTaskService()],
+    db: h.db,
+    auth: {
+      authenticate: async ({ auth }) => {
+        const gate = deferred();
+        entered.push(gate);
+        await gate.promise;
+        return auth.principal as Principal;
+      },
+      loadServiceAccess: (userId) => {
+        reads.push(userId);
+        return stored(userId);
+      },
+    },
+  });
+  apps.push(app as unknown as TestApp);
+  return {
+    app,
+    reads,
+    entered,
+    /** Begins a handshake; resolves once `authenticate` runs. */
+    async begins(principal: Principal) {
+      const count = entered.length;
+      const connecting = app.connect(principal);
+      await vi.waitFor(() => {
+        expect(entered).toHaveLength(count + 1);
+      });
+      return { connecting, signIn: () => entered[count]?.resolve() };
+    },
+    holds: (connection: { readonly socket: { readonly id?: string | undefined } }) =>
+      app.server.io.sockets.sockets.get(connection.socket.id ?? "")?.data.principal?.serviceAccess,
+  };
+}
+
+describe("a socket that connects while grants change", () => {
+  it.each([
+    ["none, of a user with stored grants", (): string => board.di, NONE],
+    ["its own, of an id that is no user", (): string => "machine:1", { projectService: "Admin" }],
+  ] as const)(
+    "keeps the grants it brought when they are somebody else's: %s",
+    async (_name, id, brought) => {
+      const { app, reads, begins, holds } = await handshaking(() => ADMIN);
+      const open = await begins(as(id(), brought));
+      open.signIn();
+      const before = await open.connecting;
+      const { connecting, signIn } = await begins(as(id(), brought));
+      await app.server.access.refresh(board.cy);
+      signIn();
+      const connection = await connecting;
+      await settle(connection);
+      await tick();
+      expect(holds(connection)).toEqual(brought);
+      expect(holds(before)).toEqual(brought);
+      // One read, the refresh's own.
+      expect(reads).toEqual([board.cy]);
+    },
+  );
+
+  it("ends with the stored grants when they are its own user's, and its page hears them", async () => {
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const { connecting, signIn } = await begins(as(board.di, ADMIN));
+    const refreshed = app.server.access.refresh(board.di);
+    found[0]?.resolve(NONE);
+    await refreshed;
+    signIn();
+    const connection = await connecting;
+    const told = frames<{ serviceAccess: ServiceGrants }>(connection, "qd:access");
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(2);
+    });
+    found[1]?.resolve(NONE);
+    await vi.waitFor(() => {
+      expect(holds(connection)).toEqual(NONE);
+    });
+    await settle(connection);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+  });
+
+  it("ends with the stored grants too when another handshake of its user read them first", async () => {
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const first = await begins(as(board.di, ADMIN));
+    // Another node's message, before the grants changed again.
+    const earlier = app.server.access.refresh(board.di);
+    found[0]?.resolve(ADMIN);
+    await earlier;
+    // This one's sign-in read the grants before the change, too.
+    const second = await begins(as(board.di, ADMIN));
+    const refreshed = app.server.access.refresh(board.di);
+    first.signIn();
+    const one = await first.connecting;
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(3);
+    });
+    // The first socket's read began after the refresh's, and overtakes it.
+    found[2]?.resolve(NONE);
+    await vi.waitFor(() => {
+      expect(holds(one)).toEqual(NONE);
+    });
+    found[1]?.resolve(NONE);
+    await refreshed;
+    second.signIn();
+    const two = await second.connecting;
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(4);
+    });
+    found[3]?.resolve(NONE);
+    await vi.waitFor(() => {
+      expect(holds(two)).toEqual(NONE);
+    });
+  });
+
+  it("does not make an in-process caller read its grants again", async () => {
+    const { app, reads, begins } = await handshaking(() => NONE);
+    const caller = app.server.dispatcher.caller({ userId: board.ada }) as unknown as {
+      readonly taskService: { get(input: { id: string }): Promise<unknown> };
+    };
+    const { connecting, signIn } = await begins(as(board.di, NONE));
+    await app.server.access.refresh(board.di);
+    await caller.taskService.get({ id: board.t1 });
+    signIn();
+    await settle(await connecting);
+    await caller.taskService.get({ id: board.t1 });
+    // The refresh's, the caller's one, and the connecting socket's.
+    expect(reads).toEqual([board.di, board.ada, board.di]);
+  });
+});
+
+describe("an open row's level", () => {
+  const notesContract = defineContract("notesService", {
+    entity: z.object({ id: z.string(), title: z.string(), notes: z.string().nullable() }),
+    fields: { notes: "Admin" },
+    methods: {},
+  });
+
+  /** A node whose notes service asks the app's own policy, each pass held until the test lets it. */
+  async function withPolicy() {
+    const passes: { readonly level: string; readonly gate: Deferred<void> }[] = [];
+    let holding = false;
     const reads: Deferred<ServiceGrants>[] = [];
+    const notesService = liveQd.defineService(notesContract, {
+      model: "task",
+      access: resolver({
+        // Everybody reads a task; `Moderate` sees its notes too.
+        levelsFor: async (principal, ids): Promise<Record<string, "Read" | "Admin">> => {
+          const level: "Read" | "Admin" =
+            principal.serviceAccess?.notesService === "Moderate" ? "Admin" : "Read";
+          if (holding) {
+            const gate = deferred();
+            passes.push({ level, gate });
+            await gate.promise;
+          }
+          return Object.fromEntries(ids.map((id) => [id, level]));
+        },
+        reads: "none",
+      }),
+      methods: {},
+    });
     const app = await createTestApp({
-      services: [projectService, defineTaskService()],
+      services: [projectService, defineTaskService(), notesService],
       db: h.db,
       auth: {
-        // The principal the handshake makes: its grants were read before the change.
-        authenticate: async () => {
-          entered.resolve();
-          await proceed.promise;
-          return { userId: board.di, serviceAccess: ADMIN };
-        },
         loadServiceAccess: () => {
           const read = deferred<ServiceGrants>();
           reads.push(read);
@@ -288,22 +469,119 @@ describe("reads of a user's grants that overlap", () => {
       },
     });
     apps.push(app as unknown as TestApp);
-    const connecting = app.connect(as(board.di, ADMIN));
-    await entered.promise.catch(() => undefined);
-    const refreshed = app.server.access.refresh(board.di);
-    reads[0]?.resolve(NONE);
-    await refreshed;
-    proceed.resolve();
-    const di = await connecting;
+    const { io } = app.server;
+    const other = io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
+    return {
+      app,
+      passes,
+      reads,
+      hold: () => {
+        holding = true;
+      },
+      /** Lets every pass finish, the ones to come too. */
+      release: () => {
+        holding = false;
+        for (const { gate } of passes) {
+          gate.resolve();
+        }
+      },
+      hears: (serviceAccess: ServiceGrants): Promise<unknown> =>
+        new Promise((resolve) => {
+          const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
+          other._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
+        }),
+      levels: () =>
+        (["Read", "Admin"] as const).filter(
+          (level) =>
+            (io.sockets.adapter.rooms.get(entityRoom("notesService", board.t1, level))?.size ?? 0) >
+            0,
+        ),
+    };
+  }
+
+  const MODERATE: ServiceGrants = { notesService: "Moderate" };
+
+  it("follows a grant this node read, with the row's new fields", async () => {
+    const { app, reads, hears, levels } = await withPolicy();
+    const di = await app.connect(as(board.di, NONE));
+    await sub(di, "notesService", [board.t1]);
+    const rows = frames<EntityFrame>(di, "qd:e");
+    const heard = hears(MODERATE);
+    // The message's own pass is through before the read comes back.
+    await tick();
+    reads[0]?.resolve(MODERATE);
+    expect(await heard).toBe(true);
+    expect(levels()).toEqual(["Admin"]);
+    await settle(di);
+    expect(rows).toEqual([
+      expect.objectContaining({ id: board.t1, d: expect.objectContaining({ notes: null }) }),
+    ]);
+  });
+
+  it("follows a grant this node read while the message's own pass still ran", async () => {
+    const { app, passes, reads, hold, release, hears, levels } = await withPolicy();
+    const di = await app.connect(as(board.di, NONE));
+    await sub(di, "notesService", [board.t1]);
+    hold();
+    const heard = hears(MODERATE);
     await vi.waitFor(() => {
-      expect(reads).toHaveLength(2);
+      expect(passes.map(({ level }) => level)).toEqual(["Read"]);
     });
+    reads[0]?.resolve(MODERATE);
+    await tick();
+    release();
+    expect(await heard).toBe(true);
+    expect(levels()).toEqual(["Admin"]);
+  });
+
+  it("follows the newer of two refreshes whose passes overlap, the newer one's begun at once", async () => {
+    const { app, passes, reads, hold, release, levels } = await withPolicy();
+    const di = await app.connect(as(board.di, MODERATE));
+    await sub(di, "notesService", [board.t1]);
+    expect(levels()).toEqual(["Admin"]);
+    hold();
+    const older = app.server.access.refresh(board.di);
+    reads[0]?.resolve(MODERATE);
+    await vi.waitFor(() => {
+      expect(passes).toHaveLength(1);
+    });
+    const newer = app.server.access.refresh(board.di);
     reads[1]?.resolve(NONE);
-    const held = () =>
-      app.server.io.sockets.sockets.get(di.socket.id ?? "")?.data.principal?.serviceAccess;
     await vi.waitFor(() => {
-      expect(held()).toEqual(NONE);
+      expect(passes.map(({ level }) => level)).toEqual(["Admin", "Read"]);
     });
+    release();
+    await Promise.all([older, newer]);
+    expect(levels()).toEqual(["Read"]);
+  });
+});
+
+describe("a node's record of handshakes", () => {
+  it("forgets one that was refused, or whose connection closed, and leaves no listener", async () => {
+    const handshakes = createHandshakes();
+    const conn = new EventEmitter();
+    const socket = { conn };
+    const request = { transport: "socket", auth: {}, headers: {}, socket } as never;
+    const refused = handshakes.following(() => Promise.reject(new Error("no")));
+    await expect(refused(request)).rejects.toThrow("no");
+    handshakes.applied("u1");
+    expect(handshakes.connected(socket)).toBe(false);
+    expect(conn.listenerCount("close")).toBe(0);
+    const passed = handshakes.following(() => Promise.resolve({ userId: "u1" }));
+    await passed(request);
+    conn.emit("close");
+    handshakes.applied("u1");
+    expect(handshakes.connected(socket)).toBe(false);
+    // One that connects heard of its own user's grants alone, and once.
+    await passed(request);
+    handshakes.applied("u2");
+    expect(handshakes.connected(socket)).toBe(false);
+    await passed(request);
+    handshakes.applied("u2");
+    handshakes.applied("u1");
+    expect(handshakes.connected(socket)).toBe(true);
+    expect(handshakes.connected(socket)).toBe(false);
+    expect(conn.listenerCount("close")).toBe(0);
   });
 });
 

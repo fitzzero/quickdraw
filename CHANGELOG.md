@@ -18,14 +18,15 @@ All notable changes to this project will be documented in this file.
   30 with GitHub. `fetch` is now called with a `signal`: an app's test that
   compares its exact options has to allow it, and a replaced `fetch` that
   ignores it has no limit.
-- **Behind a cluster adapter, every node calls `auth.loadServiceAccess` when a
-  user's grants are reloaded.** Only the node that reloaded them called it.
-  Now each node with a socket of that user does, so it must be passed on every
-  node, and it must read the stored grants, not a cache that only one node
-  empties. When it fails, that node logs an error, and the user's sockets there
-  lose what was taken away and get nothing new until the grants are reloaded
-  or they reconnect. A socket that connects while grants change calls it once
-  more too, on a single server as well.
+- **Behind a cluster adapter, each node with a socket of a user calls
+  `auth.loadServiceAccess` when that user's grants are reloaded.** Only the
+  node that reloaded them called it. So it must be passed on every node, and it
+  must read the database that takes the writes: no copy of it that can lag, no
+  cache, and no answer shared with a query that was already on its way. When it
+  fails, that node logs an error, and the user's sockets there lose what was
+  taken away and get nothing new until the grants are reloaded or they
+  reconnect. A socket that connects while its user's grants change calls it
+  once more too, on a single server as well. (note: TODO)
 
 ### Fixed
 

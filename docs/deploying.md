@@ -177,9 +177,10 @@ until it is replaced.
   every other node with a socket of that user takes away at once what the
   reloaded grants lack, and calls `auth.loadServiceAccess` for the rest. So
   each node ends with the newest stored grants, whatever order the messages
-  arrive in. Pass `auth.loadServiceAccess` on every node, and have it read
-  the stored grants, not a cache that only the writing node empties. When it
-  fails on a node, that node logs an error, and its sockets of the user get
+  arrive in. Pass `auth.loadServiceAccess` on every node. It must read the
+  database that takes the writes: no copy of it that can lag (a read
+  replica), no cache, and no answer shared with a query that was already on
+  its way. When it fails on a node, that node logs an error, and its sockets of the user get
   no new grant until the grants are reloaded or the sockets reconnect.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
@@ -291,7 +292,10 @@ statements and bytes) and the split end-to-end suite:
   `cluster.timeoutMs`. The wait is in line with the node's flushes, which run
   one after another: every flush behind it waits too;
 - reloaded grants cost one `auth.loadServiceAccess` more on each node that
-  has a socket of the user;
+  has a socket of the user. A grant that is taken away is answered before
+  that read. One that is given is answered after it, so a slow read holds up
+  the writer too, up to `cluster.timeoutMs`; the writer then logs that a node
+  did not answer ("When a node stops answering");
 - a collection resume (`qd:col:sub` with `since`) always reads a page, and
   "not modified" comes from `versionColumn` only: a process's change log and
   delta buffer see its own flushes;

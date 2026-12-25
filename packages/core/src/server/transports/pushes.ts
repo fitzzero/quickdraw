@@ -34,13 +34,13 @@ export { registerClusterDeployment } from "../cluster/deployment";
 export { registerClusterTimeout } from "../cluster/acks";
 export { registerBinary } from "../cluster/binary";
 export {
+  followHandshakes,
   GRANTS_EVENT,
   listenForGrants,
-  nodeGrants,
   refreshGrants,
   regrantsOf,
-  rereadAfterHandshake,
 } from "./grants";
+export { nodeGrants } from "./grantState";
 
 /** The server-to-server event `server.access.disconnectUser` is broadcast on behind a cluster adapter. */
 export const DISCONNECT_USER_EVENT = "quickdraw:disconnect-user";

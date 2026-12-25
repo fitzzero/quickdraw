@@ -10,22 +10,14 @@
 // node ends with what is stored. When the read fails, the sockets keep at
 // most what they held.
 
-import type { Logger } from "../../contract/logger";
 import { SERVER_EVENTS, userRoom } from "../../contract/names";
 import type { ClusterBroadcasts } from "../cluster/broadcasts";
 import { onNodeEvent } from "../cluster/deployment";
 import type { AdapterProbe } from "../emit/hub";
 import { describeError } from "../pipeline/metrics";
-import type { ServerAuth, ServiceGrants } from "./auth";
-import {
-  createGrantReads,
-  lowerGrants,
-  sameGrants,
-  type FinishedRead,
-  type GrantReads,
-  type HeldGrants,
-} from "./grantReads";
-import type { LiveData } from "./pushes";
+import type { ResolvePrincipal, ServiceGrants } from "./auth";
+import { lowerGrants, sameGrants, type FinishedRead, type HeldGrants } from "./grantReads";
+import type { NodeGrants } from "./grantState";
 import type { QuickdrawIo, QuickdrawServerSocket } from "./types";
 
 /** The server-to-server event reloaded grants are broadcast on behind a cluster adapter. */
@@ -43,6 +35,11 @@ export function regrantsOf(io: object): number {
   return REGRANTS.get(io) ?? 0;
 }
 
+/** Counts one more application of new grants, for the in-process callers. */
+function countRegrant(io: QuickdrawIo): void {
+  REGRANTS.set(io, regrantsOf(io) + 1);
+}
+
 /** This process's sockets of `userId`. */
 function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
   return [...(io.sockets.adapter.rooms.get(userRoom(userId)) ?? [])]
@@ -53,14 +50,15 @@ function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
 
 /**
  * Puts the grants `next` makes of what each socket holds in the principal of
- * this process's sockets of `userId`; true when that changed any.
+ * this process's sockets of `userId`; true when that changed any. Their
+ * handshakes under way hear of it.
  */
 function regrant(
-  io: QuickdrawIo,
+  { io, handshakes }: NodeGrants,
   userId: string,
   next: (held: HeldGrants) => ServiceGrants,
 ): boolean {
-  REGRANTS.set(io, regrantsOf(io) + 1);
+  handshakes.applied(userId);
   let changed = false;
   for (const socket of socketsOf(io, userId)) {
     const { principal } = socket.data;
@@ -73,37 +71,22 @@ function regrant(
   return changed;
 }
 
-/** What applying a user's grants on this node works with. */
-export interface NodeGrants {
-  readonly io: QuickdrawIo;
-  readonly load: ServerAuth["loadServiceAccess"];
-  readonly live: LiveData | undefined;
-  readonly logger: Logger;
-  /** The order of this node's reads of users' grants. */
-  readonly reads: GrantReads;
-}
-
-/** What a server's `refreshGrants`, `listenForGrants` and `rereadAfterHandshake` share. */
-export function nodeGrants(settings: Omit<NodeGrants, "reads">): NodeGrants {
-  return Object.freeze({ ...settings, reads: createGrantReads() });
-}
-
 /** Applies what a read found, as its place among the user's reads allows; true when that changed a socket's grants. */
-function applyRead(io: QuickdrawIo, userId: string, { may, grants }: FinishedRead): boolean {
+function applyRead(node: NodeGrants, userId: string, { may, grants }: FinishedRead): boolean {
   if (may === "nothing") {
     return false;
   }
-  return regrant(io, userId, (held) => (may === "set" ? grants : lowerGrants(held, grants)));
+  return regrant(node, userId, (held) => (may === "set" ? grants : lowerGrants(held, grants)));
 }
 
 /**
  * Reads `userId`'s grants for this node's sockets, which were told `told`
  * and hold at most that, and resolves their subscriptions again when that
- * changed them. Never rejects: false after a failure, which is logged and
+ * changed them, after the pass the message itself made. Never rejects: false after a failure, which is logged and
  * leaves the sockets with what they hold.
  */
 async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promise<boolean> {
-  const { io, load, live, logger } = node;
+  const { io, load, logger, passes } = node;
   const read = node.reads.begin(userId);
   let found: ServiceGrants;
   try {
@@ -120,14 +103,15 @@ async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promi
     return false;
   }
   const finished = read.done(found);
-  const changed = applyRead(io, userId, finished);
-  // The clients were told other grants, or may have been by a read that was overtaken.
-  if (finished.may === "set" && (read.overlapped() || !sameGrants(found, told))) {
+  const changed = applyRead(node, userId, finished);
+  // The clients were told other grants, or may have been by a read that was overtaken; or they
+  // were told these before their sockets held them, and what they loaded again was refused.
+  if (finished.may === "set" && (changed || read.overlapped() || !sameGrants(found, told))) {
     io.local.to(userRoom(userId)).emit(SERVER_EVENTS.access, { serviceAccess: found });
   }
   try {
     if (changed) {
-      await live?.regranted(userId);
+      await passes.after(userId);
     }
     return true;
   } catch (error) {
@@ -148,9 +132,10 @@ async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promi
  * nothing they do not hold, so a slow read holds up no removal.
  */
 async function applySent(node: NodeGrants, userId: string, sent: ServiceGrants): Promise<boolean> {
-  const { io, live, reads } = node;
-  regrant(io, userId, (held) => lowerGrants(held, sent));
-  const resolved = live?.regranted(userId);
+  const { io, passes, reads } = node;
+  countRegrant(io);
+  regrant(node, userId, (held) => lowerGrants(held, sent));
+  const resolved = passes.now(userId);
   const sockets = socketsOf(io, userId);
   // Without a socket here nobody holds them; a read that is out may still be out of date.
   const applied =
@@ -190,27 +175,23 @@ export function listenForGrants(node: NodeGrants): void {
 }
 
 /**
- * Reads a user's grants again for a socket that connected while grants were
- * applied on this node: the ones its handshake loaded may be older, and the
- * socket was in no room yet when they were applied. Call it before the
- * middleware that authenticates.
+ * `resolve`, which authenticates `node`'s handshakes, with a second read for
+ * a socket whose own user's grants were applied during its handshake: the
+ * ones it loaded may be older (`Handshakes` in `grantState.ts`). A socket
+ * keeps what it brought when that read fails.
  */
-export function rereadAfterHandshake(node: NodeGrants): void {
-  const { io, load } = node;
+export function followHandshakes(node: NodeGrants, resolve: ResolvePrincipal): ResolvePrincipal {
+  const { io, load, handshakes } = node;
   if (load === undefined) {
-    return;
+    return resolve;
   }
-  const began = new WeakMap<object, number>();
-  io.use((socket, next) => {
-    began.set(socket, regrantsOf(io));
-    next();
-  });
   io.on("connection", (socket) => {
     const { principal } = socket.data;
-    if (principal !== null && began.get(socket) !== regrantsOf(io)) {
+    if (handshakes.connected(socket) && principal !== null) {
       void reread(node, principal.userId, principal.serviceAccess);
     }
   });
+  return handshakes.following(resolve);
 }
 
 /** What `refreshGrants` works with besides the user. */
@@ -233,7 +214,7 @@ export async function refreshGrants(
   context: GrantsContext,
   userId: string,
 ): Promise<ServiceGrants> {
-  const { io, load, live, probe, reads } = context;
+  const { io, load, passes, probe, reads } = context;
   if (load === undefined) {
     throw new TypeError("access.refresh needs auth.loadServiceAccess to reload a user's grants");
   }
@@ -250,8 +231,9 @@ export async function refreshGrants(
   const others = probe.local()
     ? undefined
     : context.broadcasts.broadcast(GRANTS_EVENT, { userId, serviceAccess });
-  applyRead(io, userId, finished);
+  countRegrant(io);
+  applyRead(context, userId, finished);
   io.to(userRoom(userId)).emit(SERVER_EVENTS.access, { serviceAccess });
-  await Promise.all([others, live?.regranted(userId)]);
+  await Promise.all([others, passes.now(userId)]);
   return serviceAccess;
 }
