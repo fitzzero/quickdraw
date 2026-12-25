@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **A sign-in fails when Google, Discord or GitHub takes longer than 10
+  seconds to answer a request.** quickdraw set no limit, so when a provider
+  hung, the person waited for minutes in front of a blank page, and a sign-in
+  that needed longer than 10 seconds for one request still worked. It now
+  lands on the sign-in page with `?error=failed`, as any failed code exchange
+  does, and the log says "Google did not answer within 10 s". The limit holds
+  for each request, its body included, and for an app's own calls of
+  `exchangeOAuthCode` and `fetchGitHubEmails`. A sign-in makes two requests,
+  with GitHub three, so a person waits on the provider for 20 seconds at most,
+  30 with GitHub. `fetch` is now called with a `signal`: an app's test that
+  compares its exact options has to allow it, and a replaced `fetch` that
+  ignores it has no limit.
+
 ### Fixed
 
 - **A call's answer reaches its caller before the frames that arrived after
