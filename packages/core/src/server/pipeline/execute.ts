@@ -37,6 +37,12 @@ export interface ExecuteCall {
   readonly signal: AbortSignal | undefined;
   /** Aborts when the call's time limit passes. A run this call starts ends with it. */
   readonly expired: AbortSignal | undefined;
+  /**
+   * When the call entered its `output` stage (`performance.now()`), 0 until
+   * then: the run a call starts sets it as it begins to check the handler's
+   * result, while the call still waits for it.
+   */
+  outputAt: number;
   /** Set when the result came from another call's run. */
   shared: boolean;
   /** Set when this call started the run, and so flushes it. */
@@ -162,7 +168,10 @@ export function execute(
       return method.handler({ input, ctx: handlerCtx, db: settings.db });
     },
     quiet: settings.warnings.enabled && kit,
-    accept: (value) => accept(settings, target, value),
+    accept: (value) => {
+      call.outputAt = performance.now();
+      return accept(settings, target, value);
+    },
   });
   call.run = run;
   if (key !== undefined) {

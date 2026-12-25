@@ -28,14 +28,15 @@ A bun workspace monorepo driven by turbo (`turbo.json`). Packages per
 packages/
 ├── core/        # @fitzzero/quickdraw-core — the framework (5.0)
 │   ├── src/         # 5.0 sources; built by tsup → dist/ (one entry per export,
-│   │                #   plus src/cli/quickdraw-docs.ts, the `quickdraw-docs` bin;
+│   │                #   plus src/cli/quickdraw-docs.ts and quickdraw-stats.ts, the two bins;
 │   │                #   src/cli/quickdraw-protocol.ts writes docs/protocol-v5.md, not built)
 │   └── test/        # e2e suite (test/e2e, fixture app test/fixtures/app.ts),
 │                    #   PGlite test schema (test/prisma), README examples (test/readme)
 ├── lint/        # @fitzzero/quickdraw-lint — oxlint plugin (plugin/, .mjs shipped
 │                #   verbatim), oxlint.base.jsonc + oxlint.template.jsonc, `quickdraw-lint`
 ├── skills/      # @fitzzero/quickdraw-skills — agent rules (rules/*.md), skills
-│                #   (skills/*/SKILL.md) and the `quickdraw-skills link` bin (bin/cli.mjs)
+│                #   (skills/*/SKILL.md), hooks (hooks/*.mjs) and the
+│                #   `quickdraw-skills link` bin (bin/cli.mjs)
 └── codemod/     # @fitzzero/quickdraw-codemod — the 4.x→5.0 codemod (ts-morph, src/ built by
                  #   tsup → dist/, the `quickdraw-codemod` bin); its tests run it on a 4.1
                  #   fixture app (test/fixtures/v4-app, snapshot in v4-app.expected) and
@@ -44,7 +45,9 @@ examples/godot/  # the GDScript reference client for protocol v5 (private worksp
                  #   published): addons/quickdraw/quickdraw_client.gd, its Node wire test
                  #   (`test`) and its Godot check (`check:godot`, CI's godot job)
 bench/           # load harness (private workspace) + bench/apps/* + committed baselines;
-                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md)
+                 #   a release tool, not a CI gate (bench/README.md, docs/benchmarks.md);
+                 #   bench/micro/ has the small scripts a card's performance gate names,
+                 #   which run core from another commit beside today's (`--base`)
 docs/rfcs/       # design records; 0003-v5.md is the 5.0 design
 docs/protocol-v5.md  # the wire specification for non-JS clients, generated from
                  #   packages/core/src/protocol/envelope.ts (`bun run protocol:sync` in
@@ -71,7 +74,8 @@ store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `createServerCaller`, cache keys, formatting), `./parser` (the JSON-only
 Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
-shared chunks (`splitting`), plus the `quickdraw-docs` bin (`src/cli/`).
+shared chunks (`splitting`), plus the `quickdraw-docs` and `quickdraw-stats`
+bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
 `./client/core` reaches no React or TanStack Query in its code or its
@@ -143,6 +147,13 @@ testing code, its client's peer links or host mode (`src/client/peer`,
 core's sources or tests, its vitest config or manifest, the lockfile, the
 root `package.json` or `tsconfig.base.json`, or the workflow.
 
+A third one, the `template` job, tries a change to shipped source on an app, on
+pull requests and on pushes to `dev`: it installs the packed packages in a clone
+of `fitzzero/quickdraw-chat` (its `dev`) and runs the template's own checks. It
+fails when one of them passes with the base commit and not with the change,
+unless the change adds an entry under `### Behavior changes` or
+`### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").
+
 ## Linting
 
 `packages/lint/oxlint.base.jsonc` is the framework's shipped lint baseline —
@@ -155,8 +166,8 @@ time, then re-tighten), exempts `**/src/client/**` from the client rules
 `no-await-void-mutate`: the framework's client is the sanctioned home of raw
 sockets and TanStack calls; these rules find client code by its imports as
 well as by path), exempts `**/src/testing/**` and bench's `**/src/drivers/**`
-from `no-raw-socket` (the test helpers and the load harness drive sockets by
-hand), exempts the framework's own `*.test.ts(x)` from
+and `**/micro/**` from `no-raw-socket` (the test helpers and the load harness
+drive sockets by hand), exempts the framework's own `*.test.ts(x)` from
 `no-nested-write` and `no-foreign-write` (they make those writes on purpose),
 and lets the README examples (`**/test/readme/**`) keep inline comments.
 oxlint matches `overrides` and `ignorePatterns` globs against paths as seen
@@ -171,7 +182,9 @@ that all quickdraw apps should get, put it in `packages/lint/oxlint.base.jsonc`
 quickdraw-chat depends on the published npm version. For local iteration,
 point the sibling checkout at this repo temporarily (e.g. `bun link`, or for
 lint-config work just extend `../quickdraw/packages/lint/oxlint.base.jsonc`), but always
-verify + commit against a published version.
+verify + commit against a published version. To try the packages on it as CI does,
+from their tarballs and in a scratch clone, run `scripts/try-template.sh`
+(`docs/releasing.md`).
 
 ## Conveyor pods
 
@@ -195,24 +208,36 @@ push to `main`: it publishes every package npm does not have at the
 repository's version (npm trusted publishing, `latest`, or `next` for a
 prerelease) and tags each `<package>-v<version>`. When that version is already
 on npm and a package's shipped source changed since its tag,
-`scripts/auto-release.sh` takes the next patch and writes it into
+`scripts/auto-release.sh` takes the next version and writes it into
 `packages/*/package.json`, `packages/core/src/version.ts` and `bun.lock` for
 the workflow to commit on `main`, so a release never waits on a bump nobody
-made. The four packages share one version (a test holds them to it), a minor
-or a major is bumped by hand on `dev`, and a change's CHANGELOG entry goes
-under `## [Unreleased]`, which the release that ships it dates. Agents never
-publish or push tags, and never bump a version except when the owner asks for
-that minor or major. The rule, the by-hand run and the one-time npm setup are
-in `docs/releasing.md`.
+made; its `carry` job then merges that commit into `dev`
+(`scripts/carry-release.sh`). The four packages share one version (a test holds
+them to it). A change's CHANGELOG entry goes under `## [Unreleased]`, which the
+release that ships it dates (while the version in the repository has no
+`core-v<version>` tag, a major bumped by hand for example, it goes under that
+version instead), and the heading decides the version: an entry under
+`### Behavior changes` makes the release a minor, anything else a patch. A patch
+changes nothing for an app: when the same app with the same input gets another
+reply, refusal, type error, lint report or default, the entry goes under
+`### Behavior changes`, a security fix's too. The words "behavior change" and
+"breaking" anywhere else stop the release (`scripts/changelog.mjs`), and so do
+the headings `### Changed`, `### Removed`, `### Deprecated`, `### Migration`
+and `### Upgrading`. An entry under `### Breaking changes` needs a major, which
+the pull request that brings it bumps by hand. CI runs the script on every pull
+request. Agents never publish or push tags, and never bump a version except when
+the owner asks for that minor or major. The rule, the by-hand run and the
+one-time npm setup are in `docs/releasing.md`.
 
 ## Domain-Specific Context
 
 The 5.0 usage guidance ships in `@fitzzero/quickdraw-skills` (`packages/skills`)
-and is linked into this repo the way consumers get it: `.claude/rules/quickdraw-*.md`
-and `.claude/skills/quickdraw-*` are committed symlinks into
+and is linked into this repo the way consumers get it: `.claude/rules/quickdraw-*.md`,
+`.claude/skills/quickdraw-*` and `.claude/hooks/no-bare-bun.mjs` (named in
+`.claude/settings.json`) are committed symlinks into
 `node_modules/@fitzzero/quickdraw-skills` (which here is `packages/skills`), made
 by `quickdraw-skills link` in `prepare`. Edit the files in `packages/skills`,
-never the links; a new rule or skill needs `quickdraw-skills link` and its new
+never the links; a new rule, skill or hook needs `quickdraw-skills link` and its new
 link committed. The rules' `paths` follow an app's layout (`apps/api/**`,
 `apps/web/**`, `packages/shared/src/contracts/**` from the repo root), which
 no file of this repo matches, so they never load here on their own (except

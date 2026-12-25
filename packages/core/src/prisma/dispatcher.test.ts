@@ -403,6 +403,47 @@ describe("qd.run and writes outside methods", () => {
 });
 
 describe("wiring", () => {
+  type Log = (db: Pick<PrismaClient, "task">) => PromiseLike<unknown>;
+
+  it.each<[string, (log: Log) => unknown]>([
+    ["returns the client's promise", (log) => log(h.db)],
+    ["awaits it", async (log) => await log(h.db)],
+    ["writes in a job", (log) => qd.run(() => log(h.db))],
+    ["writes in a transaction", (log) => h.db.$transaction(async (tx) => await log(tx))],
+  ])("writes one row a batch from an onFlush that %s, and no more", async (_, write) => {
+    const { projectId } = await h.prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+    let heard = 0;
+    const dispatcher = qd.createDispatcher({
+      services: [taskService],
+      db: h.db,
+      flushSink: sink,
+      logger: h.logger,
+      onFlush: () => {
+        heard += 1;
+        // Told of its own writes, it would never stop.
+        return heard > 20
+          ? undefined
+          : write((db) => db.task.create({ data: { projectId, title: "log" } }));
+      },
+    });
+    const { taskService: tasks } = dispatcher.caller(alice);
+    await Promise.all([
+      tasks.rename({ id: taskId, title: "a" }),
+      tasks.rename({ id: taskId, title: "b" }),
+    ]);
+    await tasks.renameInJob({ id: taskId });
+    const logged = () => h.prisma.task.count({ where: { title: "log" } });
+    await expect.poll(logged, { timeout: 4_000 }).toBe(3);
+    // Time for more, if it were told of these.
+    await new Promise((resolve) => {
+      setTimeout(resolve, 100);
+    });
+    expect(await logged()).toBe(3);
+    expect(heard).toBe(3);
+    const revs = sink.flushes.map(({ info }) => info.rev);
+    expect(revs).toEqual([...revs].sort((a, b) => a - b));
+  });
+
   it("finds the storage adapter on the tracked client, and fans a flush out to every sink", async () => {
     const second = createRecordingSink();
     const dispatcher = createDispatcher({

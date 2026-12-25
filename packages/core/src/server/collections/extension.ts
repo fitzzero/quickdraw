@@ -17,9 +17,9 @@
 // never has; `CONFLICT` for a `qd:col:sub` of a new scope on a socket that
 // holds `MAX_SCOPES_PER_SOCKET` (`subscribe.ts`); and `INTERNAL`, logged,
 // for a lookup or read that failed. No listener throws (`emit/answer.ts`).
-// When the dispatcher has `onCollectionReadStart` or `onCollectionRead`,
-// `qd:col:sub` and `qd:col:items` are measured and handed to them
-// (`reads.ts`); without either, nothing is measured.
+// When the dispatcher has `onCollectionReadStart`, `onCollectionRead` or
+// `tracing`, `qd:col:sub` and `qd:col:items` are measured and handed to them
+// (`reads.ts`); without any, nothing is measured.
 
 import { CLIENT_EVENTS } from "../../contract/names";
 import { checkKind } from "../access/kinds";

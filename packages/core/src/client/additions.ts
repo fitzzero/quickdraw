@@ -34,7 +34,7 @@
 // React-free.
 
 import type { QueryClient } from "@tanstack/react-query";
-import type { CollectionDef } from "../contract/collections";
+import { matchesFilter, type CollectionDef } from "../contract/collections";
 import type { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
 import { collectionKey } from "./keys";
@@ -243,7 +243,7 @@ export function entityScopes(
   return Object.entries(collections).flatMap(([name, def]): [string, string][] => {
     const scope = typeof def.scope === "string" ? row[def.scope] : undefined;
     const matches = Object.entries(def.where ?? {}).every(
-      ([column, value]) => Object.hasOwn(row, column) && row[column] === value,
+      ([column, value]) => Object.hasOwn(row, column) && matchesFilter(value, row[column]),
     );
     return def.item === "entity" && typeof scope === "string" && scope !== "" && matches
       ? [[name, scope]]

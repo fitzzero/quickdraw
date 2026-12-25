@@ -12,10 +12,13 @@ export class PreEncoded {
    * @param value - What the argument is.
    * @param json - Writes `JSON.stringify(value)`; called once per packet, and
    *   may throw what `JSON.stringify` throws.
+   * @param bytes - The size of that text in UTF-8 bytes, when it is known
+   *   without reading the text again. Without it the parser counts.
    */
   constructor(
     readonly value: unknown,
     readonly json: () => string,
+    readonly bytes?: () => number,
   ) {}
 
   toJSON(): unknown {

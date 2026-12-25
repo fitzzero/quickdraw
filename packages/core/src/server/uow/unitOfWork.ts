@@ -52,7 +52,7 @@ import { randomUUID } from "node:crypto";
 import { consoleLogger, errorText, type Logger } from "../../contract/logger";
 import type { RunContext, RunOptions, TouchOptions } from "../context";
 import { createDevWarnings, isQuiet, type DevWarning, type DevWarnings } from "../devWarnings";
-import { flushWrites } from "./flush";
+import { flushWrites, inObserver, outsideObserver } from "./flush";
 import { noFlushSink, type FlushSink } from "./flushSink";
 import {
   createStatementChecks,
@@ -215,6 +215,8 @@ interface TrackerState {
   warnings: DevWarnings;
   sink: FlushSink;
   ambient: WriteRecord[];
+  /** True while all of `ambient` is what an observer of flushes wrote (an app's `onFlush`). */
+  ambientObserved: boolean;
   /** Every statement counted since the tracker was created, wherever it ran. */
   issued: number;
 }
@@ -305,7 +307,9 @@ function flushAmbient(state: TrackerState): void {
     transport: "internal",
     sink: state.sink,
   };
-  void flushWrites(writes, scope, state.logger);
+  const flush = (): Promise<void> => flushWrites(writes, scope, state.logger);
+  // It runs where the first of the writes did, which speaks for the others too.
+  void (state.ambientObserved ? flush() : outsideObserver(flush));
 }
 
 function recordAmbient(state: TrackerState, writes: readonly WriteRecord[]): void {
@@ -317,7 +321,9 @@ function recordAmbient(state: TrackerState, writes: readonly WriteRecord[]): voi
       meta: { model },
     });
   }
-  if (state.ambient.length === 0) {
+  const first = state.ambient.length === 0;
+  state.ambientObserved = inObserver() && (first || state.ambientObserved);
+  if (first) {
     setImmediate(() => flushAmbient(state));
   }
   state.ambient.push(...writes);
@@ -651,6 +657,7 @@ export function createWriteTracker(options: WriteTrackerOptions = {}): WriteTrac
     attached: [],
     ...base,
     ambient: [],
+    ambientObserved: false,
     issued: 0,
   };
   const touch = (model: string, ids: readonly string[], touchOptions?: TouchOptions): void =>

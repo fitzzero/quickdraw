@@ -32,8 +32,9 @@ export default defineConfig({
     "testing/prisma": "src/testing/prisma.ts",
     "testing/client": "src/testing/client.tsx",
     "testing/mock": "src/testing/mock.ts",
-    // The `quickdraw-docs` bin (package.json `bin`), not an export.
+    // The bins (package.json `bin`), not exports.
     "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
+    "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
   },
   format: ["esm"],
   dts: true,

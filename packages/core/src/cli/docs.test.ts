@@ -221,6 +221,12 @@ describe("quickdraw-docs", () => {
           where: { archived: false },
           access: "Moderate",
         },
+        named: {
+          scope: "id",
+          item: "item",
+          order: [["id", "asc"]],
+          where: { name: { in: ["a", "b"] }, secret: { notIn: ["x", "y"] } },
+        },
       },
       streams: { log: { item: z.string(), scope: "chatId", seed: 10, access: { entry: "Read" } } },
       channels: {
@@ -244,6 +250,7 @@ describe("quickdraw-docs", () => {
       "`userId` of the `chatMember` rows whose `chatId` is the item's id; a write to those rows sends the item again to every scope that holds it",
     );
     expect(page).toContain("`archived = false`");
+    expect(page).toContain('`name in "a", "b"`, `secret not in "x", "y"`');
     expect(page).toContain("one feed per `chatId`");
     expect(page).toContain('`{ entry: "Read" }`');
     expect(page).toContain("a subscription to the row `chatId` names");

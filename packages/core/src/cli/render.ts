@@ -9,6 +9,7 @@ import {
   DEFAULT_COLLECTION_LIMIT,
   DEFAULT_COLLECTION_MAX_LIMIT,
   type CollectionDef,
+  type CollectionWhere,
 } from "../contract/collections";
 import type { AnyContract } from "../contract/defineContract";
 import type { MethodDef, MethodOutput } from "../contract/methods";
@@ -247,12 +248,24 @@ function scopeText(scope: CollectionDef["scope"]): string {
     : via;
 }
 
+/** One column of a `where`: `archived = false`, `status in "open", "doing"` or `status not in "done"`. */
+function filterText(column: string, expected: CollectionWhere[string]): string {
+  if (typeof expected !== "object" || expected === null) {
+    return `${column} = ${JSON.stringify(expected)}`;
+  }
+  const listed = (values: readonly (string | number)[]): string =>
+    values.map((value) => JSON.stringify(value)).join(", ");
+  return expected.in === undefined
+    ? `${column} not in ${listed(expected.notIn)}`
+    : `${column} in ${listed(expected.in)}`;
+}
+
 function whereText(where: CollectionDef["where"]): string | undefined {
   if (where === undefined || Object.keys(where).length === 0) {
     return undefined;
   }
   return Object.entries(where)
-    .map(([column, value]) => code(`${column} = ${JSON.stringify(value)}`))
+    .map(([column, value]) => code(filterText(column, value)))
     .join(", ");
 }
 

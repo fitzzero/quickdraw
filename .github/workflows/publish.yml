@@ -6,11 +6,13 @@ name: Publish
 #   push to main  →  scripts/auto-release.sh decides what the merge releases
 #                      · the repository's version is not on npm → publish it
 #                      · it is, and shipped source changed since its tag →
-#                        take the next patch, commit it on main, publish that
+#                        take the next minor or patch (the CHANGELOG says
+#                        which), commit it on main, publish that
 #                      · neither → nothing to publish
 #                 →  publish every package npm does not have at that version,
 #                    under `latest` (`next` for a prerelease), with provenance
 #                 →  tag the release `<package>-v<version>`
+#                 →  merge the version commit, if this run made one, into `dev`
 #
 # "Run workflow" (or `gh workflow run publish.yml --ref <ref>`) publishes one
 # package, or all four, from any ref exactly as that ref has them: no bump and
@@ -51,9 +53,9 @@ defaults:
     shell: bash
 
 jobs:
-  # What this push releases, and the version bump it needs. The only job that
-  # can write to the repository, and it builds nothing and runs no dependency
-  # code: the job that publishes keeps `contents: read`.
+  # What this push releases, and the version bump it needs. It can write to the
+  # repository, as `carry` and `tag` can, and like them it builds nothing and
+  # runs no dependency code: the job that publishes keeps `contents: read`.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -134,6 +136,7 @@ jobs:
         env:
           VERSION: ${{ steps.plan.outputs.version }}
           PREVIOUS: ${{ steps.plan.outputs.previous }}
+          SIZE: ${{ steps.plan.outputs.size }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -141,26 +144,125 @@ jobs:
           # ran), and this commit only moves version strings.
           git commit --quiet --no-verify --all \
             -m "chore(release): $VERSION" \
-            -m "No version bump landed with the change, so this release takes the next patch after $PREVIOUS (scripts/auto-release.sh, run by .github/workflows/publish.yml)."
+            -m "No version bump landed with the change, so this release takes the next $SIZE after $PREVIOUS (scripts/auto-release.sh, run by .github/workflows/publish.yml)."
           git push origin HEAD:main
           echo "Committed $VERSION on main as $(git rev-parse HEAD)."
-
-      - name: Carry the bump to dev when it fast-forwards
-        if: steps.plan.outputs.action == 'bump'
-        run: |
-          # Right after a release merge the two branches agree, so this
-          # usually lands and saves the sync. When dev has moved on it is not a
-          # fast-forward, git refuses, and the sync stays a merge as before.
-          if git push origin HEAD:dev 2> "$RUNNER_TEMP/dev-push"; then
-            echo "dev has the release commit too."
-          else
-            cat "$RUNNER_TEMP/dev-push"
-            echo "::notice::dev did not fast-forward to the release commit; merge main into dev as usual."
-          fi
 
       - name: The commit to publish
         id: head
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # Brings the version commit back to `dev`, as a merge: Conveyor merges `main`
+  # into `dev` right after a release merge, before that commit exists, so `dev`
+  # never fast-forwards to it. Nothing needs this job, so when it fails the
+  # release still publishes and tags; the run is red until somebody has
+  # brought the release back. It can't open that pull request itself (this
+  # repository does not let workflows create them), so it pushes the branch and
+  # links to the form, in the log and in an issue: a bot starts this run, so
+  # GitHub's mail about a failed one reaches nobody. scripts/carry-release.sh
+  # decides, and says why.
+  carry:
+    needs: prepare
+    if: needs.prepare.outputs.action == 'bump'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      issues: write # the issue that asks for a person
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Every branch and its history, to merge; the credentials stay, to push.
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Merge the release into dev
+        env:
+          SHA: ${{ needs.prepare.outputs.sha }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The release's own copy: the checkout moves to dev below.
+          script="$RUNNER_TEMP/carry-release.sh"
+          cp scripts/carry-release.sh "$script"
+
+          log="$RUNNER_TEMP/carry-release.log"
+          repository="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          branch="carry/$VERSION"
+          form="$repository/compare/dev...$branch?expand=1"
+
+          # tell <why> <what to do>: one issue per version. A later run for the
+          # same version comments on it, and opens it again if it was closed.
+          tell() {
+            title="Release $VERSION needs a person to bring it back to dev"
+            body="$RUNNER_TEMP/issue.md"
+            # Nothing when dev was never fetched.
+            findings="$(grep -s '^carry-release:' "$log" || true)"
+            {
+              echo "@$GITHUB_REPOSITORY_OWNER $VERSION is released, but it is not right on \`dev\` yet: $1."
+              echo
+              echo "1. $2"
+              echo "2. [Open the pull request]($form) from \`$branch\` into \`dev\`. The form is empty while the branch has nothing that \`dev\` does not."
+              echo "3. Merge it **with a merge commit, not a squash**, before the next release."
+              echo "4. Close this issue."
+              echo
+              if [ -n "$findings" ]; then
+                echo "What the job found:"
+                echo
+                printf '%s\n' "$findings" | sed 's/^/    /'
+                echo
+              fi
+              echo "[The run]($repository/actions/runs/$GITHUB_RUN_ID) · [docs/releasing.md]($repository/blob/dev/docs/releasing.md#bringing-the-release-back-to-dev)"
+            } > "$body"
+            # The list, not the search: the search index lags behind.
+            found="$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
+              --jq '.[] | select(.pull_request == null and .user.login == "github-actions[bot]") | [.number, .state, .title] | @tsv')" || return 1
+            found="$(awk -F '\t' -v title="$title" '$3 == title && !n { n = 1; print $1, $2 }' <<< "$found")"
+            if [ -z "$found" ]; then
+              gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$body"
+              return
+            fi
+            number="${found% *}"
+            if [ "${found#* }" = closed ]; then
+              gh issue reopen "$number" --repo "$GITHUB_REPOSITORY" || return 1
+            fi
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body-file "$body"
+          }
+
+          # hand_over <commit> <why> <what to do>: leaves the rest to a person.
+          hand_over() {
+            # Never forced: on a re-run somebody may have worked on it already.
+            if ! git push origin "$1:refs/heads/$branch"; then
+              echo "::warning::$branch was not pushed. If it exists already, it is as somebody left it."
+            fi
+            # Before the issue: the log has the link also when gh hangs.
+            echo "::error::$VERSION is not right on dev: $2. $3 Then open the pull request, and merge it with a merge commit, not a squash: $form"
+            if ! tell "$2" "$3"; then
+              echo "::warning::The issue about this could not be written."
+            fi
+            exit 1
+          }
+
+          for attempt in 1 2 3; do
+            git fetch --quiet origin +refs/heads/dev:refs/remotes/origin/dev || continue
+            git checkout --quiet --force -B dev origin/dev
+            status=0
+            bash "$script" "$SHA" "$VERSION" 2>&1 | tee "$log" || status=$?
+            case "$status" in
+              0) ;;
+              3) hand_over "$SHA" "it conflicts with dev" "Merge dev into $branch and solve the conflict there. Entries that $VERSION did not ship with go under Unreleased." ;;
+              4) hand_over HEAD "its changelog section is not the one that shipped" "On $branch, move the extra lines under Unreleased, and put the missing ones back. A line that is listed as both, in two wordings, was corrected on dev: leave it as it is." ;;
+              *) hand_over "$SHA" "scripts/carry-release.sh could not run" "Read the log of the run, then merge dev into $branch." ;;
+            esac
+            if git push origin HEAD:refs/heads/dev; then
+              echo "dev has $VERSION."
+              exit 0
+            fi
+            echo "dev did not take the push (attempt $attempt of 3)."
+          done
+          hand_over "$SHA" "dev could not be fetched, or refused the push, three times" "Read the reason in the log of the run, then merge dev into $branch."
 
   # Publishes every chosen package npm does not have at that version, so a
   # re-run, or a release whose publish half failed, picks up what is missing

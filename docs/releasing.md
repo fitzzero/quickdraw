@@ -15,14 +15,15 @@ feature branch: none of them reach npm.
 packages' version (they share one, the framework's) and the registry:
 
 - **The version in the repository is not on npm.** That is the release:
-  publish it. Somebody bumped it deliberately — a patch with its CHANGELOG
-  entry, a minor, a major.
+  publish it, as it is. Somebody bumped it by hand, or an earlier publish
+  failed.
 - **It is on npm, and a package's shipped source changed since the
   `core-v<version>` tag of that release.** Nobody bumped, so the script does,
-  by the patch: it writes the new version into `packages/*/package.json`,
-  `packages/core/src/version.ts` and `bun.lock`, dates the CHANGELOG's
-  `## [Unreleased]` heading if there is one, and the workflow commits that on
-  `main` before publishing it.
+  to the next minor or patch, whichever the CHANGELOG asks for
+  ([below](#releasing-a-version)). It writes the new version into
+  `packages/*/package.json`, `packages/core/src/version.ts` and `bun.lock`,
+  dates the CHANGELOG's `## [Unreleased]` heading if there is one, and the
+  workflow commits that on `main` before publishing it.
 - **It is on npm and nothing shipped changed.** Nothing to publish.
 
 Then the workflow publishes every package npm does not already have at that
@@ -32,11 +33,28 @@ against; nothing is triggered by them.
 
 Every step asks the registry, so the whole thing is idempotent: re-running a
 run, or pushing to `main` again, publishes only what is missing. A release
-whose publish half failed is finished by the next push to `main`.
+whose publish half failed is finished by the next push to `main`. While a
+version is committed but not on npm yet, the entry of the fix goes under that
+version and not under `## [Unreleased]`, because the next push publishes that
+version as it is. The script refuses to publish such a version:
+
+- while `## [Unreleased]` has entries, or the changelog has a section for a
+  newer version: what stands there would ship too, under the wrong heading;
+- when it is a patch and its own section says that something changes for apps:
+  bump it to the next minor by hand;
+- when it is no major and its own section has a breaking change: bump it to the
+  next major by hand;
+- when it is no major and its own section has a heading that decides no version,
+  such as `### Changed` ([below](#releasing-a-version)).
+
+It also refuses to run when npm doesn't show a version whose `core-v<version>`
+tag exists. That version is out, and npm can take a few minutes to show it: run
+the workflow again.
 
 **Shipped source** is what npm hands a consumer, by each package's `files`
-list: `packages/core/src`, `packages/lint/plugin`, `bin` and the two
-`oxlint.*.jsonc`, `packages/skills/rules`, `skills` and `bin`,
+list ([`scripts/shipped-source.sh`](../scripts/shipped-source.sh) has it):
+`packages/core/src`, `packages/lint/plugin`, `bin` and the two
+`oxlint.*.jsonc`, `packages/skills/rules`, `skills`, `hooks` and `bin`,
 `packages/codemod/src` and `bin`, and the four manifests. Tests, `dist`, and
 Markdown are not — except under `packages/skills`, whose rules and skills
 _are_ Markdown. So a docs change, a test, a benchmark, the Godot example or a
@@ -44,27 +62,99 @@ workflow never cuts a release on its own; a change to the published code
 always does.
 
 To see what a push would do before making it, run the script. It never
-reaches the network, so it is told whether the version is published:
+reaches the network, so it takes a version with a `core-v` tag as published:
 
 ```bash
-bash scripts/auto-release.sh              # as if the version were unpublished
-bash scripts/auto-release.sh --published  # as if it were already on npm
+bash scripts/auto-release.sh --by-tag
 ```
+
+The workflow asks npm instead, and passes `--published` or nothing.
 
 ## Releasing a version
 
-For a patch, there is nothing to do: write the change, merge `dev` into `main`,
-and the patch publishes itself. Write the entry under a `## [Unreleased]`
-heading in `CHANGELOG.md` and the release puts the version and the date on it.
+Write the change, with its entry under `## [Unreleased]` in `CHANGELOG.md`, and
+merge `dev` into `main`. The release takes its version from the headings of
+that section, and puts the version and the date on it.
+[`scripts/changelog.mjs`](../scripts/changelog.mjs) reads them. After 5.1.6:
 
-For a **minor or a major**, bump it yourself on `dev` — the machine only ever
-takes the patch:
+| What `## [Unreleased]` has                                                                          | Next version                               |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| An entry under `### Behavior changes`                                                               | 5.2.0                                      |
+| An entry under `### Breaking changes`                                                               | None: the script stops and says what to do |
+| An entry under `### Changed`, `### Removed`, `### Deprecated`, `### Migration…` or `### Upgrading…` | None: the script stops and says what to do |
+| Anything else                                                                                       | 5.1.7                                      |
+
+An entry is a line that starts with `- `. **A patch means that nothing changes
+for an app**, so an app can take every patch without reading it. An entry goes
+under `### Behavior changes` when, for the same app and the same input:
+
+- a call, reply, frame or refusal differs;
+- code that compiled no longer does;
+- lint, or another check the packages ship, reports something it didn't before;
+- start-up refuses something it accepted;
+- a default changes;
+- a log line or field that a log search or an alert may rely on changes.
+
+Two lines need judgement:
+
+- **A fix or a behaviour change?** A fix is a patch when an app that was written
+  by the documents notices nothing, except that something works now. The
+  codemod's fix for an inline `import("./x.js")` type was one (5.1.1). The admin
+  kit's `staleTime: 0` was a behaviour change (5.1.3): it fixed stale rows, and
+  every admin screen reads more often since.
+- **A behaviour change or a breaking one?** It's breaking when something that
+  apps use is gone or renamed, or when stored data or older clients no longer
+  fit. `AdminSetACLPayload` in place of `AdminSetEntryACLPayload` was breaking
+  (4.0.0). A check that got stricter is a behaviour change:
+  `socketOptions.retries` is a `TypeError` since 5.1.4.
+
+A security fix gets no exception. One that has to refuse something an app may
+rely on is a minor, and its entry says so. A new feature that changes nothing
+for existing apps stays a patch. That bends semantic versioning on purpose: the
+number answers the one question an app has, "do I need to look?"
+
+**The script stops when the changelog says that something changes for apps and it
+can't tell what that decides.** It names the lines. It stops when the words
+"behavior change", "behavioral change" or "breaking" stand anywhere else than
+under those headings, in an entry under `### Server` for example, and when what
+stands under them isn't an entry. When nothing changes for an app, say it in
+other words.
+
+`### Changed`, `### Removed`, `### Deprecated`, `### Migration` and
+`### Upgrading` stop it for the same reason: they say that something changes, and
+not whether it does for an app. Put the entry under `### Behavior changes` or
+`### Breaking changes` when it does, and under the part it is about when it
+doesn't, `### Server` for example. Only a major or a prerelease may have such a
+heading.
+
+It also stops on a second `## [Unreleased]`, on one that is written differently,
+and on a section for a version that is newer than the packages'.
+
+**It can't see a change that is described in other words**, and takes a patch
+for it. CI finds one that needs work in the template
+([below](#trying-a-change-on-the-template)). The reviewer of a pull request looks
+for the others: what #185 changed for apps stood under `### Server` without those
+words, and only a reviewer found it.
+
+CI runs the script on every pull request (`--by-tag`), so what it refuses fails
+there, before the release. While a release is running, its version can be on
+`dev` for some minutes without its tag. A pull request that fails then says so:
+run its check again once the tag exists. A clone without tags gets the same
+message: run `git fetch --tags`.
+
+For a **major**, bump it yourself on `dev`, in the pull request that brings the
+breaking change: once such an entry is on `dev` without the bump, every pull
+request fails. A minor can be bumped this way too, when it should be one
+although nothing changes for an app:
 
 1. Set the same new version in all four `packages/*/package.json`, in
    `packages/core/src/version.ts`, and in `bun.lock` (`bun install` writes it),
-   and head the CHANGELOG entry with it. A test holds the four manifests to one
-   version and `QUICKDRAW_VERSION` to core's, so a half-done bump fails CI.
-2. For a **major**, widen `packages/codemod`'s devDependencies on core and
+   and change the CHANGELOG's heading `## [Unreleased]` to `## [6.0.0]`, with
+   everything that stands under it. **Until that version is out, every entry goes
+   under `## [6.0.0]`**, and there is no `## [Unreleased]`. A test holds the four
+   manifests to one version and `QUICKDRAW_VERSION` to core's, so a half-done
+   bump fails CI.
+2. For a major, widen `packages/codemod`'s devDependencies on core and
    lint (`^5.0.0`): bun links them to the workspace packages only while the
    range matches, and npm ships the manifest as it is.
 3. Merge to `main`. The version is not on npm, so it publishes as it is.
@@ -72,12 +162,123 @@ takes the patch:
 A prerelease (`5.1.0-rc.1`) is never bumped by machine: publish it, and the one
 after it, by bumping on `dev` as above. It goes out under `next` (below).
 
-The bump the workflow commits is pushed to `main`, and to `dev` as well when
-that is a fast-forward — right after a release merge it usually is, which saves
-the sync; when `dev` has moved on, merge `main` into `dev` as usual. A commit
-pushed with `GITHUB_TOKEN` starts no workflow run, so that commit gets no CI of
-its own (and cannot start a second release); it only moves version strings, and
-the publish job's install and build are the only check it gets before npm.
+For a **hotfix** that can't wait for what is on `dev`, branch from `main` and
+merge the pull request into `main`, with the entry under `## [Unreleased]`. That
+ships a patch with the fix alone, or a minor when the fix changes behaviour, by
+the same table. The `carry` job then brings it to `dev`. When `dev` has entries
+of its own under `## [Unreleased]`, the two changelogs conflict there, and the
+job asks for a person (next section): keep the hotfix under its version, and
+`dev`'s entries under `## [Unreleased]`.
+
+The bump the workflow commits is pushed to `main`, and starts no workflow run,
+because `GITHUB_TOKEN` pushed it. So that commit gets no CI of its own (and
+cannot start a second release); it only moves version strings and a changelog
+heading, and the publish job's install and build are the only check it gets
+before npm.
+
+## Trying a change on the template
+
+CI tries every change to shipped source on an app before it merges. The
+`template` job of `.github/workflows/ci.yml` packs the four packages as npm
+would, installs them in a clone of the template (the public
+`fitzzero/quickdraw-chat`, its `dev`) and runs the template's own `check`,
+`knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
+change that reaches no package, to documents or tests for example, skips it.
+
+A step is red when it fails twice in a row, so a test that fails by chance does
+not count. A red step then runs in a second clone, with the packages of the
+commit the change goes on. That tells whether this change did it:
+
+| With the change | With its base | An entry for apps | The job                                                                                     |
+| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
+| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
+| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+
+An entry for apps is one that the change adds, or adds to, under
+`### Behavior changes` or `### Breaking changes`. The size of the next version
+wouldn't do: as soon as one behaviour change waits for its release, the next
+version is a minor, and nothing would ever fail.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't, or
+put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
+is in the job's log. The job's artifact `template-logs` has what every step
+printed, with the base too.
+
+Two things pass it:
+
+- **A second break in a step that is red with the base too.** It only shows in the
+  log. That lasts until the template has taken the release that made the step red.
+- **What the template doesn't use or doesn't test.** It is one app.
+
+To run it by hand, use a scratch clone, because the script rewrites the clone's
+manifests, lockfile and generated files:
+
+```bash
+work="$(mktemp -d)"
+git clone --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git "$work/template"
+bash scripts/pack-packages.sh . "$work/tarballs"
+bash scripts/try-template.sh "$work/template" "$work/tarballs"
+```
+
+It prints a line for each step, such as `check ok 63` (seconds), and what the steps
+print goes to `$work/tarballs/logs`. After another change, run the last two lines
+again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
+that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
+two at once.
+
+## Bringing the release back to `dev`
+
+The workflow's `carry` job then merges that commit into `dev`, with
+[`scripts/carry-release.sh`](../scripts/carry-release.sh), so `dev` is at the
+released version and has the release's changelog heading. It is a merge commit,
+`chore(release): bring <version> back to dev`: Conveyor merges `main` into
+`dev` seconds after a release merge, before the bump exists, so `dev` never
+fast-forwards to it. A release bumped by hand, or a run by hand, commits
+nothing and skips the job.
+
+**A card that was in progress during the release needs a look at its changelog
+entry.** Its branch still has the entry under `## [Unreleased]`, or under what
+was the newest version, and when it merges into `dev` after `carry` ran, the
+entry can land under the released version, without a conflict. Move such an
+entry under a new `## [Unreleased]`. `scripts/auto-release.sh` checks this, in
+CI and at the next release: it compares the number of entries under every
+released version with the number at its `core-v<version>` tag, and when there are
+more, it stops and names the ones the tag doesn't have. (A release that shipped
+without a section of its own, as 5.1.6 did, isn't compared.) An entry that did
+ship and was forgotten, or split in two, stops it too: make it an indented line
+of an entry that is there.
+
+Nothing waits for `carry`. When it fails, the release is published and tagged
+all the same, and the run is red because one of these needs a person:
+
+- **The merge conflicts**, for example because `dev` was bumped by hand in the
+  meantime, or a card changed a line beside a version. The job pushes
+  `carry/<version>` at the release commit. Resolve the conflict there.
+- **`dev`'s changelog section for the release isn't the one that shipped.** The
+  log lists the lines. The job pushes the merge as `carry/<version>`; correct
+  the section there. It also compares when `dev` has the release commit already.
+  - Extra lines: a card reached `dev` after the release was cut, with its entry
+    under the `## [Unreleased]` heading that the release dated. Move the entry
+    under a new `## [Unreleased]`.
+  - Missing lines: a card that shipped was taken back on `dev` in between, and
+    its entry with it. Put the entry back, and write one about taking the change
+    back under `## [Unreleased]`.
+  - A line that is listed as both, in two wordings, was corrected on `dev` after
+    the release. Leave it as it is.
+- **`dev` couldn't be fetched, or refused the push, three times**, for example
+  because of a new branch rule. The job pushes `carry/<version>` at the release
+  commit.
+
+The job then opens an issue that says what to do and mentions the repository's
+owner, because a bot starts the run and GitHub's mail about a failed one goes
+to the bot. There is one issue per version: a second run comments on it, and
+opens it again if it was closed. The issue and the job's error link to the form
+that opens the pull request into `dev` (this repository doesn't let workflows
+create pull requests). **Merge that pull request with a merge commit, not a
+squash.** After a squash `dev` has the release's content without its commit, so
+git applies the release's new heading once more at the next release: it dates
+`dev`'s next `## [Unreleased]` with the old version, without a conflict.
 
 ## Packages and tags
 
@@ -137,6 +338,10 @@ refuses the run unless that ref's `package.json` is at it. From a terminal:
 ```bash
 gh workflow run publish.yml --ref main -f package=core -f version=5.0.2
 ```
+
+**Nothing checks the changelog here**, so this also publishes what a push to
+`main` refused, a behaviour change as a patch for example. After a refusal,
+correct the changelog and merge that instead.
 
 A version already on npm is skipped, so a run by hand can never republish or
 clobber anything, and re-running one is safe.

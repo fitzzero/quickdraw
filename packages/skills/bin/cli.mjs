@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// quickdraw-skills: links this package's agent rules and skills into a
+// quickdraw-skills: links this package's agent rules, skills and hooks into a
 // consumer repo's `.claude/` as relative symlinks, the way
 // `@rallycry/conveyor-skills` links its skills:
 //
 //   .claude/skills/<name>     -> node_modules/@fitzzero/quickdraw-skills/skills/<name>
 //   .claude/rules/<name>.md   -> node_modules/@fitzzero/quickdraw-skills/rules/<name>.md
+//   .claude/hooks/<name>.mjs  -> node_modules/@fitzzero/quickdraw-skills/hooks/<name>.mjs
+//
+// A linked hook runs only once the repo's own `.claude/settings.json` names it:
+// this command never edits settings.
 //
 // Claude Code follows symlinks there and skips broken ones, so the links are
 // safe to commit: they are dead on a fresh clone and come alive at the first
@@ -14,15 +18,15 @@
 //   quickdraw-skills link           create or refresh the links, prune stale ones (the default)
 //   quickdraw-skills link --check   change nothing; exit 1 when a link is missing, stale or dangling
 //   quickdraw-skills link --check --strict
-//                                   also exit 1 when a rule or skill is not linked because a file,
+//                                   also exit 1 when a rule, skill or hook is not linked because a file,
 //                                   another package's link or a symlinked .claude holds its place
 //
 // Only links this package owns (their target has the path segments
-// `@fitzzero/quickdraw-skills/skills/` or `@fitzzero/quickdraw-skills/rules/`,
-// or lands in this package's directory) are ever replaced or pruned. A real
+// `@fitzzero/quickdraw-skills/<kind>/`, with `skills`, `rules` or `hooks` as the
+// kind, or lands in this package's directory) are ever replaced or pruned. A real
 // file or directory, and another package's link, are left alone with a
-// warning, even when they take the name of one of this package's rules or
-// skills: that is how an app keeps its own version of one. `--check --strict`
+// warning, even when they take the name of one of this package's rules,
+// skills or hooks: that is how an app keeps its own version of one. `--check --strict`
 // counts each of them as a problem, for a repo that keeps no copies of its own.
 //
 // Links are only written into real directories of the repo: when `.claude`
@@ -56,22 +60,25 @@ const PACKAGE = "@fitzzero/quickdraw-skills";
 
 const USAGE = `Usage: quickdraw-skills link [--check] [--strict]
 
-  link            link this package's rules into .claude/rules and its skills
-                  into .claude/skills of the project that installs the package
-                  (the nearest package.json above the working directory with
+  link            link this package's rules into .claude/rules, its skills into
+                  .claude/skills and its hooks into .claude/hooks of the
+                  project that installs the package (the nearest package.json
+                  above the working directory with
                   node_modules/@fitzzero/quickdraw-skills), and prune links to
-                  rules or skills it no longer ships
+                  rules, skills or hooks it no longer ships; a hook runs only
+                  once .claude/settings.json names it, which this never edits
   link --check    change nothing; exit 1 when a link is missing, stale or dangling
   link --check --strict
-                  also exit 1 when a rule or skill is not linked because a
+                  also exit 1 when a rule, skill or hook is not linked because a
                   real file or directory, another package's link, or a
                   symlinked .claude or .claude/<kind> holds its place
 `;
 
-/** The two kinds of entry this package links: skill directories and rule files. */
+/** The kinds of entry this package links: skill directories, rule files and hook scripts. */
 const KINDS = [
   { name: "skills", isEntry: (entry) => entry.isDirectory() },
   { name: "rules", isEntry: (entry) => entry.isFile() && entry.name.endsWith(".md") },
+  { name: "hooks", isEntry: (entry) => entry.isFile() && entry.name.endsWith(".mjs") },
 ];
 
 function warn(message) {
@@ -370,8 +377,18 @@ for (const plan of KINDS.map(planKind)) {
   pruneKind(plan);
 }
 
-const counts = plans.map((plan) => `${plan.names.length} ${plan.kind}`).join(" and ") || "nothing";
-const aside = leftAlone.length === 0 ? "" : `; ${leftAlone.join(" and ")} left alone`;
+/** `items` as prose: "a", "a and b", "a, b and c". */
+function list(items) {
+  return items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+}
+
+/** `1 hook`, `4 rules`: how many entries a plan links. */
+function count({ names, kind }) {
+  return `${names.length} ${names.length === 1 ? kind.slice(0, -1) : kind}`;
+}
+
+const counts = list(plans.map(count)) || "nothing";
+const aside = leftAlone.length === 0 ? "" : `; ${list(leftAlone)} left alone`;
 if (check) {
   const failures = [];
   if (tally.problems > 0) {
@@ -379,7 +396,7 @@ if (check) {
   }
   if (tally.overrides > 0) {
     failures.push(
-      `${tally.overrides} rule(s) or skill(s) left alone (--strict): remove what holds their place, then run 'quickdraw-skills link'`,
+      `${tally.overrides} rule(s), skill(s) or hook(s) left alone (--strict): remove what holds their place, then run 'quickdraw-skills link'`,
     );
   }
   if (failures.length > 0) {

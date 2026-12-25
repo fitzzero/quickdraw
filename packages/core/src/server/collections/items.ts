@@ -3,7 +3,7 @@
 // scope: collections have no per-subscriber field tiers, so a field the
 // contract's `fields` reserves for a level above the collection's `access` is
 // left out of every item and patch. Membership is the declared scope plus the
-// equality filter `where`, read from a row's values.
+// filter `where`, read from a row's values.
 //
 // `qd:col:items` (section 7.4) loads items by id: a client holding a scope's
 // index asks for the members it shows. The read applies the scope and
@@ -11,6 +11,7 @@
 // filter for the subscriber (`selfAccess.ts`), so an id that is not a member
 // the subscriber may read is simply absent from the answer.
 
+import { matchesFilter, type CollectionWhere } from "../../contract/collections";
 import type { Revision } from "../../protocol/envelope";
 import type { AccessFilter } from "../access/policy";
 import { pickKeys, projectRow } from "../emit/projection";
@@ -58,11 +59,18 @@ export function membershipColumns(collection: ServiceCollection): readonly strin
   return collection.scope.kind === "column" ? [collection.scope.column, ...where] : where;
 }
 
-/** True when `values` match the collection's `where`. */
-export function matchesWhere(collection: ServiceCollection, values: Values): boolean {
-  return Object.entries(collection.where).every(
-    ([column, expected]) => values[column] === expected,
-  );
+/**
+ * True when `values` match the collection's `where`. It runs up to three
+ * times per changed row and collection, hence a loop: `every` over the
+ * entries is measurably slower (`bench/micro/membership.mts`).
+ */
+export function matchesWhere({ where }: Pick<ServiceCollection, "where">, values: Values): boolean {
+  for (const column of Object.keys(where)) {
+    if (!matchesFilter(where[column] as CollectionWhere[string], values[column])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**

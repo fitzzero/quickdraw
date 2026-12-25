@@ -32,6 +32,10 @@ bun run format:check
 Husky runs `format:check` before each commit and `typecheck` plus `lint`
 before each push. It does not run the tests, so run them yourself.
 
+CI also tries a change to the packages on the template, `quickdraw-chat`. When its
+`template` job fails, the change needs work in an app
+([docs/releasing.md](docs/releasing.md#trying-a-change-on-the-template)).
+
 Always use `bun run <script>`, never bare `bun <script>`. Bare `bun test` and
 `bun build` invoke bun's own tools instead of the package.json scripts. Never
 use npm or pnpm to install.
@@ -42,5 +46,8 @@ Conventional commits: `feat:`, `fix:`, `docs:`, `refactor:`, `chore:`.
 
 ## Publishing
 
-The owner publishes. Do not bump versions for release, push tags or run
-`npm publish` in a pull request.
+The owner publishes. Do not push tags or run `npm publish`, and do not bump
+versions in a pull request, with one exception: the one that brings a breaking
+change bumps the major, once the owner decided on it. Write a CHANGELOG entry
+under `## [Unreleased]`: its heading decides the version of the next release
+([docs/releasing.md](docs/releasing.md#releasing-a-version)).

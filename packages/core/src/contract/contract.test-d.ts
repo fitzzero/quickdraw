@@ -680,6 +680,80 @@ describe("collections that fail to compile", () => {
     });
   });
 
+  test("a where filter of several values takes values of the column's type", () => {
+    const finished = ["done"] as const;
+    defineContract("lists", {
+      entity: taskSchema,
+      collections: {
+        a: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { status: { notIn: ["done"] }, ordinal: { in: [1, 2] } },
+        },
+        b: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { status: { notIn: finished }, assigneeId: { in: ["u1"] }, archived: false },
+        },
+      },
+    });
+  });
+
+  test("a where filter of several values on an unknown column or with a wrong value in its list", () => {
+    defineContract("listsWrong", {
+      entity: taskSchema,
+      collections: {
+        a: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          // @ts-expect-error -- state is not a field of the entity
+          where: { state: { in: ["todo"] } },
+        },
+        b: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          // @ts-expect-error -- "dnoe" is not a status
+          where: { status: { notIn: ["doing", "dnoe"] } },
+        },
+        c: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          // @ts-expect-error -- ordinal is a number
+          where: { ordinal: { in: ["1"] } },
+        },
+      },
+    });
+    defineContract("listsNull", {
+      entity: taskSchema,
+      // @ts-expect-error -- a list holds strings and numbers, never null
+      collections: {
+        d: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { assigneeId: { in: ["u1", null] } },
+        },
+      },
+    });
+    defineContract("listsBoth", {
+      entity: taskSchema,
+      // @ts-expect-error -- one operator per column
+      collections: {
+        e: {
+          scope: "projectId",
+          item: "entity",
+          order: [["id", "asc"]],
+          where: { status: { in: ["todo"], notIn: ["done"] } },
+        },
+      },
+    });
+  });
+
   test("collection names that clash, unknown options, and no entity", () => {
     defineContract("names", {
       entity: taskSchema,

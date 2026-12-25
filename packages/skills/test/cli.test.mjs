@@ -1,7 +1,7 @@
 // Tests of `quickdraw-skills link` (run with `node --test`). Each test builds
 // a throwaway repo with a copy of this package installed where a consumer's
 // install puts it, `node_modules/@fitzzero/quickdraw-skills`, and runs the
-// copy's CLI there, so a test can remove a rule or skill from "the package"
+// copy's CLI there, so a test can remove a rule, skill or hook from "the package"
 // without touching this one.
 
 import assert from "node:assert/strict";
@@ -32,6 +32,7 @@ const RULES = [
   "quickdraw-services.md",
   "quickdraw-testing.md",
 ];
+const HOOKS = ["no-bare-bun.mjs"];
 const INSTALLED = "../../node_modules/@fitzzero/quickdraw-skills";
 
 const repos = [];
@@ -45,7 +46,7 @@ after(() => {
 function installInto(root) {
   writeFileSync(join(root, "package.json"), "{}\n");
   const installed = join(root, "node_modules", "@fitzzero", "quickdraw-skills");
-  for (const part of ["bin", "skills", "rules", "package.json"]) {
+  for (const part of ["bin", "skills", "rules", "hooks", "package.json"]) {
     cpSync(join(packageDir, part), join(installed, part), { recursive: true });
   }
   return { root, installed, cli: join(installed, "bin", "cli.mjs") };
@@ -83,12 +84,13 @@ function linksIn(repo, kind) {
 }
 
 describe("quickdraw-skills link", () => {
-  it("ships the documented rules and skills", () => {
+  it("ships the documented rules, skills and hooks", () => {
     assert.deepEqual(readdirSync(join(packageDir, "skills")).sort(), SKILLS);
     assert.deepEqual(readdirSync(join(packageDir, "rules")).sort(), RULES);
+    assert.deepEqual(readdirSync(join(packageDir, "hooks")).sort(), HOOKS);
   });
 
-  it("links every skill and rule as a relative link into the installed package", () => {
+  it("links every skill, rule and hook as a relative link into the installed package", () => {
     const repo = createRepo();
     const result = run(repo, ["link"]);
     assert.equal(result.status, 0, result.stderr);
@@ -100,6 +102,12 @@ describe("quickdraw-skills link", () => {
       linksIn(repo, "rules"),
       RULES.map((name) => [name, `${INSTALLED}/rules/${name}`]),
     );
+    assert.deepEqual(
+      linksIn(repo, "hooks"),
+      HOOKS.map((name) => [name, `${INSTALLED}/hooks/${name}`]),
+    );
+    // Naming a hook in the settings is the repo's to do.
+    assert.equal(existsSync(join(repo.root, ".claude", "settings.json")), false);
     for (const name of RULES) {
       assert.equal(
         readFileSync(join(repo.root, ".claude", "rules", name), "utf8"),
@@ -109,18 +117,21 @@ describe("quickdraw-skills link", () => {
     assert.ok(
       existsSync(join(repo.root, ".claude", "skills", "quickdraw-new-service", "SKILL.md")),
     );
-    assert.match(result.stdout, /3 skills and 4 rules in \.claude \(7 updated, 0 pruned\)/);
+    assert.match(result.stdout, /3 skills, 4 rules and 1 hook in \.claude \(8 updated, 0 pruned\)/);
   });
 
   it("changes nothing when run again", () => {
     const repo = createRepo();
     run(repo, ["link"]);
-    const before = [linksIn(repo, "skills"), linksIn(repo, "rules")];
+    const before = ["skills", "rules", "hooks"].map((kind) => linksIn(repo, kind));
     const again = run(repo, ["link"]);
     assert.equal(again.status, 0, again.stderr);
     assert.match(again.stdout, /\(0 updated, 0 pruned\)/);
     assert.doesNotMatch(again.stdout, /^linked /m);
-    assert.deepEqual([linksIn(repo, "skills"), linksIn(repo, "rules")], before);
+    assert.deepEqual(
+      ["skills", "rules", "hooks"].map((kind) => linksIn(repo, kind)),
+      before,
+    );
   });
 
   it("finds the repo root from a subdirectory", () => {
@@ -219,23 +230,27 @@ describe("quickdraw-skills link, beside other entries", () => {
     assert.equal(run(repo, ["link", "--check"]).status, 0);
   });
 
-  it("prunes the links of a skill and a rule the package no longer ships", () => {
+  it("prunes the links of a skill, a rule and a hook the package no longer ships", () => {
     const repo = createRepo();
     run(repo, ["link"]);
     rmSync(join(repo.installed, "skills", "quickdraw-migrate-v5"), { recursive: true });
     rmSync(join(repo.installed, "rules", "quickdraw-testing.md"));
+    rmSync(join(repo.installed, "hooks", "no-bare-bun.mjs"));
 
     const check = run(repo, ["link", "--check"]);
     assert.equal(check.status, 1);
     assert.match(check.stderr, /\.claude\/skills\/quickdraw-migrate-v5 points to a skills entry/);
     assert.match(check.stderr, /\.claude\/rules\/quickdraw-testing\.md points to a rules entry/);
+    assert.match(check.stderr, /\.claude\/hooks\/no-bare-bun\.mjs points to a hooks entry/);
 
     const result = run(repo, ["link"]);
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /^pruned \.claude\/skills\/quickdraw-migrate-v5$/m);
     assert.match(result.stdout, /^pruned \.claude\/rules\/quickdraw-testing\.md$/m);
+    assert.match(result.stdout, /^pruned \.claude\/hooks\/no-bare-bun\.mjs$/m);
     assert.equal(isLink(join(repo.root, ".claude", "skills", "quickdraw-migrate-v5")), false);
     assert.equal(isLink(join(repo.root, ".claude", "rules", "quickdraw-testing.md")), false);
+    assert.equal(isLink(join(repo.root, ".claude", "hooks", "no-bare-bun.mjs")), false);
     assert.equal(run(repo, ["link", "--check"]).status, 0);
   });
 });
@@ -283,7 +298,7 @@ describe("quickdraw-skills link, owning links", () => {
 describe("quickdraw-skills link, through a symlinked .claude", () => {
   // The review's linker case: relative links written through a symlinked
   // directory land in the directory it points to and resolve against it.
-  it("leaves a symlinked .claude/skills alone, writes nothing through it, and links the rules", () => {
+  it("leaves a symlinked .claude/skills alone, writes nothing through it, and links the rest", () => {
     const repo = createRepo();
     const shared = mkdtempSync(join(tmpdir(), "quickdraw-skills-shared-"));
     repos.push(shared);
@@ -297,15 +312,18 @@ describe("quickdraw-skills link, through a symlinked .claude", () => {
     assert.equal(linksIn(repo, "rules").length, RULES.length);
     assert.match(
       result.stdout,
-      /4 rules in \.claude \(4 updated, 0 pruned\); \.claude\/skills left alone/,
+      /4 rules and 1 hook in \.claude \(5 updated, 0 pruned\); \.claude\/skills left alone/,
     );
 
     const check = run(repo, ["link", "--check"]);
     assert.equal(check.status, 0, check.stderr);
-    assert.match(check.stdout, /4 rules linked and up to date; \.claude\/skills left alone/);
+    assert.match(
+      check.stdout,
+      /4 rules and 1 hook linked and up to date; \.claude\/skills left alone/,
+    );
   });
 
-  it("leaves both kinds alone when .claude itself is a symlink", () => {
+  it("leaves every kind alone when .claude itself is a symlink", () => {
     const repo = createRepo();
     const shared = mkdtempSync(join(tmpdir(), "quickdraw-skills-shared-"));
     repos.push(shared);
@@ -315,6 +333,7 @@ describe("quickdraw-skills link, through a symlinked .claude", () => {
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stderr, /\.claude is a symlink .*this package's skills/);
     assert.match(result.stderr, /\.claude is a symlink .*this package's rules/);
+    assert.match(result.stderr, /\.claude is a symlink .*this package's hooks/);
     assert.deepEqual(readdirSync(shared), []);
   });
 });
@@ -325,18 +344,32 @@ describe("quickdraw-skills link --check", () => {
     run(repo, ["link"]);
     const result = run(repo, ["link", "--check"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /3 skills and 4 rules linked and up to date/);
+    assert.match(result.stdout, /3 skills, 4 rules and 1 hook linked and up to date/);
   });
 
   it("reports missing links without creating them", () => {
     const repo = createRepo();
     const result = run(repo, ["link", "--check"]);
     assert.equal(result.status, 1);
-    for (const name of [...SKILLS, ...RULES]) {
+    for (const name of [...SKILLS, ...RULES, ...HOOKS]) {
       assert.match(result.stderr, new RegExp(`${name.replace(".", "\\.")} is missing`));
     }
-    assert.match(result.stderr, /7 link\(s\) out of date: run 'quickdraw-skills link'/);
+    assert.match(result.stderr, /8 link\(s\) out of date: run 'quickdraw-skills link'/);
     assert.equal(existsSync(join(repo.root, ".claude")), false);
+  });
+
+  it("reports a missing hook link, which link restores", () => {
+    const repo = createRepo();
+    run(repo, ["link"]);
+    const link = join(repo.root, ".claude", "hooks", "no-bare-bun.mjs");
+    rmSync(link);
+
+    const check = run(repo, ["link", "--check"]);
+    assert.equal(check.status, 1);
+    assert.match(check.stderr, /link \.claude\/hooks\/no-bare-bun\.mjs is missing/);
+    assert.match(check.stderr, /1 link\(s\) out of date/);
+    assert.equal(run(repo, ["link"]).status, 0);
+    assert.equal(readlinkSync(link), `${INSTALLED}/hooks/no-bare-bun.mjs`);
   });
 
   it("reports a stale link, which link repoints", () => {
@@ -384,7 +417,7 @@ describe("quickdraw-skills link --check --strict", () => {
     run(repo, ["link"]);
     const result = run(repo, ["link", "--check", "--strict"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /3 skills and 4 rules linked and up to date/);
+    assert.match(result.stdout, /3 skills, 4 rules and 1 hook linked and up to date/);
   });
 
   it("fails on a real file or directory in a rule's or skill's place", () => {
@@ -403,7 +436,7 @@ describe("quickdraw-skills link --check --strict", () => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /quickdraw-access\.md exists and is not a link: left alone/);
     assert.match(result.stderr, /quickdraw-new-service exists and is not a link: left alone/);
-    assert.match(result.stderr, /2 rule\(s\) or skill\(s\) left alone \(--strict\)/);
+    assert.match(result.stderr, /2 rule\(s\), skill\(s\) or hook\(s\) left alone \(--strict\)/);
     assert.doesNotMatch(result.stderr, /out of date/);
     assert.equal(readFileSync(ownRule, "utf8"), "our own rule\n");
   });
@@ -434,7 +467,7 @@ describe("quickdraw-skills link --check --strict", () => {
     const result = run(repo, ["link", "--check", "--strict"]);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /\.claude\/rules is a symlink \(to .*\): left alone/);
-    assert.match(result.stderr, /1 rule\(s\) or skill\(s\) left alone \(--strict\)/);
+    assert.match(result.stderr, /1 rule\(s\), skill\(s\) or hook\(s\) left alone \(--strict\)/);
     assert.deepEqual(readdirSync(shared), []);
   });
 
@@ -446,7 +479,7 @@ describe("quickdraw-skills link --check --strict", () => {
     assert.equal(result.status, 1);
     assert.match(
       result.stderr,
-      /6 link\(s\) out of date: run 'quickdraw-skills link'; 1 rule\(s\) or skill\(s\) left alone/,
+      /7 link\(s\) out of date: run 'quickdraw-skills link'; 1 rule\(s\), skill\(s\) or hook\(s\) left alone/,
     );
   });
 

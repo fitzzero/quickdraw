@@ -401,6 +401,68 @@ describe("pre-encoded arguments", () => {
     expect(calls.n).toBe(0);
   });
 
+  it("report the size their own sizes come to, and are not read for it", () => {
+    const reports: number[] = [];
+    const encoder = new (createJsonParser({
+      onEncoded: (_packet, bytes) => reports.push(bytes),
+    }).Encoder)();
+    const sized = (value: unknown) => {
+      const text = JSON.stringify(value);
+      const size = Buffer.byteLength(text);
+      return new PreEncoded(
+        value,
+        () => text,
+        () => size,
+      );
+    };
+    const long = { ok: true, d: Array.from({ length: 50 }, (_, index) => ({ index, t: "é🚀" })) };
+    const packets: Packet[] = [
+      { type: PacketType.ACK, nsp: "/", id: 12, data: [sized(long)] },
+      { type: PacketType.ACK, nsp: "/größe", id: 0, data: [sized(UNICODE)] },
+      { type: PacketType.EVENT, nsp: "/", data: [sized("qd:e"), sized(long), sized(null)] },
+    ];
+    const byteLength = vi.spyOn(Buffer, "byteLength");
+    const texts = packets.map((packet) => String(encoder.encode(packet)[0]));
+    const read = byteLength.mock.calls.map(([text]) => String(text));
+    byteLength.mockRestore();
+    expect(reports).toEqual(texts.map((text) => Buffer.byteLength(text, "utf8")));
+    // Only what stands before the arguments.
+    expect(read).toEqual(["312", "3/größe,0", "2"]);
+  });
+
+  it("are counted from the text when one of them does not know its size", () => {
+    const reports: number[] = [];
+    const encoder = new (createJsonParser({
+      onEncoded: (_packet, bytes) => reports.push(bytes),
+    }).Encoder)();
+    const sized = new PreEncoded(
+      "é",
+      () => '"é"',
+      () => 4,
+    );
+    const data = [sized, written(reply, { n: 0 })];
+    const [text] = encoder.encode({ type: PacketType.EVENT, nsp: "/", data });
+    expect(reports).toEqual([Buffer.byteLength(String(text), "utf8")]);
+  });
+
+  it("are sent all the same when working out their size throws", () => {
+    const reports: number[] = [];
+    const encoder = new (createJsonParser({
+      onEncoded: (_packet, bytes) => reports.push(bytes),
+    }).Encoder)();
+    const odd = new PreEncoded(
+      1,
+      () => "1",
+      () => {
+        throw new Error("no size");
+      },
+    );
+    expect(encoder.encode({ type: PacketType.ACK, nsp: "/", id: 1, data: [odd] })).toEqual([
+      "31[1]",
+    ]);
+    expect(reports).toEqual([]);
+  });
+
   it("surface what writing their text throws, from the encoder", () => {
     const encoder = new (createJsonParser().Encoder)();
     const refused = new PreEncoded({ big: 1n }, () => JSON.stringify({ big: 1n }));

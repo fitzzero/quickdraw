@@ -12,6 +12,9 @@ dist/
 bench/results/
 bench/apps/*/generated/
 
+# Core as it was at another commit, unpacked by bench/micro/base.ts
+packages/core/.base/
+
 # Core's test Prisma client (`bun run db:generate`; turbo runs it before
 # typecheck and test)
 packages/core/test/prisma/generated/

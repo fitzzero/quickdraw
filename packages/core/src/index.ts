@@ -50,6 +50,7 @@ export {
   DEFAULT_COLLECTION_MAX_LIMIT,
   via,
   type CollectionDef,
+  type CollectionFilter,
   type CollectionWhere,
   type OrderBy,
   type SortDirection,

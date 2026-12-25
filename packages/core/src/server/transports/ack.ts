@@ -11,13 +11,16 @@
 //
 // A reply whose data came from a shared run is handed to `ack()` pre-encoded
 // around that data's JSON text, which every caller of the same copy shares,
-// so the run's result is encoded once rather than once per caller.
+// so the run's result is encoded once rather than once per caller. So is its
+// size: a caller's reply is the shared text's bytes plus those of the small
+// envelope around it.
 
 import { PacketType } from "socket.io-parser";
 import type { Failure } from "../../protocol/envelope";
 import { INTERNAL_MESSAGE, QuickdrawError, type WireIssue } from "../../protocol/errors";
 import { createJsonParser, type JsonParser } from "../../protocol/parser";
 import { PreEncoded } from "../../protocol/preEncoded";
+import { utf8ByteLength } from "../../protocol/utf8";
 import {
   callReplyJson,
   toCallReply,
@@ -111,10 +114,17 @@ export function callAcknowledgement(
   if (shared === undefined || meter.parser === undefined || !("d" in reply)) {
     return reply;
   }
-  return new PreEncoded(reply, () => {
-    const data = shared.json();
-    return data === undefined ? JSON.stringify(reply) : callReplyJson(reply, data);
-  });
+  return new PreEncoded(
+    reply,
+    () => {
+      const data = shared.json();
+      return data === undefined ? JSON.stringify(reply) : callReplyJson(reply, data);
+    },
+    () =>
+      shared.json() === undefined
+        ? utf8ByteLength(JSON.stringify(reply))
+        : utf8ByteLength(callReplyJson(reply, "")) + shared.bytes(),
+  );
 }
 
 /**

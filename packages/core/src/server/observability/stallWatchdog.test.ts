@@ -44,6 +44,7 @@ function record(method: string, durationMs: number): CallRecord {
     outcome: "ok",
     durationMs,
     queueMs: 0,
+    stages: { input: 0, access: 0, version: 0, handler: durationMs, output: 0 },
     bytes: 10,
     shared: false,
     sqlStatements: 1,

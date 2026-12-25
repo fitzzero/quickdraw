@@ -33,10 +33,13 @@ import {
 import {
   closer,
   guardUpgradeSockets,
+  prepareCallStats,
   prepareWatchdog,
   startStartupChecks,
   trackCalls,
   watchSignals,
+  type CallStatsOptions,
+  type ServerCallStats,
   type ServerWatchdog,
   type StallWatchdogOptions,
 } from "./lifecycle";
@@ -155,6 +158,19 @@ export interface ServerOnlyOptions<P extends Principal = Principal> {
    * `false`. Stops on `close()`.
    */
   readonly stallWatchdog?: boolean | StallWatchdogOptions;
+  /**
+   * Log the methods' numbers: count each call, each read of a live list and
+   * each batch of live updates in memory, and every `everyMs` (60 s) log one
+   * line (`category: "quickdraw.stats"`, at `info`) for each of the `top`
+   * (40) busiest methods, lists and writers, with its count, p50, p95 and
+   * size, and one for the rest of each kind together. The `quickdraw-stats`
+   * command adds such lines up into a day's percentiles, and marks a name
+   * that was not among the busiest in some of the minutes: its row may lack
+   * them. The app's own `onCall`, `onCollectionRead` and `onFlush` run as
+   * before. `true` for the defaults. Default `false`. `close()` logs what
+   * was counted since the last lines.
+   */
+  readonly callStats?: boolean | CallStatsOptions;
   /**
    * How long `close()` waits for calls and HTTP requests in flight before it
    * stops waiting and closes their connections, in milliseconds. Default
@@ -531,12 +547,14 @@ function warnUnsourcedGrants(
 /**
  * `options` with what the server adds to its dispatcher: the grants sink
  * right after the access sink (a flush that lowers grants revokes before its
- * frames go out), and `auth.serviceAccessSource`, which the admin kit reads.
+ * frames go out), `auth.serviceAccessSource`, which the admin kit reads, and
+ * the statistics' listener.
  */
-function withGrants<O extends object>(
+function withParts<O extends object>(
   options: O,
   grants: ReturnType<typeof createGrantsSink>,
   grantsSource: { readonly model: string; readonly column: string } | undefined,
+  listener: ServerCallStats["listener"],
 ): O & { readonly serviceAccessSource?: { readonly model: string; readonly column: string } } {
   if ((options as { readonly serviceAccessSource?: unknown }).serviceAccessSource !== undefined) {
     throw new TypeError(
@@ -545,7 +563,7 @@ function withGrants<O extends object>(
   }
   return withServerParts(
     { ...options, ...(grantsSource === undefined ? {} : { serviceAccessSource: grantsSource }) },
-    { accessSinks: grants === undefined ? [] : [grants] },
+    { accessSinks: grants === undefined ? [] : [grants], listener },
   );
 }
 
@@ -571,10 +589,11 @@ export function createServer<const S extends readonly AnyService[]>(
   const logger = options.logger ?? consoleLogger;
   warnOnAuth(options.services, options.auth, logger);
   const watchdog = prepareWatchdog(options, options.stallWatchdog);
+  const stats = prepareCallStats(options.callStats);
   let refresh: ((userId: string) => Promise<ServiceGrants>) | undefined;
   const grants = createGrantsSink(options.auth, () => refresh, logger);
   const created = createDispatcher(
-    withGrants(watchdog.options, grants, options.auth?.serviceAccessSource),
+    withParts(watchdog.options, grants, options.auth?.serviceAccessSource, stats.listener),
   );
   // The dispatcher is attached to the tracked client now (and its access cache, with `cacheMs`,
   // hears the client's writes): a start that throws from here detaches it before the error goes on.
@@ -583,6 +602,7 @@ export function createServer<const S extends readonly AnyService[]>(
       logger,
       legacyWire,
       startWatchdog: watchdog.start,
+      startStats: stats.start,
     });
     refresh = server.access.refresh;
     return server;
@@ -607,12 +627,39 @@ function detachFailedStart(created: object): void {
   }
 }
 
+/**
+ * The server's `close`, once however often it is called. Once `stop` is done
+ * (the sockets leave first, and what their last events started settles while
+ * the adapter still reaches the other nodes: `closer`), and once anything
+ * started after that has settled too, the tracked client goes back to the
+ * dispatcher attached before. The statistics stop last, so their last lines
+ * count the calls that ended meanwhile.
+ */
+function closeOf(
+  created: object,
+  stop: () => Promise<void>,
+  stopStats: (() => void) | undefined,
+): () => Promise<void> {
+  let closing: Promise<void> | undefined;
+  const close = async (): Promise<void> => {
+    try {
+      await stop();
+      await liveOf(created)?.drain();
+      detachDispatcher(created);
+    } finally {
+      stopStats?.();
+    }
+  };
+  return () => (closing ??= close());
+}
+
 /** Serves `created`: the rest of `createServer`, which detaches it again when this throws. */
 function startServer<const S extends readonly AnyService[]>(
   options: ServerOptions<S>,
   created: Dispatcher<S>,
   parts: Pick<SocketServerSettings, "logger" | "legacyWire"> & {
     readonly startWatchdog: ServerWatchdog<unknown>["start"];
+    readonly startStats: ServerCallStats["start"];
   },
 ): QuickdrawServer<S> {
   const { logger, legacyWire } = parts;
@@ -666,15 +713,7 @@ function startServer<const S extends readonly AnyService[]>(
   const { onClose } = shutdown;
   onClose(sockets.stop);
   onClose(stopUpgradeGuard);
-  // Once stopped (its sockets leave first, and what their last events started settles while the
-  // adapter still reaches the other nodes: `closer`), and once anything started after that has
-  // settled too, the tracked client goes back to the dispatcher attached before.
-  let closing: Promise<void> | undefined;
-  const close = (): Promise<void> =>
-    (closing ??= shutdown.close().then(async () => {
-      await liveOf(created)?.drain();
-      detachDispatcher(created);
-    }));
+  const close = closeOf(created, shutdown.close, parts.startStats?.(logger).stop);
   if (options.handleSignals === true) {
     onClose(watchSignals(close, logger));
   }
