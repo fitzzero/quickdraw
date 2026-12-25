@@ -35,6 +35,40 @@ const permissions = (text) =>
 
 const jobs = ["upgrade", "merge", "open", "try"];
 
+/**
+ * Whether GitHub starts a job, by its `if`. One that asks for no status, as
+ * `!cancelled()` does, also needs every job it waits for to have succeeded.
+ */
+function starts(name, inputs, needs = {}) {
+  const [, condition] = /^ {4}if: \$\{\{ (.+) \}\}$/m.exec(job(name));
+  const [, waitsFor] = /^ {4}needs: \[?([^\]\n]+)/m.exec(job(name)) ?? [];
+  const value = (path) => path.split(".").reduce((from, key) => from?.[key], { inputs, needs });
+  const holds = (term) => {
+    if (term === "!cancelled()") {
+      return true;
+    }
+    const [, not, path, operator, text] = /^(!?)([\w.-]+)(?: (==|!=) '(\w*)')?$/.exec(term);
+    if (operator === undefined) {
+      return Boolean(value(path)) === (not === "");
+    }
+    return (value(path) === text) === (operator === "==");
+  };
+  return (
+    condition.split(" && ").every(holds) &&
+    (condition.includes("cancelled()") ||
+      (waitsFor?.split(", ") ?? []).every((needed) => needs[needed].result === "success"))
+  );
+}
+
+/** What a job hands to its script, without the `${{ }}`. */
+const environment = (name) =>
+  Object.fromEntries(
+    [...job(name).matchAll(/^ {10}([A-Z_]+): \$\{\{ (.+) \}\}$/gm)].map(([, key, from]) => [
+      key,
+      from,
+    ]),
+  );
+
 describe("the workflow that upgrades an app", () => {
   it("has these jobs, is only ever called, and gives no right by itself", () => {
     const found = lines
@@ -60,19 +94,18 @@ describe("the workflow that upgrades an app", () => {
     }
   });
 
+  it("keeps code of packages away from the app's Actions cache", () => {
+    assert.match(job("upgrade"), /^ {4}cache-mode: none$/m);
+  });
+
   it("writes only from jobs that run its own scripts, git and gh", () => {
-    assert.deepEqual(permissions(job("merge")), [
-      "actions: read",
-      "contents: write",
-      "pull-requests: write",
-    ]);
-    assert.deepEqual(permissions(job("open")), [
-      "actions: write",
-      "contents: write",
-      "pull-requests: write",
-    ]);
     for (const name of ["merge", "open"]) {
       const text = job(name);
+      assert.deepEqual(permissions(text), [
+        "actions: write",
+        "contents: write",
+        "pull-requests: write",
+      ]);
       const runs = [...text.matchAll(/^ +(?:- )?run: (.+)$/gm)].map((run) => run[1]);
       assert.equal(runs.length, 1);
       assert.match(runs[0], new RegExp(`^bash \\.\\./workflow/scripts/upgrade-app-${name}\\.sh `));
@@ -115,6 +148,67 @@ describe("the workflow that upgrades an app", () => {
       1,
     );
     assert.doesNotMatch(workflow, /quickdraw-codemod@/);
+  });
+});
+
+describe("the order of its jobs", () => {
+  it("merges only in an app that asked for it", () => {
+    const upgrade = { result: "success", outputs: { changed: "true" } };
+    assert.equal(starts("merge", { "merge-patches": false }, { upgrade }), false);
+    assert.equal(starts("merge", { "merge-patches": true }, { upgrade }), true);
+    for (const name of ["merge-patches", "candidate"]) {
+      assert.match(
+        workflow,
+        new RegExp(`^ {6}${name}:\\n(?: {8}.+\\n)+? {8}default: false$`, "m"),
+        `${name} is off unless an app turns it on`,
+      );
+    }
+  });
+
+  it("opens a pull request, whatever became of `merge`, unless it merged", () => {
+    const upgrade = { result: "success", outputs: { changed: "true" } };
+    const opens = (merge, from = upgrade) => starts("open", {}, { upgrade: from, merge });
+    assert.equal(opens({ result: "skipped", outputs: {} }), true, "without `merge-patches`");
+    assert.equal(opens({ result: "failure", outputs: {} }), true, "after one that failed");
+    assert.equal(opens({ result: "success", outputs: { merged: "false" } }), true);
+    assert.equal(opens({ result: "success", outputs: { merged: "true" } }), false);
+    const skipped = { result: "skipped", outputs: {} };
+    assert.equal(opens(skipped, { result: "failure", outputs: {} }), false);
+    assert.equal(opens(skipped, { result: "success", outputs: { changed: "false" } }), false);
+  });
+
+  it("only tries with `candidate`, and never without", () => {
+    const skipped = { result: "skipped", outputs: {} };
+    const started = (inputs, needs) => jobs.filter((name) => starts(name, inputs, needs));
+    assert.deepEqual(
+      started({ candidate: true, "merge-patches": true }, { upgrade: skipped, merge: skipped }),
+      ["try"],
+    );
+    const upgrade = { result: "success", outputs: { changed: "true" } };
+    assert.deepEqual(
+      started({ candidate: false, "merge-patches": false }, { upgrade, merge: skipped }),
+      ["upgrade", "open"],
+    );
+  });
+
+  it("tells both jobs that write the same, and the truth about what is left", () => {
+    for (const name of ["merge", "open"]) {
+      assert.deepEqual(environment(name), {
+        GH_TOKEN: "github.token",
+        GH_REPO: "github.repository",
+        BASE: "inputs.base",
+        BASE_SHA: "needs.upgrade.outputs.base-sha",
+        LEFT: "needs.upgrade.outputs.left",
+        CI_FILE: "inputs.ci",
+      });
+    }
+    const upgrade = job("upgrade");
+    assert.match(upgrade, /^ {6}left: \$\{\{ steps\.upgrade\.outputs\.left \}\}$/m);
+    // Which commit it builds on is no choice of the code that runs in the job: it's
+    // what the first step, a checkout, found.
+    assert.match(upgrade, /^ {6}base-sha: \$\{\{ steps\.app\.outputs\.commit \}\}$/m);
+    const [, first] = upgrade.split(/^ {4}steps:\n/m);
+    assert.match(first, /^ {6}- id: app\n {8}uses: actions\/checkout@/);
   });
 });
 

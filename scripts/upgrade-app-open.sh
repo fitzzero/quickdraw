@@ -2,10 +2,10 @@
 # The `open` job of .github/workflows/upgrade-app.yml: makes a pull request of the
 # upgrade's patch, and starts the app's CI on it.
 #
-# It can run again at any time and does only what is missing. When the branch, the
-# pull request and a CI run are there, it changes nothing. It commits anew only when
-# a merge of the pull request would give something else than today's upgrade, because
-# the base branch moved on for example.
+# It can run again at any time and does only what is missing. It commits anew in two
+# cases: a merge of the pull request would give something else than today's upgrade, or
+# the CI that it started isn't green and the base branch has new commits, which may have
+# repaired what was broken there.
 #
 # Usage, in a checkout of the app with its whole history:
 #   bash scripts/upgrade-app-open.sh <upgrade.patch> <notes.md>
@@ -39,31 +39,50 @@ branch="quickdraw/$version"
 
 open="$(pulls state=open "base=$BASE")"
 # npm can answer with an older version than it had an hour ago.
-while IFS=$'\t' read -r other ref; do
-  if is_version "${ref#quickdraw/}" && older "$version" "${ref#quickdraw/}"; then
-    leave "this run found quickdraw $version, and #$other has ${ref#quickdraw/}, which is newer."
+while read -r other had _; do
+  if is_version "$had" && older "$version" "$had"; then
+    leave "this run found quickdraw $version, and #$other has $had, which is newer."
   fi
-done < <(jq -r '.[] | [.number, .head.ref] | @tsv' <<< "$open")
+done <<< "$open"
 
-same="$(pulls state=all "head=${GH_REPO%%/*}:$branch" | jq -c --arg branch "$branch" 'map(select(.head.ref == $branch))')"
-elsewhere="$(jq -r --arg base "$BASE" 'map(select(.state == "open" and .base.ref != $base))[0].number // empty' <<< "$same")"
-[ -z "$elsewhere" ] || leave "$branch is the branch of #$elsewhere, which goes into another branch than $BASE."
-number="$(jq -r --arg base "$BASE" 'map(select(.state == "open" and .base.ref == $base))[0].number // empty' <<< "$same")"
+number=""
+closed=()
+same="$(pulls state=all "head=${GH_REPO%%/*}:$branch")"
+while read -r other had state _ _ base; do
+  case "$had $state $base" in
+    "$version open $BASE") number="$other" ;;
+    "$version open "*) leave "$branch is the branch of #$other, which goes into another branch than $BASE." ;;
+    "$version merged $BASE") closed+=("$other merged") ;;
+    "$version closed $BASE") closed+=("$other") ;;
+  esac
+done <<< "$same"
 if [ -z "$number" ]; then
-  # Closed by somebody who doesn't want it, or merged and then reverted. Either way
-  # a person decided, and a run that starts every day must not undo it.
-  closed="$(jq -r --arg base "$BASE" 'map(select(.state == "closed" and .base.ref == $base))[0].number // empty' <<< "$same")"
-  [ -z "$closed" ] || leave "#$closed brought quickdraw $version already, and it is closed or merged. If it was only closed, reopen it to get this upgrade."
+  # Who closed it doesn't want it, and who took it back after a merge doesn't either. A
+  # run that starts every day must not undo that. One that this workflow closed, because
+  # another version came, may come back.
+  for other in "${closed[@]}"; do
+    [[ "$other" != *merged ]] || leave "#${other% *} brought quickdraw $version already, and $BASE doesn't have it any more."
+    who="$(closed_by "$other")" || fail "GitHub did not say who closed #$other, so nothing was opened."
+    [ "$who" = "$BOT_NAME" ] || leave "${who:-somebody} closed #$other, which has quickdraw $version. Reopen it to get this upgrade after all."
+  done
 fi
 
 # --- The commit and its branch -----------------------------------------------
 
 head="$(head_of "$branch")"
-if [ -n "$head" ] && ! is_own "$head" "$version"; then
-  leave "somebody else pushed to $branch, so it is theirs now."
+went="none"
+if [ -n "$head" ]; then
+  is_own "$head" "$version" || leave "somebody else pushed to $branch, so it is theirs now."
+  went="$(ci_of "$head" "$branch")" || fail "GitHub did not say how the CI of $branch went. Does the app have .github/workflows/$CI_FILE?"
 fi
+read -r ci result address run <<< "$went"
+
+# another_try: whether the CI that `open` started isn't green, and the base has commits
+# that it didn't see.
+another_try() { [[ "$ci" == red || "$ci" == none ]] && [ "$(git rev-parse "$head^")" != "$BASE_SHA" ]; }
+
 fresh=false
-if [ -z "$head" ] || ! gives "$BASE_SHA" "$head" "$tree"; then
+if [ -z "$head" ] || ! gives "$BASE_SHA" "$head" "$tree" || another_try; then
   commit="$(
     GIT_AUTHOR_NAME="$BOT_NAME" GIT_AUTHOR_EMAIL="$BOT_EMAIL" \
       GIT_COMMITTER_NAME="$BOT_NAME" GIT_COMMITTER_EMAIL="$BOT_EMAIL" \
@@ -73,9 +92,27 @@ if [ -z "$head" ] || ! gives "$BASE_SHA" "$head" "$tree"; then
   git push --quiet --force-with-lease="refs/heads/$branch:$head" origin "$commit:refs/heads/$branch" \
     || fail "$branch was not pushed. The reason is above. If somebody pushed to it in this moment, it is as they left it."
   say "Pushed $commit to $branch."
-  head="$commit"
   fresh=true
+  [ "$ci" = refused ] || ci=none
 fi
+
+# --- Its CI ------------------------------------------------------------------
+
+# GitHub holds back the runs of a pull request that a workflow opened until a person
+# approves them. A run that is started with workflow_dispatch starts at once, but GitHub
+# doesn't show it on the pull request. So the text there does.
+started=true
+if [ "$fresh" = true ] || [ "$ci" = none ]; then
+  # gh prints the address of the run.
+  if run="$(gh workflow run "$CI_FILE" --repo "$GH_REPO" --ref "$branch")"; then
+    say "Started $CI_FILE on $branch."
+  else
+    started=false
+  fi
+fi
+runs="${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/workflows/$CI_FILE"
+badge="$runs/badge.svg?branch=${branch/\//%2F}&event=workflow_dispatch"
+[[ "$run" =~ ^https://[^[:space:]]+$ ]] || run="$runs?query=branch%3A${branch/\//%2F}"
 
 # --- The pull request --------------------------------------------------------
 
@@ -86,6 +123,18 @@ body="$work/body.md"
     echo '> Something is left to do by hand. The list is below. Push the work to this branch: from then on the upgrade workflow leaves it alone.'
     echo
   fi
+  if [ "$started" = false ]; then
+    echo '> [!CAUTION]'
+    echo "> $CI_FILE could not be started for this pull request, so nothing has tested it."
+  else
+    if [[ "$ci" == red || "$ci" == refused ]]; then
+      echo '> [!CAUTION]'
+      echo "> The last run of $CI_FILE for this pull request was not green: [$result]($address)."
+      echo
+    fi
+    echo "GitHub doesn't show the CI of this pull request among its checks, because a workflow started it. It is here: [![$CI_FILE]($badge)]($run)"
+  fi
+  echo
   # GitHub takes 65536 characters.
   if [ "$(wc -c < "$notes")" -le 60000 ]; then
     cat "$notes"
@@ -94,6 +143,7 @@ body="$work/body.md"
     echo
     echo "The list goes on. All of it is in notes.md, an artifact of [the run](${GITHUB_SERVER_URL:-https://github.com}/$GH_REPO/actions/runs/${GITHUB_RUN_ID:-})."
   fi
+  printf '\n---\n\nThis text belongs to the upgrade workflow, which writes it again when something changes. Write yours in a comment.\n'
 } > "$body"
 
 if [ -z "$number" ]; then
@@ -107,39 +157,34 @@ if [ -z "$number" ]; then
   fi
   number="$(jq -r .number "$work/pull.json")"
   notice "Opened #$number: quickdraw $version."
-elif [ "$fresh" = true ]; then
-  gh api -X PATCH "repos/$GH_REPO/pulls/$number" -F "body=@$body" > /dev/null
-  notice "Brought #$number up to date: quickdraw $version."
 else
-  say "#$number has quickdraw $version and is up to date."
+  if [ "$(gh api "repos/$GH_REPO/pulls/$number" --jq '.body // ""' | tr -d '\r')" != "$(cat "$body")" ]; then
+    gh api -X PATCH "repos/$GH_REPO/pulls/$number" -F "body=@$body" > /dev/null
+    say "Wrote the text of #$number again."
+  fi
+  if [ "$fresh" = true ]; then
+    notice "Brought #$number up to date: quickdraw $version."
+  else
+    say "#$number has quickdraw $version and is up to date."
+  fi
 fi
 
 # --- The older ones that it replaces -----------------------------------------
 
-while IFS=$'\t' read -r other ref; do
-  had="${ref#quickdraw/}"
+# Also a draft, or one with a review that asks for changes: it stays one when it's
+# closed, and `merge` looks at it.
+while read -r -u 3 other had _ _ tip _; do
   if ! is_version "$had" || ! older "$had" "$version"; then continue; fi
-  tip="$(head_of "$ref")"
-  if [ -z "$tip" ] || ! is_own "$tip" "$had"; then
+  if ! is_own "$tip" "$had"; then
     warn "#$other (quickdraw $had) stays open, because somebody else pushed to it. #$number has $version."
     continue
   fi
-  if gh pr close "$other" --repo "$GH_REPO" --comment "#$number replaces this one: it has quickdraw $version." >&2 < /dev/null; then
-    git push --quiet --force-with-lease="refs/heads/$ref:$tip" origin ":refs/heads/$ref" < /dev/null \
-      || warn "$ref was not deleted."
+  if gh pr close "$other" --repo "$GH_REPO" --comment "#$number replaces this one: it has quickdraw $version." >&2; then
+    git push --quiet --force-with-lease="refs/heads/quickdraw/$had:$tip" origin ":refs/heads/quickdraw/$had" \
+      || warn "quickdraw/$had was not deleted."
   else
     warn "#$other (quickdraw $had) was not closed. #$number replaces it."
   fi
-done < <(jq -r '.[] | [.number, .head.ref] | @tsv' <<< "$open")
+done 3<<< "$open"
 
-# --- Its CI ------------------------------------------------------------------
-
-# GitHub holds back the runs of a pull request that a workflow opened until a person
-# approves them. A run that is started with workflow_dispatch starts at once.
-if [ "$fresh" = false ]; then
-  runs="$(ci_runs "$head")" || fail "GitHub did not say whether $CI_FILE ran for #$number. Does the app have .github/workflows/$CI_FILE?"
-  if [ "$(jq length <<< "$runs")" -gt 0 ]; then exit 0; fi
-fi
-gh workflow run "$CI_FILE" --repo "$GH_REPO" --ref "$branch" >&2 \
-  || fail "#$number is open, but its CI was not started. .github/workflows/$CI_FILE needs \`workflow_dispatch:\` under \`on:\`, on the default branch and on $BASE. The next run tries again."
-say "Started $CI_FILE on $branch."
+[ "$started" = true ] || fail "#$number is open, but its CI was not started. .github/workflows/$CI_FILE needs \`workflow_dispatch:\` under \`on:\`, on the default branch and on $BASE. The next run tries again."

@@ -7,7 +7,8 @@ name: Upgrade an app
 #
 #   upgrade   runs `quickdraw-codemod upgrade`, hands over a patch and the notes
 #   merge     with `merge-patches`: merges the pull request of an earlier run when
-#             it is a patch release, has nothing left to do and its CI is green
+#             it is a patch release and nothing else, has nothing left to do, its CI is
+#             green and no person said no
 #   open      opens or updates the pull request, and starts the app's CI on it
 #   try       with `candidate`, instead of the other three: runs the app's own
 #             checks with quickdraw's unreleased `dev`, and opens nothing
@@ -15,8 +16,11 @@ name: Upgrade an app
 # THE JOB THAT RUNS CODE OF PACKAGES CAN'T WRITE, AND THE JOBS THAT WRITE RUN NO CODE
 # OF PACKAGES OR OF THE APP. `upgrade` and `try` install and run with a read-only
 # token and no secret. `merge` and `open` get a patch from `upgrade` and use it with
-# git alone. Never trigger this with `pull_request_target`, and never hand it a
-# secret. packages/skills/test/upgrade-app.test.mjs holds the file to that.
+# git alone. They also get the notes and whether something is left to do by hand, which
+# nobody can check: so `merge-patches` trusts the code that runs in `upgrade`, as far as
+# scripts/upgrade-app-lib.sh says. Never trigger this with `pull_request_target`, and
+# never hand it a secret. packages/skills/test/upgrade-app.test.mjs holds the file to
+# that.
 #
 # What the jobs do is in scripts/upgrade-app*.sh, with tests. A called workflow runs
 # in a checkout of its caller, so each job fetches the scripts of the commit that
@@ -68,6 +72,8 @@ jobs:
     if: ${{ !inputs.candidate }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The app's other workflows read the caches of its default branch.
+    cache-mode: none
     permissions:
       contents: read
     outputs:
@@ -131,7 +137,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      actions: read # how the CI went
+      actions: write # how the CI went, and starting it on the base branch
       contents: write # the merge, and deleting the branch
       pull-requests: write
     outputs:
