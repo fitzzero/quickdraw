@@ -37,6 +37,14 @@ All notable changes to this project will be documented in this file.
   for each call now. `onCollectionReadStart` and `onCollectionRead` do the
   same for each read. A hook that is not meant to write must not return the
   query.
+- **A sign-in fails when Google, Discord or GitHub takes longer than 10
+  seconds to answer a request.** quickdraw set no limit, so when a provider
+  hung, the person waited for minutes in front of a blank page, and a sign-in
+  that needed longer than 10 seconds for one request still worked. It now
+  lands on the sign-in page with `?error=failed`, as any failed code exchange
+  does, and the log says "Google did not answer within 10 s". The limit holds
+  for each request, its body included, and for an app's own calls of
+  `exchangeOAuthCode` and `fetchGitHubEmails`.
 
 ### Server
 
