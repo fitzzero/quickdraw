@@ -326,7 +326,9 @@ A contract collection has `scope` (a string column, or
 `via({ model, entry, scope })` for a junction table), `item`, `order` (ending
 in `id`), and optionally `where`, `limit`, `maxLimit`, `index` (small fields
 sent for the whole scope), `views` (`(row, who) => boolean` over index rows)
-and `access`. The service says who may open a scope: `{ anchor: project }`
+and `access`. `where` is a constant: per column a value, `{ in: [...] }` or
+`{ notIn: [...] }` (`where: { status: { notIn: ["done", "cancelled"] } }`),
+and neither of the two holds a null. The service says who may open a scope: `{ anchor: project }`
 (the level on the row the scope value names) or `{ scopeAccess: "self" }`
 (the subscriber's own user id), plus `requires: { service: "Read" }` when
 the list must need the service-wide grant its methods ask for

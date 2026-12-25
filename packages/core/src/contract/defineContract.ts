@@ -288,9 +288,16 @@ type CollectionProblem<Def, Name, Collection> =
           : `collection "${Name & string}": item is not "entity" or a key of projections`
         : `collection "${Name & string}" has no option ${Quoted<Exclude<keyof Collection, keyof CollectionDef>>}`;
 
+/** The values a `where` compares a column with: the lists' for `in` and `notIn`, else the value itself. */
+type ComparedValues<Expected> = Expected extends { readonly in: readonly (infer Value)[] }
+  ? Value
+  : Expected extends { readonly notIn: readonly (infer Value)[] }
+    ? Value
+    : Expected;
+
 type MismatchedColumns<Row, Where> = {
   [Column in keyof Where]: Column extends keyof Row
-    ? Where[Column] extends Row[Column]
+    ? [ComparedValues<Where[Column]>] extends [Row[Column]]
       ? never
       : Column
     : Column;
@@ -300,7 +307,7 @@ type CheckWhere<Def, Collection> = Collection extends { readonly where: infer Wh
   ? [MismatchedColumns<DefinedRow<Def>, Where>] extends [never]
     ? unknown
     : {
-        readonly where: Problem<`where: ${Quoted<MismatchedColumns<DefinedRow<Def>, Where>>} is not a field of the entity, or the value does not match its type`>;
+        readonly where: Problem<`where: ${Quoted<MismatchedColumns<DefinedRow<Def>, Where>>} is not a field of the entity, or a value does not match its type`>;
       }
   : unknown;
 

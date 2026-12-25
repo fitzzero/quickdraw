@@ -84,6 +84,16 @@ All notable changes to this project will be documented in this file.
   Counting took 2.8 of the server's 18.9 busy seconds in the release
   benchmark of 5.0.0. `SharedData`, which a transport's `respond` receives,
   gets `bytes()`.
+- **A collection's `where` can name several values, or leave several out.**
+  `where: { status: { notIn: ["done", "cancelled"] } }` holds every
+  unfinished row, and `{ in: [...] }` the rows with any of the values. It
+  took one value per column before, so a list of unfinished cards had to
+  send the finished ones too. A write that changes the status moves the row
+  in or out live, in lists by a column and `via` a junction. A row whose
+  column is null is in neither kind, as in SQL. A value that does not fit
+  the column's type does not compile, and `defineContract` refuses an empty
+  list. The generated docs say `status not in "done", "cancelled"`.
+  `CollectionFilter` is exported from the root.
 
 ### Docs and skills
 
