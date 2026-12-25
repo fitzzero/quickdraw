@@ -124,6 +124,32 @@ export const sure = resolver({ ...shared, reads: "none" });
     );
   });
 
+  it("is read out of a frozen object", () => {
+    expectPlaces(
+      resolverReads,
+      `import { resolver } from "@fitzzero/quickdraw-core/server";
+const known = Object.freeze({ levelsFor, reads: "none" });
+const without = Object.freeze({ levelsFor });
+resolver(known);
+resolver(without); // here: \`resolver\` without \`reads\`
+resolver(Object.freeze({ levelsFor, reads: "none" }));
+`,
+    );
+  });
+
+  it("is looked for in files that hand their exports to each other", () => {
+    expectPlaces(resolverReads, {
+      "apps/api/src/a.ts": 'export * from "./b";\nexport * from "./c";\n',
+      "apps/api/src/b.ts": 'export * from "./a";\n',
+      "apps/api/src/c.ts": 'export const known = { levelsFor, reads: "none" };\n',
+      [API]: `import { resolver } from "@fitzzero/quickdraw-core/server";
+import { known, nowhere } from "./b";
+resolver(known);
+resolver(nowhere); // here: look inside
+`,
+    });
+  });
+
   it("is found in a module that is imported as a whole where it's used", () => {
     expectPlaces(
       resolverReads,
@@ -1109,6 +1135,121 @@ export const messageContract = defineContract("messageService", {
     }
   });
 
+  it("reads them through whatever hands them on", () => {
+    const form = '{ scope: "Read", of: chatContract, id: "chatId" }';
+    const schemas = [
+      ...["z.strictObject(KEYS)", "z.looseObject(KEYS)", "z.object(Object.freeze(KEYS))"],
+      ...["z.object({}).extend(KEYS)", "z.object({}).safeExtend(KEYS)"],
+      ...["z.object({}).merge(z.object(KEYS))", "z.object({}).or(z.object(KEYS))"],
+      "z.intersection(z.object({}), z.object(KEYS))",
+      "z.xor([z.object({}), z.object(KEYS)])",
+      ...["optional", "nonoptional", "nullable", "nullish", "readonly"].map(
+        (name) => `z.${name}(z.object(KEYS))`,
+      ),
+      "z.lazy(() => z.object(KEYS))",
+      "z.codec(z.object(KEYS), z.object({}), {})",
+      ...["v.strictObject(KEYS)", "v.looseObject(KEYS)", "v.optional(v.object(KEYS))"],
+      "v.intersect([v.object({}), v.object(KEYS)])",
+      "v.union([v.object({}), v.object(KEYS)])",
+      'v.variant("kind", [v.object({}), v.object(KEYS)])',
+      "type.merge(type({}), type(KEYS))",
+    ];
+    for (const schema of schemas) {
+      const contract = (keys: string): string => `import { type } from "arktype";
+export const messageContract = defineContract("messageService", {
+  methods: { post: mutation({ input: ${schema.replace("KEYS", keys)}, output: "entity" }) },
+});`;
+      const method = `post: { access: ${form}, handler },`;
+      expectPlaces(
+        rowlessMethods,
+        service(`${method} // here: takes an \`id\``, { contract: contract("{ id: z.string() }") }),
+      );
+      expectPlaces(
+        rowlessMethods,
+        service(method, { contract: contract("{ chatId: z.string() }") }),
+      );
+    }
+    // Keys that the code sets later
+    expectPlaces(
+      rowlessMethods,
+      service(`post: { access: ${form}, handler }, // here: may take an \`id\``, {
+        contract: `const keys = { chatId: z.string() };
+if (byRow) { keys.id = z.string(); }
+export const messageContract = defineContract("messageService", {
+  methods: { post: mutation({ input: z.object(keys), output: "entity" }) },
+});`,
+      }),
+    );
+  });
+
+  it("says so when the contract doesn't show the input, or no method at all", () => {
+    const form = '{ scope: "Read", of: chatContract, id: "chatId" }';
+    const contract = (method: string): string => `import { outside } from "@acme/shared";
+const byId = (more) => mutation({ input: base, ...more });
+const byKeys = ({ keys, output }) => mutation({ input: z.object(keys), output });
+export const messageContract = defineContract("messageService", { methods: { post: ${method} } });`;
+    const post = `post: { access: ${form}, handler },`;
+    for (const [method, words] of [
+      ["mutation(outside)", "may take an `id`: its input can't be read here"],
+      ['mutation({ ...outside, output: "entity" })', "may take an `id`"],
+      ["outside.post", "may take an `id`"],
+      ["outside(base)", "may take an `id`"],
+      ["{ kind: outside }", "may take an `id`"],
+      ["outside", "may take an `id`"],
+      // Made by a function of the app's, whose argument isn't quickdraw's
+      ["byId()", "takes an `id`"],
+      ['byId({ output: "entity" })', "takes an `id`"],
+      ["byId({ input: outside })", "may take an `id`"],
+      ["byKeys({ keys: { id: z.string() } })", "may take an `id`"],
+    ] as const) {
+      const found = service(`${post} // here: ${words}`, { contract: contract(method) });
+      expectPlaces(rowlessMethods, found);
+    }
+    for (const method of [
+      "mutation({ output: base })",
+      "byId({ input: z.object({ chatId: z.string() }) })",
+    ]) {
+      expectPlaces(rowlessMethods, service(post, { contract: contract(method) }));
+    }
+  });
+
+  it("knows which of a kit's methods take an `id`, also when the service writes them itself", () => {
+    const access = "access: custom(isMember), handler";
+    const contract = `import { admin, sharing } from "@fitzzero/quickdraw-core";
+export const messageContract = defineContract("messageService", {
+  methods: {
+    ...crud.contract({ entity: base, get: true, list: {}, create: { input: z.object({ text: z.string() }) } }),
+    ...admin.contract({ entity: base }),
+    ...sharing.contract({ mode: "members" }),
+  },
+});`;
+    expectPlaces(
+      rowlessMethods,
+      service(
+        ["list", "create", "getMany", "bulkDelete", "adminList", "adminMeta", "listMembers"]
+          .map((name) => `${name}: { ${access} },`)
+          .join("\n    "),
+        { contract },
+      ),
+    );
+    expectPlaces(
+      rowlessMethods,
+      service(
+        ["get", "update", "adminGet"]
+          .map((name) => `${name}: { ${access} }, // here: \`${name}\` of \`messageService\` takes`)
+          .join("\n    "),
+        { contract },
+      ),
+    );
+    // What `create` takes is up to the app
+    expectPlaces(
+      rowlessMethods,
+      service(`create: { ${access} }, // here: \`create\` of \`messageService\` takes an \`id\``, {
+        contract: contract.replace("z.object({ text: z.string() })", "base"),
+      }),
+    );
+  });
+
   it("follows a function of the app's that makes methods, and names what it can't follow", () => {
     expectPlaces(rowlessMethods, {
       ...(service("") as Record<string, string>),
@@ -1705,6 +1846,35 @@ qd.defineService(taskContract, {
     );
   });
 
+  it("finds it on a method that a `const` holds, and through a function of the app's", () => {
+    expectPlaces(
+      kitShareAll,
+      `import { crud } from "@fitzzero/quickdraw-core/server";
+import { outside } from "@acme/shared";
+import { taskContract } from "@project/shared";
+const kit = crud.handlers(taskContract, { access });
+const lasting = { share: "all", ttlMs: 5_000 } as const;
+const list = kit.list;
+const { getMany } = kit;
+const cached = (method, share = "caller") => ({ ...method, share });
+const keyed = (method, options) => ({ ...method, ...options });
+qd.defineService(taskContract, {
+  methods: {
+    list: { ...list, ...lasting }, // here: on \`list\`; it comes from what is spread here
+    getMany: { ...getMany, ...lasting }, // here: on \`getMany\`; it comes from
+    get: { ...kit.get, ...lasting },
+    search: cached(kit.list, "all"), // here: on \`list\`
+    board: keyed(kit.list, { share: "all" }), // here: on \`list\`
+    recent: keyed(kit.list, outside), // here: on \`list\`, if its \`share\` is
+    cards: cached(kit.list),
+    first: keyed(kit.list, { ttlMs: 5_000 }),
+    count: cached(kit.get, "all"),
+  },
+});
+`,
+    );
+  });
+
   it("writes `caller` there and nowhere else", () => {
     const shares = [...edited(kitShareAll, methods).matchAll(/share: ("\w+")/gu)].map(
       (match) => match[1],
@@ -1891,6 +2061,18 @@ qd.defineService(chatContract, { methods, channels });
 const channels = { typing: { access: "authenticated", handler: onTyping } };
 qd.defineService(chatContract, { methods, channels });
 qd.defineService(chatContract, { methods, channels: { typing: { handler: onTyping } } });
+`,
+    });
+  });
+
+  it("does not ask the service of another contract", () => {
+    expectPlaces(channelRequires, {
+      [SHARED]: `${contract("typing: { payload }, // here: its service no `access` for it")}
+export const teamContract = defineContract("teamService", { methods: {}, channels: { typing: { payload } } });
+`,
+      [API]: `import { chatContract, teamContract } from "@project/shared";
+qd.defineService(teamContract, { methods, channels: { typing: { access: "authenticated", handler } } });
+qd.defineService(chatContract, { methods, channels: { typing: { handler } } });
 `,
     });
   });
@@ -2094,6 +2276,16 @@ app.use("/api", createMcpHttpRouter({ registry, path }));
 app.post("/api/agents", handle); // here
 app.post("/agents", handle);
 app.post("/mcp", handle);
+`,
+    );
+  });
+
+  it("finds one beside a router that a `const` holds before it's mounted", () => {
+    expectPlaces(
+      ownMcpRoute,
+      `${router}const mcp = createMcpHttpRouter({ registry });
+app.use(mcp);
+app.post("/mcp", handle); // here: \`post("/mcp")\`
 `,
     );
   });
@@ -2445,6 +2637,20 @@ export const start = (given) => [
     );
   });
 
+  it("finds a query wherever it comes out of what a hook returns", () => {
+    expectPlaces(
+      hookReturnsQuery,
+      `let last;
+qd.createServer({ services, onCall: (record) => cached ?? db.call.create({ data: record }) }); // here
+qd.createServer({ services, onCall: (record) => isOff || db.call.create({ data: record }) }); // here
+qd.createServer({ services, onCall: (record) => (count(record), db.call.create(record)) }); // here
+qd.createServer({ services, onCall: (record) => (last = db.call.create(record)) }); // here
+qd.createServer({ services, onCall: (record) => (last ??= db.call.create(record)) }); // here
+qd.createServer({ services, onCall: (record) => db.$executeRaw\`insert \${record.id}\` }); // here
+`,
+    );
+  });
+
   it("leaves a hook alone that returns nothing, is async or only logs", () => {
     expectPlaces(
       hookReturnsQuery,
@@ -2456,6 +2662,10 @@ qd.createServer({ services, onCall: async (record) => db.call.create({ data: rec
 const count = (record) => { records.push(record); };
 qd.createServer({ services, onCall: (record) => count(record) });
 qd.createServer({ services, onCall: (record) => record.ms > limitOf(record) });
+qd.createServer({ services, onCall: (record) => record.ms });
+qd.createServer({ services, onCall: (record) => ({ saved: db.call.create(record) }) });
+qd.createServer({ services, onCall: (record) => (db.call.create(record), undefined) });
+qd.createServer({ services, onCall: () => \`called\` });
 qd.createServer({ services, onCall: (record) => console.log(record) });
 qd.createServer({ services, onCall: (record) => records.push(record) });
 qd.createServer({ services, onCall: (record) => { rows.map((row) => { return db.a.create(row); }); } });

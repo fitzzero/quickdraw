@@ -18,7 +18,8 @@ function outcomes(node: Node | undefined): Node[] {
   if (Node.isBinaryExpression(value)) {
     const operator = value.getOperatorToken().getText();
     const left = ["??", "||"].includes(operator) ? outcomes(value.getLeft()) : [];
-    const right = ["??", "||", "&&", ",", "="].includes(operator) ? outcomes(value.getRight()) : [];
+    const isPassedOn = /^(?:,|=|(?:\?\?|\|\||&&)=?)$/u.test(operator);
+    const right = isPassedOn ? outcomes(value.getRight()) : [];
     return [...left, ...right];
   }
   return value === undefined ? [] : [value];
