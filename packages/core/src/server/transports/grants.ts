@@ -80,8 +80,8 @@ function applyRead(node: NodeGrants, userId: string, { may, grants }: FinishedRe
 /**
  * Reads `userId`'s grants for this node's sockets, which were told `told`
  * and hold at most that, and resolves their subscriptions again when that
- * changed them, after the pass the message itself made. Never rejects: false after a failure, which is logged and
- * leaves the sockets with what they hold.
+ * changed them, after the pass the message itself made. Never rejects: false
+ * after a failure, which is logged and leaves the sockets with what they hold.
  */
 async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promise<boolean> {
   const { io, load, logger, passes } = node;

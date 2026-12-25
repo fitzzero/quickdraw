@@ -180,8 +180,9 @@ until it is replaced.
   arrive in. Pass `auth.loadServiceAccess` on every node. It must read the
   database that takes the writes: no copy of it that can lag (a read
   replica), no cache, and no answer shared with a query that was already on
-  its way. When it fails on a node, that node logs an error, and its sockets of the user get
-  no new grant until the grants are reloaded or the sockets reconnect.
+  its way. When it fails on a node, that node logs an error, and its sockets
+  of the user get no new grant until the grants are reloaded or the sockets
+  reconnect.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a
@@ -295,7 +296,10 @@ statements and bytes) and the split end-to-end suite:
   has a socket of the user. A grant that is taken away is answered before
   that read. One that is given is answered after it, so a slow read holds up
   the writer too, up to `cluster.timeoutMs`; the writer then logs that a node
-  did not answer ("When a node stops answering");
+  did not answer ("When a node stops answering"). One that is given also has
+  that node resolve the user's subscriptions twice, before the read and after
+  it, and the user's pages there hear of it twice (`qd:access`), so they can
+  refetch their queries twice;
 - a collection resume (`qd:col:sub` with `since`) always reads a page, and
   "not modified" comes from `versionColumn` only: a process's change log and
   delta buffer see its own flushes;
