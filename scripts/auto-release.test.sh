@@ -150,6 +150,7 @@ seed unpublished-leftover 5.0.1
 changelog '## [Unreleased]' '' '- a later fix' '' '## [5.0.1]' '' '- something'
 run
 expect_refused "an unpublished version with entries under Unreleased" "to '## [5.0.1]'"
+expect_refused "it says what else a missing tag can mean" "git fetch --tags"
 if [ -z "$out" ]; then report ok "a refusal prints no plan"; else report fail "a refusal prints no plan"; fi
 
 seed unpublished-headings 5.1.7
@@ -158,6 +159,9 @@ for heading in 'Breaking changes' 'Upgrading from 5.1.6'; do
   run
   expect_refused "an unpublished patch with '$heading'" "- a call differs"
 done
+changelog '## [5.1.7]' '' '### Removed' '' '- an internal helper'
+run
+expect_refused "an unpublished patch with 'Removed'" "or under the part it is about"
 changelog '## [5.1.7]' '' '### Server' '' '- **Behavior change: a call differs.**'
 run
 expect_refused "an unpublished patch with a marker in an entry" "**Behavior change: a call differs.**"
@@ -172,17 +176,42 @@ expect_refused "and with one that waits under Unreleased" "bumps the four packag
 changelog '## [5.2.0]' '' '### Server' '' '- **Behavior change: a call differs.**'
 run
 expect_plan "an unpublished minor with a marker in an entry" action=publish version=5.2.0
+changelog '## [5.2.0]' '' '### Server' '' '- **Breaking for types: x**'
+run
+expect_refused "but not with 'breaking' in one" "- **Breaking for types: x**"
+for heading in Changed 'Changed (breaking)' 'Upgrading from 5.1'; do
+  changelog '## [5.2.0]' '' "### $heading" '' '- **Breaking for types: x**'
+  run
+  expect_refused "nor below '$heading'" "- **Breaking for types: x**"
+done
 
 seed unpublished-major 6.0.0
-changelog '## [6.0.0]' '' '### Breaking changes' '' '- a call is gone' '' '### Upgrading from 5' '' 'Read this.'
+changelog '## [6.0.0]' '' '### Breaking changes' '' '- a call is gone' '' '### Upgrading from 5' '' 'Read this.' \
+  '' '### Removed' '' '- another call'
 run
 expect_plan "an unpublished major may break" action=publish version=6.0.0
 
-# 5.1.1 is not 5.1.10, whose section stands above it.
-seed unpublished-prefix 5.1.1
-changelog '## [5.1.10]' '' '### Behavior changes' '' '- a call differs' '' '## [5.1.1]' '' '- a fix'
+# 5.1.10 is not 5.1.1, whose section stands below it.
+seed unpublished-prefix 5.1.10
+changelog '## [5.1.10]' '' '- a fix' '' '## [5.1.1]' '' '### Behavior changes' '' '- a call differs'
 run
-expect_plan "a section is found by its whole version" action=publish version=5.1.1
+expect_plan "a section is found by its whole version" action=publish version=5.1.10
+
+# What stands there would ship inside this version.
+for newer in 5.2.0 5.1.10 6.0.0; do
+  seed "unpublished-below-$newer" 5.1.7
+  changelog "## [$newer]" '' '### Behavior changes' '' '- a call differs' '' '## [5.1.7]' '' '- a fix'
+  run
+  expect_refused "an unpublished version below a section for $newer" "under '## [5.1.7]'"
+  expect_refused "it names that section" "## [$newer]"
+done
+seed unpublished-prerelease-below 5.2.0-rc.1
+changelog '## [5.2.0]' '' '- the next' '' '## [5.2.0-rc.1]' '' '- a fix'
+run
+expect_plan "a prerelease below its own release" action=publish version=5.2.0-rc.1
+changelog '## [5.3.0]' '' '- the next' '' '## [5.2.0-rc.1]' '' '- a fix'
+run
+expect_refused "but not below a later one" "under '## [5.2.0-rc.1]'"
 
 seed npm-silent 5.1.6
 git -C "$repo" tag core-v5.1.6
@@ -324,6 +353,13 @@ changelog '## [Unreleased]' '' '### Upgrading from 5.1.6' '' '- a call differs'
 run --published
 expect_refused "an Upgrading heading" "under '### Behavior changes'"
 
+seed_changed removed 5.1.6
+changelog '## [Unreleased]' '' '### Removed' '' '- an internal helper'
+run --published
+expect_refused "a heading that says something changes, and not for whom" "or under the part it is about"
+expect_refused "it names the heading" ": ### Removed"
+expect_refused "and the entry" ": - an internal helper"
+
 # --- near misses: never a patch without a word --------------------------------
 
 seed_changed near 5.1.6
@@ -350,6 +386,7 @@ expect_size minor "a bold heading" "$u### **Behavior changes**$e"
 expect_size minor "a closing ###" "$u### Behavior changes ###$e"
 expect_size minor "a sub-heading above the entry" "$u### Behavior changes\n\n#### Server$e"
 expect_size minor "a paragraph above the entry" "$u### Behavior changes\n\nRead these.$e"
+expect_size minor "the adjective in the heading" "$u### Behavioral changes$e"
 expect_size minor "types that break, below the heading" "$u### Behavior changes\n\n- **Breaking for types: x**"
 expect_size minor "a '## ' line in a code block above" "$u- a fix:\n\n\`\`\`bash\n## x\n\`\`\`\n\n### Behavior changes$e"
 
@@ -357,7 +394,8 @@ for heading in '## Behavior changes' '#### Behavior changes' '### Server\n\n####
   '### Server: behavior changes' '### Changed behavior' '### Changes in behavior' \
   '### Security (behavior changes)' '**Behavior changes**' 'Behavior changes\n----' \
   '### Changed (breaking)' '### Behavior and breaking changes' '### Upgrade notes' \
-  '### Behavior changes\n\n#### Breaking'; do
+  '### Behavior changes\n\n#### Breaking' '### Removed' '### Removals' '### Changed' '### Changes' \
+  '### Deprecated' '### Deprecations' '### Migration' '### Migrating from 5.1' '## Removed' '#### Changed'; do
   expect_size refused "a heading '$heading'" "$u$heading$e"
 done
 for entry in '* a call differs' '+ a call differs' ' - a call differs' '1. a call differs' \
@@ -366,7 +404,8 @@ for entry in '* a call differs' '+ a call differs' ' - a call differs' '1. a cal
   expect_size refused "below a breaking one, '$entry'" "$u### Breaking changes\n\n$entry"
 done
 for entry in '- **Behavior change: a call differs.**' '- **Breaking for types: x**' \
-  '- A fix. Later calls.\n  **Behaviour\n  change:** a call differs.' '- it changes the behavior of a call'; do
+  '- A fix. Later calls.\n  **Behaviour\n  change:** a call differs.' '- it changes the behavior of a call' \
+  '- **Behavioral change: a call differs.**' '- a fix, with a behavioural change'; do
   expect_size refused "below ### Server, '$entry'" "$u### Server\n\n$entry"
 done
 for section in '## Unreleased' '## [unreleased]' '##  [Unreleased]' '## [Unreleased] - soon' \
@@ -378,6 +417,8 @@ expect_size refused "above every section" "### Behavior changes$e"
 expect_size refused "a code block that never ends" "$u- a fix:\n\n\`\`\`bash\n## x\n\n### Behavior changes$e"
 
 expect_size patch "an empty heading at another level" "$u### Server\n\n- a fix\n\n#### Behavior changes"
+expect_size patch "an empty heading that decides nothing" "$u### Removed\n\n### Server\n\n- a fix"
+expect_size patch "a heading about change topics" "$u### Change topics\n\n- a fix"
 expect_size patch "an entry that speaks of behaviour alone" "$u### Server\n\n- the documented behavior is back"
 
 mkdir -p "$tmp/bin"
@@ -482,6 +523,9 @@ git -C "$repo" tag core-v5.1.0-rc.1
 commit packages/core/src/feature.ts "export const feature = 1;"
 run --published
 expect_plan "a published prerelease is never bumped by machine" action=none version=5.1.0-rc.1
+changelog '## [Unreleased]' '' '### Breaking changes' '' '- a call is gone' '' '## [5.1.0-rc.1]' '' '- something'
+run --published
+expect_plan "whatever waits for the next one" action=none version=5.1.0-rc.1
 
 # --- --write ---------------------------------------------------------------
 

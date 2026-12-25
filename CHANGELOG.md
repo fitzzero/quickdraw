@@ -4,6 +4,24 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- **A call's answer reaches its caller before the frames that arrived after
+  it.** An app keeps a list from two sources: a join's answer sets it
+  (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
+  read of the socket held both, the event's handler ran first and the older
+  answer then replaced its list, so a member who had just joined did not show.
+  That happened on Node, in tests for example, and over Socket.IO's polling,
+  which a browser falls back to where WebSockets are blocked. There, the
+  client now hands over what it receives as it always did over a browser's
+  WebSocket: one frame after the other, whatever each carries, and the frames
+  behind an answer once its caller heard it. That holds for `onJoined`, a
+  mutation's callbacks, `.call()`, `call` and what a query's answer writes into
+  the cache. It does not for a list that an effect copies from `data`. Over a
+  browser's WebSocket nothing changes.
+
+## [5.2.0] - 2026-12-25
+
 ### Behavior changes
 
 - **`quickdraw-skills link --check` reports one more link**,
@@ -128,21 +146,13 @@ All notable changes to this project will be documented in this file.
   the hook's `command`, to
   `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`.
 
-### Fixed
+### Releasing
 
-- **A call's answer reaches its caller before the frames that arrived after
-  it.** An app keeps a list from two sources: a join's answer sets it
-  (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
-  read of the socket held both, the event's handler ran first and the older
-  answer then replaced its list, so a member who had just joined did not show.
-  That happened on Node, in tests for example, and over Socket.IO's polling,
-  which a browser falls back to where WebSockets are blocked. There, the
-  client now hands over what it receives as it always did over a browser's
-  WebSocket: one frame after the other, whatever each carries, and the frames
-  behind an answer once its caller heard it. That holds for `onJoined`, a
-  mutation's callbacks, `.call()`, `call` and what a query's answer writes into
-  the cache. It does not for a list that an effect copies from `data`. Over a
-  browser's WebSocket nothing changes.
+- **Every change to the packages is tried on the template before it merges.** A
+  fork was the first to find out that a release breaks it. CI now installs the
+  packages of a pull request in `quickdraw-chat`, as npm would hand them out, and
+  runs the template's own lint, type check, build and tests. A pull request that
+  needs work in an app fails, unless its entry here tells apps about it.
 
 ## [5.1.6] - 2026-12-02
 

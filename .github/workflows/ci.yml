@@ -206,6 +206,9 @@ jobs:
       - name: Test scripts/carry-release.sh
         run: bash scripts/carry-release.test.sh
 
+      - name: Test the scripts of the template job
+        run: bash scripts/try-template.test.sh
+
       # What a merge to main would release now, with the bump it would write
       # (last, because it changes this checkout). It fails on a changelog the
       # release would refuse, while the card that wrote it is still open.
@@ -363,3 +366,139 @@ jobs:
       - name: Run the cluster projects
         working-directory: packages/core
         run: bun run test:cluster
+
+  # Whether the template job has anything to try: a pull request, or a push to
+  # `dev`, that changes shipped source (scripts/shipped-source.sh has the list, a
+  # release goes by it too), what the packages are built with, or this job's own
+  # files. The base is the commit the change goes on: a push's `before`, and for
+  # a pull request the first parent of its merge commit, which stays the right
+  # one when its base moves on or an old run is started again.
+  template-changes:
+    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      base: ${{ steps.decide.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: decide
+        env:
+          # A pull request's event can have a `before` too, its own last commit.
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          base="${BEFORE:-$(git rev-parse HEAD^1)}"
+          built_with='bun\.lock|package\.json|tsconfig\.base\.json|packages/[a-z]+/(tsup\.config\.ts|tsconfig\.json)'
+          own='scripts/(try-template|template-verdict|pack-packages|shipped-source)\.sh|scripts/changelog\.mjs|\.github/workflows/ci\.yml'
+          shipped="$(bash scripts/shipped-source.sh "$base" HEAD)"
+          other="$(git diff --name-only "$base" HEAD | { grep -E "^($built_with|$own)$" || true; })"
+          run=false
+          if [ -n "$shipped$other" ]; then
+            run=true
+            printf 'To try on the template:\n%s\n%s\n' "$shipped" "$other"
+          fi
+          {
+            echo "run=$run"
+            echo "base=$base"
+          } >> "$GITHUB_OUTPUT"
+
+  # The packages of this change, installed in the template (the public reference
+  # app, fitzzero/quickdraw-chat at `dev`) as npm would hand them out, and the
+  # template's own checks on them: a change that breaks an app shows here, and
+  # not in an app after the release. A check that is red runs once more with the
+  # packages of the base commit, which tells whether this change did it.
+  # scripts/template-verdict.sh has the table, and docs/releasing.md says what to
+  # do about a red one.
+  template:
+    needs: template-changes
+    if: needs.template-changes.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      BASE: ${{ needs.template-changes.outputs.base }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The base commit, and the release tags that scripts/changelog.mjs reads.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+
+      # Outside of this checkout: below it, the template would find a dependency
+      # that it or a package forgot in this repository's node_modules. Twice, and
+      # the same commit, because a run rewrites its clone.
+      - name: Clone the template
+        run: |
+          mkdir "$RUNNER_TEMP/change" "$RUNNER_TEMP/base"
+          cd "$RUNNER_TEMP"
+          git clone --quiet --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git change/template
+          cp -R change/template base/template
+          git -C change/template log -1 --format='The template is at %h: %s'
+
+      - name: Pack this change
+        run: bash scripts/pack-packages.sh . "$RUNNER_TEMP/change/tarballs"
+
+      - name: Try this change on the template
+        id: change
+        run: |
+          cd "$RUNNER_TEMP/change"
+          status=0
+          bash "$GITHUB_WORKSPACE/scripts/try-template.sh" template tarballs | tee lines || status=$?
+          [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || exit "$status"
+          red="$(awk '$2 == "failed" { print $1 }' lines | paste -sd ' ' -)"
+          echo "red=$red" >> "$GITHUB_OUTPUT"
+          # The verdict is the only annotation. setup-node's patterns would make an
+          # error of each line of tsc and eslint, also when the verdict is a
+          # warning, and between two markers the runner follows no command.
+          for owner in tsc eslint-stylish eslint-compact; do
+            echo "::remove-matcher owner=$owner::"
+          done
+          token="$(node -p 'crypto.randomUUID()')"
+          for step in $red; do
+            echo "::group::What $step printed"
+            echo "::stop-commands::$token"
+            cat "tarballs/logs/$step.log"
+            echo "::$token::"
+            echo "::endgroup::"
+          done
+
+      - name: Try the base on the template
+        if: steps.change.outputs.red != ''
+        env:
+          RED: ${{ steps.change.outputs.red }}
+        run: |
+          git worktree add --quiet --detach "$RUNNER_TEMP/base/quickdraw" "$BASE"
+          bash scripts/pack-packages.sh "$RUNNER_TEMP/base/quickdraw" "$RUNNER_TEMP/base/tarballs"
+          cd "$RUNNER_TEMP/base"
+          status=0
+          # shellcheck disable=SC2086 # the steps, a word each
+          bash "$GITHUB_WORKSPACE/scripts/try-template.sh" template tarballs $RED | tee lines || status=$?
+          [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || exit "$status"
+
+      # Also when nothing is red: a step that failed once left its output there.
+      - name: Keep what the steps printed
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: template-logs
+          path: |
+            ${{ runner.temp }}/change/tarballs/logs
+            ${{ runner.temp }}/base/tarballs/logs
+
+      - name: Verdict
+        run: |
+          version="$(jq -r .version packages/core/package.json)"
+          node scripts/changelog.mjs declares "$version" "$BASE" > "$RUNNER_TEMP/entries"
+          touch "$RUNNER_TEMP/base/lines"
+          bash scripts/template-verdict.sh "$RUNNER_TEMP/change/lines" "$RUNNER_TEMP/base/lines" "$RUNNER_TEMP/entries"
