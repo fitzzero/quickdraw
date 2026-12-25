@@ -15,7 +15,7 @@ import {
   SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { bindingOf, declarationOf, exportedFrom } from "./names";
+import { bindingOf, declarationOf, exportedFrom, moduleOf } from "./names";
 
 /** `node` inside its parentheses, type assertions, `satisfies` and `!`. */
 export function plain(node: Node | undefined): Node | undefined {
@@ -70,9 +70,9 @@ function valueOfMember(
   const target = plain(object);
   const binding = Node.isIdentifier(target) ? bindingOf(target) : undefined;
   if (Node.isNamespaceImport(binding)) {
-    const from = binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration);
-    const file = binding.getSourceFile();
-    const member = exportedFrom(app, file, from.getModuleSpecifierValue(), name);
+    const from = moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+    const member =
+      from === undefined ? undefined : exportedFrom(app, binding.getSourceFile(), from, name);
     return valueOfDeclaration(app, member, depth);
   }
   const option = optionOf(app, object, name, depth);

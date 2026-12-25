@@ -4,7 +4,14 @@
 // be upgraded may not compile and may have nothing installed.
 
 import { posix } from "node:path";
-import { Node, type SourceFile, SyntaxKind } from "ts-morph";
+import {
+  type ExportDeclaration,
+  type ImportDeclaration,
+  Node,
+  type SourceFile,
+  SyntaxKind,
+  ts,
+} from "ts-morph";
 import type { UpgradeApp } from "../app";
 
 const CORE = "@fitzzero/quickdraw-core";
@@ -12,6 +19,17 @@ const CORE = "@fitzzero/quickdraw-core";
 /** Whether `module` is quickdraw's core or one of its entries (`.../server`). */
 export function isCore(module: string): boolean {
   return module === CORE || module.startsWith(`${CORE}/`);
+}
+
+/**
+ * The module that an import or an export names, `undefined` when it names none. An app
+ * can have an import that nobody finished, and ts-morph's own way to ask throws on that.
+ */
+export function moduleOf(declaration: ExportDeclaration | ImportDeclaration): string | undefined {
+  const { moduleSpecifier } = declaration.compilerNode;
+  return moduleSpecifier !== undefined && ts.isStringLiteral(moduleSpecifier)
+    ? moduleSpecifier.text
+    : undefined;
 }
 
 /** The first answer that `ask` gives for one of `items`. */
@@ -99,15 +117,15 @@ export function importedBy(
   declaration: Node | undefined,
 ): { readonly module: string; readonly name: string } | undefined {
   if (Node.isImportSpecifier(declaration)) {
-    const from = declaration.getImportDeclaration();
-    return { module: from.getModuleSpecifierValue(), name: declaration.getName() };
+    const from = moduleOf(declaration.getImportDeclaration());
+    return from === undefined ? undefined : { module: from, name: declaration.getName() };
   }
   if (Node.isImportClause(declaration)) {
-    const from = declaration.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration);
-    return { module: from.getModuleSpecifierValue(), name: "default" };
+    const from = moduleOf(declaration.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+    return from === undefined ? undefined : { module: from, name: "default" };
   }
   if (Node.isExportSpecifier(declaration)) {
-    const from = declaration.getExportDeclaration().getModuleSpecifierValue();
+    const from = moduleOf(declaration.getExportDeclaration());
     return from === undefined ? undefined : { module: from, name: declaration.getName() };
   }
   // const { setupRedisAdapter } = await import("...")
@@ -224,7 +242,7 @@ function exportedBy(
   const everything: string[] = [];
   for (const statement of file.getStatements()) {
     if (Node.isExportDeclaration(statement)) {
-      const from = statement.getModuleSpecifierValue();
+      const from = moduleOf(statement);
       const named = statement
         .getNamedExports()
         .find((it) => (it.getAliasNode() ?? it.getNameNode()).getText() === name);

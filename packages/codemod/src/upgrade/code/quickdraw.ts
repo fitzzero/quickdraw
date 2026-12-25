@@ -11,7 +11,7 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { bindingOf, declarationOf, importedBy, isCore } from "./names";
+import { bindingOf, declarationOf, importedBy, isCore, moduleOf } from "./names";
 import { optionOf, plain, propertyName } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
@@ -39,8 +39,8 @@ export function coreName(app: UpgradeApp, node: Node | undefined): string | unde
     : [value.getLeft(), value.getRight().getText()];
   const binding = Node.isIdentifier(owner) ? bindingOf(owner) : undefined;
   if (Node.isNamespaceImport(binding)) {
-    const from = binding.getFirstAncestorByKind(SyntaxKind.ImportDeclaration);
-    return from !== undefined && isCore(from.getModuleSpecifierValue()) ? name : undefined;
+    const from = moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+    return from !== undefined && isCore(from) ? name : undefined;
   }
   const whole = coreName(app, owner);
   return whole === undefined ? undefined : `${whole}.${name}`;

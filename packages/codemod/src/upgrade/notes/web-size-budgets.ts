@@ -6,6 +6,7 @@
 import { type ImportDeclaration, Node, type SourceFile, ts } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { isOffAt, limitOf, type LintConfig, lintConfigs, matches } from "../code/lintConfig";
+import { moduleOf } from "../code/names";
 import { isAnyFunction } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -70,8 +71,9 @@ function codeLines(file: SourceFile): Set<number> {
 function importedModules(file: SourceFile): ImportDeclaration[] {
   const modules = new Map<string, ImportDeclaration>();
   for (const declaration of file.getImportDeclarations()) {
-    const from = declaration.getModuleSpecifierValue();
-    if (declaration.getImportClause() !== undefined && !modules.has(from)) {
+    const from = moduleOf(declaration);
+    const isNew = from !== undefined && !modules.has(from);
+    if (isNew && declaration.getImportClause() !== undefined) {
       modules.set(from, declaration);
     }
   }

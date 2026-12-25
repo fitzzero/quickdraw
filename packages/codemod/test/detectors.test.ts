@@ -3,6 +3,7 @@
 // `// here` (noteApp.ts).
 
 import { describe, expect, it } from "vitest";
+import { NOTES } from "../src/upgrade/notes";
 import { adminEditable } from "../src/upgrade/notes/admin-editable";
 import { callRecordStages } from "../src/upgrade/notes/call-record-stages";
 import { channelRequires } from "../src/upgrade/notes/channel-requires";
@@ -22,11 +23,50 @@ import { sessionEndedScreen } from "../src/upgrade/notes/session-ended-screen";
 import { socketRetries } from "../src/upgrade/notes/socket-retries";
 import { trackedType } from "../src/upgrade/notes/tracked-type";
 import { webSizeBudgets } from "../src/upgrade/notes/web-size-budgets";
+import { FIXTURE_V5, readTree } from "./helpers";
 import { edited, expectPlaces, type Files, noteApp } from "./noteApp";
 
 const API = "apps/api/src/app.ts";
 const SHARED = "packages/shared/src/index.ts";
 const WEB = "apps/web/src/page.tsx";
+
+describe("every note", () => {
+  /** Looks at `files` with each of them. One that throws stops the whole upgrade. */
+  const look = (files: Files): string[] => {
+    const app = noteApp(files);
+    return NOTES.filter((note) => note.detect(app).length > 0).map(({ id }) => id);
+  };
+
+  it("looks at code that nobody finished, because an app may be in the middle of a change", () => {
+    const fixture = [...readTree(FIXTURE_V5)].filter(([file]) => /\.tsx?$/u.test(file));
+    const all = look(Object.fromEntries(fixture));
+    for (let cut = 1; cut < 20; cut += 1) {
+      const files = fixture.map(([file, text]) => [
+        file,
+        text.slice(0, Math.floor((text.length * cut) / 20)),
+      ]);
+      expect(all).toEqual(expect.arrayContaining(look(Object.fromEntries(files) as Files)));
+    }
+  });
+
+  it("looks at an import without its module, and still finds the rest", () => {
+    expect(
+      look({
+        [API]: `import { crud } from ;
+import * as core from ;
+import own from
+export { resolver as custom } from ;
+import { resolver } from "@fitzzero/quickdraw-core/server";
+core.admin.contract({});
+own(crud.handlers(task, { access }));
+resolver({ levelsFor });
+`,
+        "apps/web/src/board.ts": "import { a } from ;\nimport { b } from\n",
+        ".oxlintrc.json": '{ "extends": ["@fitzzero/quickdraw-lint/oxlint.base.jsonc"] }',
+      }),
+    ).toEqual(["resolver-reads"]);
+  });
+});
 
 /** What a call without one of its options is found by, whatever note asks. */
 describe("an option that a call doesn't have", () => {
