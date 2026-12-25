@@ -200,7 +200,7 @@ chmod +x "$tmp/bin/bunx" "$tmp/bin/gh"
 
 # --- An app, and a run of the workflow on it ---------------------------------
 
-export GH_REPO=me/app GH_TOKEN=none CI=ci.yml
+export GH_REPO=me/app GH_TOKEN=none CI_FILE=ci.yml
 
 lockfile() {
   printf '{\n  "packages": {\n'
@@ -484,9 +484,32 @@ open
 check "a list that is too long for GitHub is cut" says "Opened #1"
 check "and the body says where the rest is" equals "$(pull 1 .body | tail -n 1 | cut -c1-17)" "The list goes on."
 
+# Somebody pushes after this run looked at the branch, and before it pushes.
+app race 5.1.5
+daily
+on_dev package.json '{ "name": "app", "dependencies": { "@fitzzero/quickdraw-core": "^5.1.5" } }'
+p fetch -q origin
+p checkout -qB quickdraw/5.1.6 origin/quickdraw/5.1.6
+echo "by hand" > "$person/a.ts"
+save "the work that was left"
+mkdir "$tmp/race"
+real="$(command -v git)"
+export real person
+cat > "$tmp/race/git" << 'SH'
+#!/usr/bin/env bash
+[ "$1" != commit-tree ] || "$real" -C "$person" push -q origin quickdraw/5.1.6 >&2
+exec "$real" "$@"
+SH
+chmod +x "$tmp/race/git"
+upgrade
+: > "$GH_LOG"
+PATH="$tmp/race:$PATH" open
+check "a push in the same moment makes the run red" exits 1
+check "and is not overwritten" equals "$(calls)$(tip quickdraw/5.1.6)" "$(p rev-parse HEAD)"
+
 app strange 5.1.5
 upgrade
-CI='../ci.yml' open
+CI_FILE='../ci.yml' open
 check "a ci that is no file name is refused" says "has to be the name of a file"
 BASE_SHA="$(git -C "$REMOTE" commit-tree 'dev^{tree}' -m 'not on dev')" open
 check "a commit that isn't on the base branch is refused" says "is no commit of dev"

@@ -11,7 +11,7 @@
 #   bash scripts/upgrade-app-open.sh <upgrade.patch> <notes.md>
 #
 # The environment: GH_TOKEN, GH_REPO, BASE (the branch), BASE_SHA (its commit that
-# the patch is for), LEFT (whether something is left to do by hand) and CI (the file
+# the patch is for), LEFT (whether something is left to do by hand) and CI_FILE (the
 # name of the app's CI).
 set -euo pipefail
 
@@ -124,8 +124,8 @@ while IFS=$'\t' read -r other ref; do
     warn "#$other (quickdraw $had) stays open, because somebody else pushed to it. #$number has $version."
     continue
   fi
-  if gh pr close "$other" --repo "$GH_REPO" --comment "#$number replaces this one: it has quickdraw $version." >&2; then
-    git push --quiet --force-with-lease="refs/heads/$ref:$tip" origin ":refs/heads/$ref" \
+  if gh pr close "$other" --repo "$GH_REPO" --comment "#$number replaces this one: it has quickdraw $version." >&2 < /dev/null; then
+    git push --quiet --force-with-lease="refs/heads/$ref:$tip" origin ":refs/heads/$ref" < /dev/null \
       || warn "$ref was not deleted."
   else
     warn "#$other (quickdraw $had) was not closed. #$number replaces it."
@@ -137,9 +137,9 @@ done < <(jq -r '.[] | [.number, .head.ref] | @tsv' <<< "$open")
 # GitHub holds back the runs of a pull request that a workflow opened until a person
 # approves them. A run that is started with workflow_dispatch starts at once.
 if [ "$fresh" = false ]; then
-  runs="$(ci_runs "$head")" || fail "GitHub did not say whether $CI ran for #$number. Does the app have .github/workflows/$CI?"
+  runs="$(ci_runs "$head")" || fail "GitHub did not say whether $CI_FILE ran for #$number. Does the app have .github/workflows/$CI_FILE?"
   if [ "$(jq length <<< "$runs")" -gt 0 ]; then exit 0; fi
 fi
-gh workflow run "$CI" --repo "$GH_REPO" --ref "$branch" >&2 \
-  || fail "#$number is open, but its CI was not started. .github/workflows/$CI needs \`workflow_dispatch:\` under \`on:\`, on the default branch and on $BASE. The next run tries again."
-say "Started $CI on $branch."
+gh workflow run "$CI_FILE" --repo "$GH_REPO" --ref "$branch" >&2 \
+  || fail "#$number is open, but its CI was not started. .github/workflows/$CI_FILE needs \`workflow_dispatch:\` under \`on:\`, on the default branch and on $BASE. The next run tries again."
+say "Started $CI_FILE on $branch."

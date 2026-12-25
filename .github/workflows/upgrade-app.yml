@@ -164,7 +164,7 @@ jobs:
           BASE: ${{ inputs.base }}
           BASE_SHA: ${{ needs.upgrade.outputs.base-sha }}
           LEFT: ${{ needs.upgrade.outputs.left }}
-          CI: ${{ inputs.ci }}
+          CI_FILE: ${{ inputs.ci }}
         run: bash ../workflow/scripts/upgrade-app-merge.sh ../upgrade/upgrade.patch | tee -a "$GITHUB_OUTPUT"
 
   open:
@@ -203,7 +203,7 @@ jobs:
           BASE: ${{ inputs.base }}
           BASE_SHA: ${{ needs.upgrade.outputs.base-sha }}
           LEFT: ${{ needs.upgrade.outputs.left }}
-          CI: ${{ inputs.ci }}
+          CI_FILE: ${{ inputs.ci }}
         run: bash ../workflow/scripts/upgrade-app-open.sh ../upgrade/upgrade.patch ../upgrade/notes.md
 
   try:

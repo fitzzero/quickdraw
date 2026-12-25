@@ -147,18 +147,18 @@ pulls() {
 # this commit, as a JSON array. The runs that GitHub starts for the pull request
 # wait for a person's approval, and are none of these.
 ci_runs() {
-  gh api --paginate -X GET "repos/$GH_REPO/actions/workflows/$CI/runs" \
+  gh api --paginate -X GET "repos/$GH_REPO/actions/workflows/$CI_FILE/runs" \
     -f per_page=100 -f event=workflow_dispatch -f "head_sha=$1" \
-    | jq -s --arg sha "$1" --arg path ".github/workflows/$CI" '
+    | jq -s --arg sha "$1" --arg path ".github/workflows/$CI_FILE" '
       map(.workflow_runs) | add // []
       | map(select(.head_sha == $sha and .event == "workflow_dispatch" and .path == $path))'
 }
 
 # read_input: checks what the workflow hands over in the environment.
 read_input() {
-  : "${GH_REPO:?}" "${BASE:?}" "${BASE_SHA:?}" "${LEFT:?}" "${CI:?}"
-  [[ "$CI" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
-    || fail "\`ci\` has to be the name of a file in .github/workflows, such as ci.yml. It is \"$CI\"."
+  : "${GH_REPO:?}" "${BASE:?}" "${BASE_SHA:?}" "${LEFT:?}" "${CI_FILE:?}"
+  [[ "$CI_FILE" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] \
+    || fail "\`ci\` has to be the name of a file in .github/workflows, such as ci.yml. It is \"$CI_FILE\"."
   [[ "$BASE_SHA" =~ ^[0-9a-f]{40,64}$ ]] || fail "\"$BASE_SHA\" is no commit."
   fetch
   git merge-base --is-ancestor "$BASE_SHA" "refs/remotes/origin/$BASE" \

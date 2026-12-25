@@ -11,8 +11,8 @@
 #   bash scripts/upgrade-app-merge.sh <upgrade.patch>
 #
 # The environment: GH_TOKEN, GH_REPO, BASE (the branch), BASE_SHA (its commit that
-# the patch is for), LEFT (whether today's upgrade leaves something by hand) and CI
-# (the file name of the app's CI). stdout is the job's output, merged=true|false.
+# the patch is for), LEFT (whether today's upgrade leaves something by hand) and CI_FILE
+# (the name of the app's CI). stdout is the job's output, merged=true|false.
 set -euo pipefail
 
 # shellcheck source=scripts/upgrade-app-lib.sh
@@ -67,9 +67,9 @@ fi
 
 runs="$(ci_runs "$head")" || leave "GitHub did not say how the CI of #$number went."
 if [ "$(jq length <<< "$runs")" -eq 0 ]; then
-  no "No run of $CI was started for its commit. The ones that wait for an approval don't count."
+  no "No run of $CI_FILE was started for its commit. The ones that wait for an approval don't count."
 elif [ "$(jq 'all(.status == "completed" and .conclusion == "success")' <<< "$runs")" != true ]; then
-  no "$CI is not green for its commit: $(jq -r 'map(.conclusion // .status) | join(", ")' <<< "$runs")."
+  no "$CI_FILE is not green for its commit: $(jq -r 'map(.conclusion // .status) | join(", ")' <<< "$runs")."
 fi
 
 [ "${#reasons[@]}" -eq 0 ] || leave "#$number (quickdraw $version) waits for a person or a later run." "${reasons[@]}"
@@ -81,7 +81,7 @@ if ! gh pr merge "$number" --repo "$GH_REPO" --squash --match-head-commit "$head
   echo "merged=false"
   exit 0
 fi
-notice "Merged #$number: quickdraw $version, a patch release with nothing left to do and a green $CI."
+notice "Merged #$number: quickdraw $version, a patch release with nothing left to do and a green $CI_FILE."
 echo "merged=true"
 git push --quiet --force-with-lease="refs/heads/$branch:$head" origin ":refs/heads/$branch" \
   || say "$branch was not deleted. GitHub may have done it already."
