@@ -458,7 +458,7 @@ jobs:
           [ "$status" -eq 0 ] || [ "$status" -eq 3 ] || exit "$status"
           red="$(awk '$2 == "failed" { print $1 }' lines | paste -sd ' ' -)"
           echo "red=$red" >> "$GITHUB_OUTPUT"
-          # A log could hold workflow commands: the runner prints it as it is.
+          # Between the two markers the runner follows no command it reads there.
           token="$(node -p 'crypto.randomUUID()')"
           for step in $red; do
             echo "::group::What $step printed"
