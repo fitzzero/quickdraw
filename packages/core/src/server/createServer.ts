@@ -286,8 +286,9 @@ export interface QuickdrawServer<S extends readonly AnyService[] = readonly AnyS
     /**
      * Reloads `userId`'s grants with `auth.loadServiceAccess`, puts them in the
      * principal of that user's sockets (on every node: behind a cluster
-     * adapter the grants are broadcast), sends them `qd:access`, and resolves
-     * the user's entity subscriptions again. Resolves with the grants.
+     * adapter each node with one of them reads them too), sends them
+     * `qd:access`, and resolves the user's entity subscriptions again.
+     * Resolves with the grants.
      */
     refresh(userId: string): Promise<ServiceGrants>;
     /**

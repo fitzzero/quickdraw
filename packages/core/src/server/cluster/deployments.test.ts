@@ -47,24 +47,24 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map(async (app) => await app.close()));
 });
 
-/** Production and staging on one bus, each with its own keyPrefix; staging grants every user Admin. */
-async function deployments() {
+/** Production and staging on one bus, each with its own keyPrefix; production grants what is `stored`, staging Admin. */
+async function deployments(stored: { grants: ServiceGrants } = { grants: {} }) {
   const bus = peeredCluster();
-  const start = async (keyPrefix: string, grants: ServiceGrants) => {
+  const start = async (keyPrefix: string, grants: () => ServiceGrants) => {
     const logger = captureLogger();
     const app = await createTestApp({
       services: [projectService, defineLiveService(received())],
       db: h.db,
       socket: { adapter: bus.adapter },
       cluster: { keyPrefix },
-      auth: { loadServiceAccess: () => grants },
+      auth: { loadServiceAccess: grants },
       logger,
     });
     apps.push(app as unknown as TestApp);
     return { app, logger };
   };
-  const prod = await start("prod", {});
-  const staging = await start("staging", { taskService: "Admin" });
+  const prod = await start("prod", () => stored.grants);
+  const staging = await start("staging", () => ({ taskService: "Admin" }));
   bus.servers.push(prod.app.server.io, staging.app.server.io);
   return { prod, staging };
 }
@@ -174,7 +174,8 @@ describe("two deployments on one bus (RT-2)", () => {
   });
 
   it("apply an event without a deployment, from a node of an earlier version, warning once", async () => {
-    const { prod } = await deployments();
+    const stored: { grants: ServiceGrants } = { grants: { taskService: "Read" } };
+    const { prod } = await deployments(stored);
     const cy = await prod.app.connect(as(board.cy));
     const older = prod.app.server.io.sockets as unknown as {
       _onServerSideEmit(args: unknown[]): void;
@@ -186,6 +187,7 @@ describe("two deployments on one bus (RT-2)", () => {
     ]);
     await settle(cy);
     expect(grantsOn(prod, board.cy)).toEqual([{ taskService: "Read" }]);
+    stored.grants = { taskService: "Moderate" };
     older._onServerSideEmit([
       GRANTS_EVENT,
       { userId: board.cy, serviceAccess: { taskService: "Moderate" } },

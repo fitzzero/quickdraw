@@ -15,6 +15,22 @@
 // `requestsTimeout`, or the fixed 5 s of socket.io-adapter's cluster adapter;
 // any other adapter `cluster.timeoutMs`. quickdraw reads the adapter and
 // never writes to one the app built.
+//
+// The Redis adapter's requests rest on this node's own subscription. The
+// adapter asks Valkey how many nodes are subscribed, takes one off for
+// itself, and waits for that many answers. While its own subscription has not
+// reached Valkey, the one it takes off is another node: with two nodes it
+// then waits for nobody, and answers that there is no other node without
+// having sent anything. Right after a node's start that lasts as long as its
+// subscriptions take. A PING sent on the subscribing connection after them is
+// answered after them (one connection's commands run in order), so its answer
+// says they are there. Presence requests (`../realtime/presenceRequests.ts`),
+// answered broadcasts (`broadcasts.ts`) and a starting node's ask for the
+// room hosts (`../realtime/hosts.ts`) share that one PING, sent once per
+// adapter, and wait for it at most `cluster.timeoutMs` after it was sent:
+// from then on `ownSubscription` has nothing to wait for, and requests go out
+// in the tick they are made in. It says nothing about a subscription that
+// drops later: `broadcasts.ts` says what holds then.
 
 import type { QuickdrawIo } from "../transports/types";
 
@@ -130,4 +146,94 @@ export async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
 export function answerOf<T = boolean>(rest: readonly unknown[]): (value: T) => void {
   const last = rest.at(-1);
   return typeof last === "function" ? (last as (value: T) => void) : () => undefined;
+}
+
+/** A client that answers PING. */
+interface Pinging {
+  ping(): unknown;
+}
+
+/** The PING of one adapter's subscribing connection. */
+interface Ping {
+  /** True once it was answered, or was not in time. */
+  settled: boolean;
+  /** Resolves with whether it was answered in time; never rejects. */
+  readonly answered: Promise<boolean>;
+}
+
+/** The PING sent for each adapter: a server that gets another adapter subscribes again. */
+const PINGS = new WeakMap<object, Ping>();
+
+/**
+ * `adapter`'s subscribing client, when its PING goes on the connection that
+ * holds the adapter's subscriptions, after them. None for another adapter, or
+ * a cluster client (ioredis's `Cluster`, node-redis's `createCluster`), which
+ * may send it to another node.
+ */
+function subscriberOf(adapter: object): Pinging | undefined {
+  const client = (adapter as { readonly subClient?: unknown }).subClient;
+  if (typeof client !== "object" || client === null) {
+    return undefined;
+  }
+  const { ping, isCluster, masters } = client as {
+    readonly ping?: unknown;
+    readonly isCluster?: unknown;
+    readonly masters?: unknown;
+  };
+  const cluster = isCluster === true || Array.isArray(masters);
+  return typeof ping === "function" && !cluster ? (client as Pinging) : undefined;
+}
+
+/** The PING of `io`'s adapter, sent now when none was; `undefined` when the adapter has no client to PING. */
+function pingOf(io: QuickdrawIo, timeoutMs: number): Ping | undefined {
+  const adapter = io.sockets.adapter as object | undefined;
+  if (adapter === undefined) {
+    return undefined;
+  }
+  const sent = PINGS.get(adapter);
+  if (sent !== undefined) {
+    return sent;
+  }
+  const subscriber = subscriberOf(adapter);
+  if (subscriber === undefined) {
+    return undefined;
+  }
+  const settle = (answered: boolean): boolean => {
+    ping.settled = true;
+    return answered;
+  };
+  const ping: Ping = {
+    settled: false,
+    answered: within(
+      Promise.resolve().then(() => subscriber.ping()),
+      timeoutMs,
+    ).then(
+      () => settle(true),
+      () => settle(false),
+    ),
+  };
+  PINGS.set(adapter, ping);
+  return ping;
+}
+
+/**
+ * Resolves with whether the own subscription of `io`'s adapter is there: true
+ * once its connection answered a PING sent after it, false when that took
+ * longer than `timeoutMs`. `undefined` for an adapter that cannot say.
+ */
+export function ownSubscriptionAnswered(
+  io: QuickdrawIo,
+  timeoutMs: number,
+): Promise<boolean> | undefined {
+  return pingOf(io, timeoutMs)?.answered;
+}
+
+/**
+ * What a request to the other nodes waits for first: the own subscription of
+ * `io`'s adapter, at most `timeoutMs`. `undefined` when there is nothing to
+ * wait for: it is there, it did not answer in time, or the adapter cannot say.
+ */
+export function ownSubscription(io: QuickdrawIo, timeoutMs: number): Promise<unknown> | undefined {
+  const ping = pingOf(io, timeoutMs);
+  return ping === undefined || ping.settled ? undefined : ping.answered;
 }

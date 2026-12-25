@@ -21,9 +21,38 @@ places of that change in an app, or makes the edit.
   compares its exact options has to allow it, and a replaced `fetch` that
   ignores it has no limit. (note: none, a test that compares the options of
   `fetch` fails by itself)
+- **Behind a cluster adapter, each node with a socket of a user calls
+  `auth.loadServiceAccess` when that user's grants are reloaded.** Only the
+  node that reloaded them called it. So it must be passed on every node, and it
+  must read the database that takes the writes: no copy of it that can lag, no
+  cache, and no answer shared with a query that was already on its way. When it
+  fails, that node logs an error, and the user's sockets there lose what was
+  taken away and get nothing new until the grants are reloaded or they
+  reconnect. A socket that connects while its user's grants change calls it
+  once more too, on a single server as well. (note: none, the app's code doesn't
+  show whether what a loader reads can lag)
 
 ### Fixed
 
+- **A node reads a user's grants itself, so it ends with the newest.** That
+  holds whatever order the nodes' messages and the reads finish in, also when
+  `access.refresh` runs twice at once on one server. What a user loses, they
+  lose at once on every node the message reaches, also where the read is slow
+  or fails. Their open rows and lists follow the newest grants, and a page that
+  was refused opens by itself once its node holds the new ones.
+- **An access change reaches every other node while a node's own Valkey
+  subscription is away.** With two nodes, a node whose listening connection
+  had dropped, and whose publishing one was up, did not send its access
+  changes, reloaded grants and `rooms.leave(room, { userId })` to the other
+  node. They go out now, without waiting for an answer. A node that runs alone
+  behind the Redis adapter pays one more publish per change. What holds
+  meanwhile, also with three nodes or more, is in `docs/deploying.md` ("When
+  Valkey stops answering").
+- **A count or a presence read right after a node's start counts the other
+  nodes.** `stream(...).subscribers()`, `presence.users`, `count` and
+  `isOnline` could miss a node until the starting node's own subscription had
+  reached Valkey. The first ones, and the first access change, now wait for
+  it, at most `cluster.timeoutMs`; later ones go out at once, as before.
 - **A call's answer reaches its caller before the frames that arrived after
   it.** An app keeps a list from two sources: a join's answer sets it
   (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
