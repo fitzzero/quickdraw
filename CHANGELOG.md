@@ -12,11 +12,17 @@ All notable changes to this project will be documented in this file.
   "`@fitzzero/quickdraw-skills` ships a hook").
 - **`CallRecord` has a new required field, `stages`** (Server: "A call's
   record says where its time went"). An app's test that builds a `CallRecord`
-  by hand adds it, or no longer compiles.
+  by hand adds it, or no longer compiles. The same goes for a test that builds
+  a `SharedData`, which has a new `bytes()`.
+- **A slow call's log message has more at its end.** It names what took
+  longest, `cardService.list ok in 1240 ms (handler 1190 ms)`, so a log search
+  or an alert that expects the line to end after `ms` finds none. Every call's
+  log entry has `stages` too.
 - **A slow batch of live updates logs a warning.** A batch whose own time
   passes `slowMs` logs one (`category: "quickdraw.flush"`), without an
   `onFlush` hook too, and the batches it held up log none (Server: "`onFlush`
-  reports each batch of live updates").
+  reports each batch of live updates"). When batches wait longer than `slowMs`
+  and none was slow, one warning says that.
 - **`queueMs` holds the wait of a query that was cancelled in the queue.** A
   query cancelled while it waited for a slot said 0, and so did a collection
   read whose socket left.

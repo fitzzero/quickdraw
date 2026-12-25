@@ -87,7 +87,8 @@ under `### Behavior changes` when, for the same app and the same input:
 - code that compiled no longer does;
 - lint, or another check the packages ship, reports something it didn't before;
 - start-up refuses something it accepted;
-- a default changes.
+- a default changes;
+- a log line or field that a log search or an alert may rely on changes.
 
 Two lines need judgement:
 
@@ -107,12 +108,17 @@ rely on is a minor, and its entry says so. A new feature that changes nothing
 for existing apps stays a patch. That bends semantic versioning on purpose: the
 number answers the one question an app has, "do I need to look?"
 
-**The script never takes a patch when it isn't sure.** It stops, and names the
-lines, when the words "behavior change" or "breaking" stand anywhere else than
-under those headings, in an entry under `### Server` for example, and when what
-stands under them isn't an entry. It also stops on a second `## [Unreleased]`
-or one that is written differently, and on a section for a version that is newer
-than the packages. When nothing changes for an app, say it in other words.
+**The script stops when the changelog says that something changes for apps and it
+can't tell what that decides.** It names the lines. It stops when the words
+"behavior change" or "breaking" stand anywhere else than under those headings,
+in an entry under `### Server` for example, and when what stands under them
+isn't an entry. It also stops on a second `## [Unreleased]` or one that is
+written differently. Once the packages' version is out, it stops on a section
+for a newer one too. When nothing changes for an app, say it in other words.
+
+**It can't see a change that is described in other words**, and takes a patch
+for it. The reviewer of a pull request looks for that: what #185 changed for
+apps stood under `### Server` without those words, and only a reviewer found it.
 
 CI runs the script on every pull request (`--by-tag`), so what it refuses fails
 there, before the release. While a release is running, its version can be on
@@ -128,8 +134,9 @@ although nothing changes for an app:
    `packages/core/src/version.ts`, and in `bun.lock` (`bun install` writes it),
    and change the CHANGELOG's heading `## [Unreleased]` to `## [6.0.0]`, with
    everything that stands under it. **Until that version is out, every entry goes
-   under `## [6.0.0]`**, and there is no `## [Unreleased]`. A test holds the four manifests to one
-   version and `QUICKDRAW_VERSION` to core's, so a half-done bump fails CI.
+   under `## [6.0.0]`**, and there is no `## [Unreleased]`. A test holds the four
+   manifests to one version and `QUICKDRAW_VERSION` to core's, so a half-done
+   bump fails CI.
 2. For a major, widen `packages/codemod`'s devDependencies on core and
    lint (`^5.0.0`): bun links them to the workspace packages only while the
    range matches, and npm ships the manifest as it is.
