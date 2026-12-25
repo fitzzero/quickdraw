@@ -235,6 +235,8 @@ export const label = ({ tags }) => { tags.name = "app"; };
 export const both = (given) => { harden(given); };
 export const made = () => ({ url });
 export const none = () => {};
+export const tune = ({ options, env }) => { options.keyPrefix = env.PREFIX; };
+export const start = ({ options, keyPrefix }) => { log(options.keyPrefix, keyPrefix); };
 export const many = (...given) => { given.keyPrefix = "app"; };
 export function other(given) { given = { ...given, keyPrefix: "app" }; return given; }
 `;
@@ -282,6 +284,12 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
       "plugins.forEach((plugin) => plugin(options));",
       "makePlugins().apply(options);",
       "new Plugin(options);",
+      // Inside of another object
+      "helpers.tune({ options, env });",
+      "const context = { options, env };\nhelpers.tune(context);",
+      'const context = { options };\ncontext.options.keyPrefix = "app";',
+      "applyDefaults({ redis: { options } });",
+      "const context = { options };\napplyDefaults(context);",
     ]) {
       expectPlaces(redisKeyPrefix, app(change, HIDDEN));
     }
@@ -305,6 +313,10 @@ export function other(given) { given = { ...given, keyPrefix: "app" }; return gi
       "options.tags = {};\nhelpers.label(options);",
       "helpers.other(options);",
       "helpers.none(options);",
+      'helpers.start({ options, keyPrefix: "app" });',
+      'const context = { options };\ncontext.options = {};\ncontext.keyPrefix = "app";',
+      "Object.assign({ options }, { keyPrefix });",
+      "const all = [options];",
       "helpers.many(options);",
       "core.validateRedirectOrigin(options);",
       "console.log(options, options.keyPrefix);",
@@ -447,6 +459,14 @@ export const App = () => <QuickdrawProvider socketOptions={options} />;${mark}
       "const options = { ackTimeout: 500 }; Object.assign(options, { retries: 3 }); return options;",
       "const options = { ackTimeout: 500, retries: 0 }; applyDefaults(options); return options;",
       "const options = { ackTimeout: 500 }; const isDone = applyDefaults(options); return options;",
+      "const options = { ackTimeout: 500 }; const isDone = tune({ options }); return options;",
+      "const options = { ackTimeout: 500 }; const it = { options }; it.options.retries = 3; return options;",
+      "const options = { ackTimeout: 500 }; const it = { options }; const isDone = tune(it); return options;",
+      "const options = { ackTimeout: 500 }; const isDone = tune(options); return { ...options };",
+      "const options = { ackTimeout: 500 }; const isDone = tune(options); return isProd ? options : {};",
+      // Held by something else, through which it can be changed
+      "const options = { ackTimeout: 500 }; all = [options]; return options;",
+      "const options = { ackTimeout: 500 }; last.options = options; return options;",
       "given.retries ??= 3; return given;",
       "given = { ...given, retries: 3 }; return given;",
     ]) {
@@ -456,12 +476,21 @@ createQuickdrawConnection({ url, socketOptions: socketOptions({ ackTimeout: 500 
 `,
       });
     }
-    // Only something else is set there
-    expectPlaces(socketRetries, {
-      [WEB]: `function socketOptions() { const options = { ackTimeout: 500 }; options.timeout = 5; return options; }
+    // Nothing there sets it on this object
+    for (const body of [
+      "options.timeout = 5; return options;",
+      "const copy = { ...options }; copy.retries = 3; return options;",
+      "start(options.ackTimeout); return options;",
+      "const it = { options, retries: 3 }; return options;",
+      "return isProd ? options : { ...options, ackTimeout: 50 };",
+      "return { ...options, timeout: 5 };",
+    ]) {
+      expectPlaces(socketRetries, {
+        [WEB]: `function socketOptions() { const options = { ackTimeout: 500 }; ${body} }
 createQuickdrawConnection({ url, socketOptions: socketOptions() });
 `,
-    });
+      });
+    }
   });
 
   it("is hidden for each note that asks about it, and only then", () => {
@@ -1097,6 +1126,9 @@ qd.defineService(messageContract, { access: policy, methods: { post: make() } })
       const before = `const names = ["get"];\n${change}`;
       expectPlaces(rowlessMethods, service(method(doubt), { before }));
     }
+    const nested =
+      'const lists = { names: ["get"] };\nlists.names.push(name);\nconst { names } = lists;';
+    expectPlaces(rowlessMethods, service(method(doubt), { before: nested }));
     for (const look of ['names.includes("get");', "names.map(start);", "const all = [...names];"]) {
       const before = `const names = ["get"];\n${look}`;
       expectPlaces(rowlessMethods, service(method(), { before }));

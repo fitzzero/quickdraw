@@ -22,6 +22,7 @@ import {
   keyOf,
   plain,
   propertyName,
+  wholeOf,
   type Written,
 } from "./syntax";
 
@@ -112,6 +113,32 @@ function reach(use: Node): { readonly top: Node; readonly path: Path } {
   return { top, path };
 }
 
+/** The literal that has `node` in it, `{ redis: { options } }`, and the names that lead from there to `node`. */
+function boxOf(node: Node): { readonly box: Node; readonly keys: readonly string[] } {
+  const keys: string[] = [];
+  let box = node;
+  for (let parent = box.getParent(); parent !== undefined; parent = box.getParent()) {
+    if (Node.isPropertyAssignment(parent) || Node.isShorthandPropertyAssignment(parent)) {
+      keys.unshift(propertyName(parent));
+    } else if (!Node.isObjectLiteralExpression(parent) && !isAround(parent)) {
+      break;
+    }
+    box = parent;
+  }
+  return { box, keys };
+}
+
+/** What `changes` to an object are to its part that `keys` lead to. Another object in the part's place is none. */
+function toPart(changes: readonly Change[], keys: readonly string[]): Change[] {
+  return changes.flatMap((it) => {
+    const isThere = keys.every((key, index) => [undefined, key].includes(it.path[index]));
+    const path = it.path.slice(keys.length);
+    // A function that the code doesn't show got all of it, and can reach the part.
+    const own = path.length === 0 && it.path.includes(undefined) ? [undefined] : path;
+    return isThere && own.length > 0 ? [{ ...it, path: own }] : [];
+  });
+}
+
 /** The name that `variable` binds: that of a `const`, a parameter or a part of a pattern, unless it's a pattern itself. */
 function nameOf(variable: Node): Identifier | undefined {
   const name =
@@ -144,17 +171,21 @@ function namesIn(app: UpgradeApp, source: Node): (string | undefined)[] {
 function changesBy(
   app: UpgradeApp,
   holder: BindingElement | ParameterDeclaration | VariableDeclaration,
+  isMade: boolean,
 ): Change[] {
   const names = holder.getNameNode();
   if (!Node.isObjectBindingPattern(names)) {
-    return changesOf(app, holder).filter(({ path }) => path.length > 0);
+    return toPart(changesOf(app, holder, isMade), []);
   }
   // What is taken out by its name is still a part of the object. The rest is a new one.
   return names
     .getElements()
     .filter((element) => element.getDotDotDotToken() === undefined)
     .flatMap((element) =>
-      changesBy(app, element).map((it) => ({ ...it, path: [keyOf(element), ...it.path] })),
+      changesBy(app, element, isMade).map((it) => ({
+        ...it,
+        path: [keyOf(element), ...it.path],
+      })),
     );
 }
 
@@ -211,26 +242,33 @@ function isHarmless(app: UpgradeApp, callee: Node | undefined): boolean {
   );
 }
 
+/** Where a call gets an object: in which argument, and the names that lead from there to it. */
+interface Argument {
+  readonly index: number;
+  readonly keys: readonly string[];
+}
+
 /**
- * What `call` does to the object that is its argument `index`. When the code doesn't show
- * the function, that can be anything for an object that the function around it makes and
- * returns (`isMade`). For another one it's only a doubt, when nothing takes what the call gives.
+ * What `call` does to the object that it gets. When the code doesn't show the function,
+ * that can be anything for an object that the function around it makes and returns
+ * (`isMade`). For another one it's only a doubt, when nothing takes what the call gives.
  */
 function changesIn(
   app: UpgradeApp,
   call: CallExpression | NewExpression,
-  index: number,
+  { index, keys }: Argument,
   isMade: boolean,
 ): Change[] {
   const callee = plain(call.getExpression());
   const [name, all] = [callee?.getText() ?? "", { node: call, path: [undefined] }];
-  if (index === 0 && name === "Object.assign") {
+  const isTarget = index === 0 && keys.length === 0;
+  if (isTarget && name === "Object.assign") {
     const sources = call.getArguments().slice(1);
     return sources.flatMap((source) =>
       namesIn(app, source).map((it) => ({ node: source, path: [it], isMaybe: false })),
     );
   }
-  if (index === 0 && SETS.has(name)) {
+  if (isTarget && SETS.has(name)) {
     return [{ ...all, isMaybe: false }];
   }
   const fn = functionOf(app, callee);
@@ -238,37 +276,46 @@ function changesIn(
     const parameter = fn.getParameters().filter((it) => it.getName() !== "this")[index];
     return parameter === undefined || parameter.isRestParameter()
       ? []
-      : changesBy(app, parameter).map((it) => ({ ...it, node: call }));
+      : toPart(changesBy(app, parameter, isMade), keys).map((it) => ({ ...it, node: call }));
   }
   return !isHarmless(app, callee) && (isMade || isForEffect(call))
     ? [{ ...all, isMaybe: !isMade }]
     : [];
 }
 
+/** Whether a function returns `node`, or something that has it in it. */
+function isGivenBack(node: Node): boolean {
+  const parent = wholeOf(node).getParent();
+  return Node.isReturnStatement(parent) || Node.isArrowFunction(parent);
+}
+
 /** The changes that one use of a variable makes to what it holds. */
 function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   const { top, path } = reach(use);
-  const parent = top.getParentOrThrow();
   if (isSet(top)) {
-    return [{ node: parent, path, isMaybe: false }];
+    return [{ node: top.getParentOrThrow(), path, isMaybe: false }];
   }
-  if (Node.isVariableDeclaration(parent) && parent.getInitializer() === top) {
-    // const same = options
-    return changesBy(app, parent).map((it) => ({ ...it, path: [...path, ...it.path] }));
+  const { box, keys } = boxOf(top);
+  const parent = box.getParentOrThrow();
+  const inside = (changes: readonly Change[]): Change[] =>
+    changes.map((it) => ({ ...it, path: [...path, ...it.path] }));
+  if (Node.isVariableDeclaration(parent)) {
+    // const same = options, and const context = { options }
+    return inside(toPart(changesBy(app, parent, isMade), keys));
   }
-  if (!Node.isCallExpression(parent) && !Node.isNewExpression(parent)) {
-    return [];
-  }
-  if (parent.getExpression() === top) {
+  if (Node.isCallExpression(parent) || Node.isNewExpression(parent)) {
+    if (parent.getExpression() !== box) {
+      const index = parent.getArguments().indexOf(box);
+      return inside(changesIn(app, parent, { index, keys }, isMade));
+    }
     // names.push("get")
     return CHANGES_LIST.has(path.at(-1) ?? "")
       ? [{ node: parent, path: [...path.slice(0, -1), undefined], isMaybe: false }]
       : [];
   }
-  return changesIn(app, parent, parent.getArguments().indexOf(top), isMade).map((it) => ({
-    ...it,
-    path: [...path, ...it.path],
-  }));
+  // What a function makes can be changed through anything else that holds it: `all = [options]`.
+  const isHeld = path.length === 0 && !Node.isSpreadAssignment(parent) && !isGivenBack(top);
+  return isMade && isHeld ? [{ node: parent, path: [undefined], isMaybe: false }] : [];
 }
 
 /** Where `file` names something `name`. */
@@ -311,32 +358,39 @@ export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
 /** The changes to what each variable of a file holds, as long as the file has this text. */
 interface Known {
   readonly text: string;
-  readonly changes: Map<Node, readonly Change[]>;
+  readonly made: Map<Node, readonly Change[]>;
+  readonly others: Map<Node, readonly Change[]>;
 }
 
 const known = new WeakMap<SourceFile, Known>();
 
-/** What the code does later to the object that `variable` holds: a `const`, a parameter or a part of a pattern. */
-function changesOf(app: UpgradeApp, variable: Node): readonly Change[] {
+/**
+ * What the code does later to the object that `variable` holds: a `const`, a parameter or a
+ * part of a pattern. `isMade` when a function makes that object and returns it.
+ */
+function changesOf(app: UpgradeApp, variable: Node, isMade = false): readonly Change[] {
   if (nameOf(variable) === undefined) {
     return [];
   }
   const file = variable.getSourceFile();
   const text = file.getFullText();
-  const before = known.get(file);
-  const { changes } = before?.text === text ? before : { changes: new Map() };
-  if (before?.text !== text) {
-    known.set(file, { text, changes });
+  let all = known.get(file);
+  if (all?.text !== text) {
+    all = { text, made: new Map(), others: new Map() };
+    known.set(file, all);
   }
-  const found = changes.get(variable);
-  if (found === undefined) {
+  const changes = isMade ? all.made : all.others;
+  if (!changes.has(variable)) {
     // An end for a circle: a function that hands the object to itself.
     changes.set(variable, []);
     const uses = usesOf(app, variable);
-    const isMade = uses.some((use) => Node.isReturnStatement(reach(use).top.getParent()));
+    const isReturned = uses.some((use) => {
+      const { top, path } = reach(use);
+      return path.length === 0 && isGivenBack(top);
+    });
     changes.set(
       variable,
-      uses.flatMap((use) => changesAt(app, use, isMade)),
+      uses.flatMap((use) => changesAt(app, use, isMade || isReturned)),
     );
   }
   return changes.get(variable) ?? [];
@@ -348,7 +402,7 @@ interface Place {
   readonly path: readonly string[];
 }
 
-function inside(places: readonly Place[], name: string): Place[] {
+function partOf(places: readonly Place[], name: string): Place[] {
   return places.map(({ variable, path }) => ({ variable, path: [...path, name] }));
 }
 
@@ -357,7 +411,7 @@ function sourceOf(app: UpgradeApp, variable: Node, depth: number): Place[] {
   if (Node.isBindingElement(variable)) {
     const whole = variable.getParent().getParent();
     return Node.isVariableDeclaration(whole)
-      ? inside(placesOf(app, whole.getInitializer(), depth), keyOf(variable))
+      ? partOf(placesOf(app, whole.getInitializer(), depth), keyOf(variable))
       : [];
   }
   // const socket = options.socket
@@ -374,7 +428,7 @@ function placesOf(app: UpgradeApp, node: Node | undefined, depth = 6): Place[] {
     return [];
   }
   if (Node.isPropertyAccessExpression(value)) {
-    return inside(placesOf(app, value.getExpression(), depth - 1), value.getName());
+    return partOf(placesOf(app, value.getExpression(), depth - 1), value.getName());
   }
   if (Node.isIdentifier(value)) {
     const variable = declarationOf(app, value);
@@ -391,7 +445,7 @@ function placesOf(app: UpgradeApp, node: Node | undefined, depth = 6): Place[] {
     return [{ variable: parent, path: [] }];
   }
   return Node.isPropertyAssignment(parent)
-    ? inside(placesOf(app, parent.getParent(), depth - 1), propertyName(parent))
+    ? partOf(placesOf(app, parent.getParent(), depth - 1), propertyName(parent))
     : [];
 }
 

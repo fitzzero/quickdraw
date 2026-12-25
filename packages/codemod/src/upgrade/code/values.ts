@@ -15,7 +15,6 @@ import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
   bracketed,
   isAnyFunction,
-  isAround,
   isFunction,
   keyOf,
   type Named,
@@ -23,6 +22,7 @@ import {
   propertyName,
   returnedBy,
   returnOf,
+  wholeOf,
   type Written,
   writtenValue,
 } from "./syntax";
@@ -277,21 +277,7 @@ export function passedTo(app: UpgradeApp, { value, from }: Setting): Setting {
 
 /** Whether the function that `property` stands in returns its object, or one that has it. */
 function isReturned(property: Node): boolean {
-  let object = property.getParentOrThrow();
-  for (let parent = object.getParent(); parent !== undefined; parent = object.getParent()) {
-    const isPart =
-      isAround(parent) ||
-      Node.isPropertyAssignment(parent) ||
-      Node.isSpreadAssignment(parent) ||
-      Node.isObjectLiteralExpression(parent) ||
-      Node.isArrayLiteralExpression(parent) ||
-      Node.isConditionalExpression(parent) ||
-      Node.isBinaryExpression(parent);
-    if (!isPart) {
-      break;
-    }
-    object = parent;
-  }
+  const object = wholeOf(property.getParentOrThrow());
   const fn = object.getFirstAncestor(isAnyFunction);
   return (isFunction(fn) ? returnedBy(fn) : []).some((returned) => {
     const name = plain(returned);

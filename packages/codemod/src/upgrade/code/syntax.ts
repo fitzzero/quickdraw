@@ -76,6 +76,21 @@ export function isAnyFunction(node: Node): boolean {
   return Node.isFunctionLikeDeclaration(node) || Node.isFunctionExpression(node);
 }
 
+/** The whole expression that `node` is a part of, through literals, spreads and conditions: `{ url, ...options }`. */
+export function wholeOf(node: Node): Node {
+  const parent = node.getParent();
+  const isPart =
+    isAround(parent) ||
+    Node.isPropertyAssignment(parent) ||
+    Node.isShorthandPropertyAssignment(parent) ||
+    Node.isSpreadAssignment(parent) ||
+    Node.isObjectLiteralExpression(parent) ||
+    Node.isArrayLiteralExpression(parent) ||
+    Node.isConditionalExpression(parent) ||
+    Node.isBinaryExpression(parent);
+  return isPart ? wholeOf(parent) : node;
+}
+
 /** The expressions that a function returns, not those of the functions inside of it. */
 export function returnedBy(fn: Written): Node[] {
   const body = fn.getBody();
