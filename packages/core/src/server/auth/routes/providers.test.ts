@@ -3,16 +3,33 @@
 // browser to, and the profile each reads after the code exchange, with the
 // provider's endpoints answered by a stubbed `fetch`.
 
+import type { RequestListener } from "node:http";
+import { runInNewContext } from "node:vm";
+import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { fetchGitHubEmails } from "../github";
 import { googleProvider } from "../google";
 import { exchangeOAuthCode } from "../oauth";
+import {
+  APP_ORIGIN,
+  authHarness,
+  cookiesSet,
+  cookieValue,
+  get,
+  listen,
+  locationOf,
+  routeWarnings,
+} from "./__tests__/harness";
 import { guest } from "./guest";
 import { discord, github, google, mock } from "./providers";
 
 const REDIRECT = "https://api.test/auth/google/callback";
 
+const harness = authHarness();
+
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 /** Answers the token request, then the userinfo request; records both. */
@@ -369,6 +386,192 @@ describe("exchangeOAuthCode", () => {
       Authorization: "Bearer at",
       "X-Id": "1",
     });
+  });
+});
+
+describe("a provider that does not answer", () => {
+  const credentials = { clientId: "c", clientSecret: "s" };
+
+  /** How a listener answers one request, and whether it leaves the request hanging. */
+  interface Answer {
+    readonly respond: RequestListener;
+    readonly hangs: boolean;
+  }
+
+  const token: Answer = {
+    respond: (_req, res) => {
+      res.end(JSON.stringify({ access_token: "at", token_type: "Bearer" }));
+    },
+    hangs: false,
+  };
+  /** Accepts the request and never answers. */
+  const silent: Answer = { respond: () => undefined, hangs: true };
+  /** Sends the headers and the start of a body, then nothing more. */
+  const stalls = (status: number): Answer => ({
+    respond: (_req, res) => {
+      res.writeHead(status, { "content-type": "application/json" });
+      res.write('{"access_token":');
+    },
+    hangs: true,
+  });
+
+  /**
+   * Shortens the limit of each request `hangs` says hangs (fake timers do not
+   * reach `AbortSignal.timeout`); the others keep theirs, which a slow runner
+   * does not miss. Records the limits asked for.
+   */
+  function stubLimits(...hangs: boolean[]): number[] {
+    const limits: number[] = [];
+    const timeout = AbortSignal.timeout.bind(AbortSignal);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      limits.push(ms);
+      return timeout(hangs[limits.length - 1] === true ? 200 : ms);
+    });
+    return limits;
+  }
+
+  /**
+   * Sends every request for a provider's host to a real listener, which
+   * answers them in turn, with the limits of `stubLimits`. Records the
+   * limits asked for and the paths.
+   */
+  async function stubListener(...answers: Answer[]): Promise<{
+    readonly limits: number[];
+    readonly paths: string[];
+  }> {
+    const limits = stubLimits(...answers.map((answer) => answer.hangs));
+    const paths: string[] = [];
+    const app = express();
+    app.use((req, res) => {
+      paths.push(req.path);
+      (answers.shift() ?? silent).respond(req, res);
+    });
+    const listener = await listen(app);
+    harness.servers.push(listener.server);
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string, init?: RequestInit) => {
+      const { protocol, pathname } = new URL(input);
+      return network(protocol === "https:" ? `${listener.url}${pathname}` : input, init);
+    });
+    return { limits, paths };
+  }
+
+  it.each([
+    { name: "Google", provider: google(credentials), how: "never answers", answer: silent },
+    { name: "Google", provider: google(credentials), how: "stalls mid-body", answer: stalls(200) },
+    { name: "Discord", provider: discord(credentials), how: "never answers", answer: silent },
+    { name: "GitHub", provider: github(credentials), how: "never answers", answer: silent },
+  ])("lands on the sign-in page when $name $how", async ({ name, provider, answer }) => {
+    const { url, logger, logins } = await harness.boot({
+      providers: [provider],
+      errorPath: "/auth/login",
+    });
+    const { limits, paths } = await stubListener(answer);
+    const started = await get(`${url}/auth/${provider.id}/start`);
+    const state = new URL(locationOf(started)).searchParams.get("state") ?? "";
+    const response = await get(
+      `${url}/auth/${provider.id}/callback?code=the-code&state=${state}`,
+      `qd_oauth=${cookieValue(started, "qd_oauth")}`,
+    );
+    expect(locationOf(response)).toBe(`${APP_ORIGIN}/auth/login?error=failed`);
+    expect(cookiesSet(response).has("session")).toBe(false);
+    expect(routeWarnings(logger)).toEqual([
+      {
+        level: "warn",
+        message: "A sign-in's code exchange failed",
+        meta: {
+          category: "quickdraw.auth",
+          provider: provider.id,
+          error: `${name} did not answer within 10 s`,
+        },
+      },
+    ]);
+    expect(limits).toEqual([10_000]);
+    expect(paths).toHaveLength(1);
+    expect(logins).toEqual([]);
+  });
+
+  it.each([
+    { what: "the user info request", answers: [token, silent] },
+    { what: "the user info's body", answers: [token, stalls(200)] },
+    { what: "a refusal's body", answers: [stalls(400)] },
+  ])("limits $what", async ({ answers }) => {
+    const expected = answers.map(() => 10_000);
+    const { limits, paths } = await stubListener(...answers);
+    await expect(google(credentials).profile("code", REDIRECT)).rejects.toThrow(
+      "Google did not answer within 10 s",
+    );
+    expect(limits).toEqual(expected);
+    expect(paths).toHaveLength(expected.length);
+  });
+
+  it.each([
+    { how: "never answers", answer: silent },
+    { how: "stalls mid-body", answer: stalls(200) },
+  ])("ends fetchGitHubEmails when GitHub $how", async ({ answer }) => {
+    const { limits, paths } = await stubListener(answer);
+    await expect(fetchGitHubEmails("gho_at")).rejects.toThrow("GitHub did not answer within 10 s");
+    expect(limits).toEqual([10_000]);
+    expect(paths).toEqual(["/user/emails"]);
+  });
+
+  it("limits an app's own OAuthProvider, under its name", async () => {
+    await stubListener(silent);
+    await expect(
+      exchangeOAuthCode(
+        { ...googleProvider, name: "acme-id" },
+        { ...credentials, redirectUri: REDIRECT },
+        "code",
+      ),
+    ).rejects.toThrow("acme-id did not answer within 10 s");
+  });
+
+  /** A replaced `fetch` that rejects with `reason` once its signal aborts. */
+  function stubAbortedFetch(reason: unknown): void {
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(reason);
+          });
+        }),
+    );
+  }
+
+  it.each([
+    {
+      what: "an error of another realm",
+      reason: runInNewContext(
+        `Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" })`,
+      ) as unknown,
+    },
+    {
+      what: "an AbortError of its own",
+      reason: new DOMException("The user aborted a request.", "AbortError"),
+    },
+  ])("names the provider when fetch rejects with $what at the limit", async ({ reason }) => {
+    stubLimits(true);
+    stubAbortedFetch(reason);
+    await expect(google(credentials).profile("code", REDIRECT)).rejects.toThrow(
+      "Google did not answer within 10 s",
+    );
+  });
+
+  it("leaves an app's own, shorter limit its own error", async () => {
+    const own = new DOMException("The app's limit of 3 s", "TimeoutError");
+    vi.stubGlobal("fetch", () => Promise.reject(own));
+    await expect(google(credentials).profile("code", REDIRECT)).rejects.toBe(own);
+  });
+
+  it("leaves a broken answer and a dropped connection their own errors", async () => {
+    await stubListener(
+      { respond: (_req, res) => res.end("<html>"), hangs: false },
+      { respond: (req) => req.socket.destroy(), hangs: false },
+    );
+    const { profile } = google(credentials);
+    await expect(profile("code", REDIRECT)).rejects.toThrow("is not valid JSON");
+    await expect(profile("code", REDIRECT)).rejects.toThrow("fetch failed");
   });
 });
 
