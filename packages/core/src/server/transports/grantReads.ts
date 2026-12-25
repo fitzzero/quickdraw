@@ -2,13 +2,16 @@
 // user's grants when `server.access.refresh` is called on it, when another
 // node says it reloaded them, and when a socket of theirs connects while they
 // change (`grants.ts`). Reads overlap, and may finish in another order than
-// they began in. A read holds what was stored when it began or later, so the
-// one that began last is the one to believe:
+// they began in. A read holds what was stored when it began or later, and each
+// change this node hears of begins one, so the last of those is new enough:
 //
-// - the read that began last sets the grants;
-// - one that finishes while a later one is still out, or after a later one
+// - it sets the grants, and so does a read that began after it;
+// - one that began before it and finishes while it is still out, or after it
 //   failed, may be out of date: it takes grants away at once, and gives none;
 // - one that finishes after a later one did changes nothing.
+//
+// A connecting socket's second read follows a change that has a read of its
+// own, so it holds that one back neither while it is out nor when it failed.
 //
 // A user with no read out takes no memory.
 
@@ -37,14 +40,18 @@ export interface GrantRead {
 
 /** The reads of users' grants on one node. */
 export interface GrantReads {
+  /** Begins the read of a change: a reload on this node, or another node's message about one. */
   begin(userId: string): GrantRead;
+  /** Begins a connecting socket's second read, which follows no change of its own. */
+  beginAgain(userId: string): GrantRead;
   /** True while a read of the user's grants is out. */
   reading(userId: string): boolean;
 }
 
 interface UserReads {
-  /** How many reads began, and which of them is the latest that finished. */
+  /** How many reads began, which of them is the latest of a change, and which the latest that finished. */
   begun: number;
+  change: number;
   finished: number;
   out: number;
   found: ServiceGrants;
@@ -53,33 +60,38 @@ interface UserReads {
 /** Creates the order of one node's reads. */
 export function createGrantReads(): GrantReads {
   const users = new Map<string, UserReads>();
-  return Object.freeze({
-    begin(userId: string): GrantRead {
-      const reads = users.get(userId) ?? { begun: 0, finished: 0, out: 0, found: {} };
-      users.set(userId, reads);
-      reads.begun += 1;
-      reads.out += 1;
-      const turn = reads.begun;
-      const end = (): void => {
-        reads.out -= 1;
-        if (reads.out === 0) {
-          users.delete(userId);
+  const start = (userId: string, isChange: boolean): GrantRead => {
+    const reads = users.get(userId) ?? { begun: 0, change: 0, finished: 0, out: 0, found: {} };
+    users.set(userId, reads);
+    reads.begun += 1;
+    reads.out += 1;
+    const turn = reads.begun;
+    if (isChange) {
+      reads.change = turn;
+    }
+    const end = (): void => {
+      reads.out -= 1;
+      if (reads.out === 0) {
+        users.delete(userId);
+      }
+    };
+    return {
+      done(grants) {
+        end();
+        if (turn < reads.finished) {
+          return { may: "nothing", grants: reads.found };
         }
-      };
-      return {
-        done(grants) {
-          end();
-          if (turn < reads.finished) {
-            return { may: "nothing", grants: reads.found };
-          }
-          reads.finished = turn;
-          reads.found = grants;
-          return { may: turn === reads.begun ? "set" : "lower", grants };
-        },
-        failed: end,
-        overlapped: () => reads.begun > 1,
-      };
-    },
+        reads.finished = turn;
+        reads.found = grants;
+        return { may: turn >= reads.change ? "set" : "lower", grants };
+      },
+      failed: end,
+      overlapped: () => reads.begun > 1,
+    };
+  };
+  return Object.freeze({
+    begin: (userId: string) => start(userId, true),
+    beginAgain: (userId: string) => start(userId, false),
     reading: (userId: string) => users.has(userId),
   });
 }

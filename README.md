@@ -874,7 +874,12 @@ export const taskService = qd.defineService(task, {
   an in-process caller (`qd.caller`) at its first call. With
   `auth.serviceAccessSource: { model: "user", column: "serviceAccess" }`, a
   tracked write to that column refreshes the user's open sockets
-  (`qd:access`), and in-process callers load the grants again.
+  (`qd:access`), and in-process callers load the grants again. A socket that
+  connects while its user's grants change can load them twice, and behind a
+  cluster adapter every node with a socket of the user loads them after a
+  change: pass `loadServiceAccess` on every node, and let it read the
+  database that takes the writes ([docs/deploying.md](docs/deploying.md),
+  "What holds across nodes").
 - Policies: `owner(field)`, `jsonAcl(field, { owner? })`,
   `members({ model, entry, user, level, levels? })`, `inherit({ from, via })`,
   `anyOf(...)`, `resolver({ levelsFor, where?, reads })` and `everyone(level)`

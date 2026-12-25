@@ -16,6 +16,7 @@ import { connectionRecovery } from "./notes/connection-recovery";
 import { devSignInEnv } from "./notes/dev-sign-in-env";
 import { hookReturnsQuery } from "./notes/hook-returns-query";
 import { kitShareAll } from "./notes/kit-share-all";
+import { loaderReadsPrimary } from "./notes/loader-reads-primary";
 import { mcpOrigins } from "./notes/mcp-origins";
 import { mockSession } from "./notes/mock-session";
 import { ownMcpRoute } from "./notes/own-mcp-route";
@@ -69,6 +70,7 @@ export const NOTES: readonly UpgradeNote[] = [
   sessionEndedScreen,
   selfListPolicy,
   channelRequires,
+  loaderReadsPrimary,
   redisKeyPrefix,
   mcpOrigins,
   trackedType,
