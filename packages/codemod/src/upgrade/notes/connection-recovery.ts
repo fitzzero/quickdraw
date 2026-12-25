@@ -1,40 +1,28 @@
 // `connectionStateRecovery` in `createServer`'s `socket`: the server doesn't start
 // with it, because a socket that came back this way skipped the sign-in.
 
-import {
-  type CallExpression,
-  Node,
-  type PropertyAssignment,
-  type ShorthandPropertyAssignment,
-} from "ts-morph";
+import { Node, type PropertyAssignment, type ShorthandPropertyAssignment } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { isOutside, packageOf, propertiesCalled, serverCalls, unseen } from "../code/quickdraw";
-import { type Option, optionOf, within } from "../code/values";
+import { propertiesCalled, serverCalls } from "../code/quickdraw";
+import { optionOf } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 const NAME = "connectionStateRecovery";
 
-/** The option in the `socket` of each server. */
-function inServers(app: UpgradeApp): { call: CallExpression; option: Option }[] {
-  return serverCalls(app).map((call) => {
+/** The places in a server's `socket`, which the code shows to be there. */
+function inServers(app: UpgradeApp): Set<Node> {
+  const nodes = serverCalls(app).flatMap((call) => {
     const socket = optionOf(app, call.getArguments()[0], "socket");
-    return { call, option: within(app, socket, NAME) };
+    const found = socket.state === "there" ? optionOf(app, socket.value, NAME) : socket;
+    return found.state === "there" ? [found.node] : [];
   });
+  return new Set(nodes);
 }
 
-/** The places where the code shows that a server gets it. */
-function sureIn(servers: readonly { option: Option }[]): Set<Node> {
-  return new Set(servers.flatMap(({ option }) => (option.state === "there" ? [option.node] : [])));
-}
-
-/** Whether the object goes right into something of another package: Socket.IO's own `new Server(...)`. */
-function isOthers(
-  app: UpgradeApp,
-  property: PropertyAssignment | ShorthandPropertyAssignment,
-): boolean {
+/** Whether the object goes right into something else: the app's own `new Server(...)`. */
+function isOthers(property: PropertyAssignment | ShorthandPropertyAssignment): boolean {
   const user = property.getParent().getParent();
-  const isGiven = Node.isCallExpression(user) || Node.isNewExpression(user);
-  return isGiven && packageOf(app, user.getExpression()) !== undefined;
+  return Node.isCallExpression(user) || Node.isNewExpression(user);
 }
 
 /** Takes the option out, and `socket` with it when that has nothing else. */
@@ -53,18 +41,15 @@ export const connectionRecovery: UpgradeNote = {
   title: "`createServer` refuses Socket.IO's connection state recovery",
   todo: `Take \`${NAME}\` out: the server doesn't start with it. quickdraw's clients resume what they missed by themselves.`,
   detect: (app) => {
-    const servers = inServers(app);
-    const sure = sureIn(servers);
-    const written = propertiesCalled(app, NAME)
-      .filter((it) => sure.has(it) || !isOthers(app, it))
+    const sure = inServers(app);
+    return propertiesCalled(app, NAME)
+      .filter((it) => sure.has(it) || !isOthers(it))
       .map((it) =>
         app.at(it, sure.has(it) ? undefined : "the code doesn't show which server gets this"),
       );
-    const outside = servers.filter(({ option }) => isOutside(app, option));
-    return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
   },
   fix: (app) => {
-    const sure = sureIn(inServers(app));
+    const sure = inServers(app);
     propertiesCalled(app, NAME)
       .filter((it) => sure.has(it))
       .forEach(takeOut);

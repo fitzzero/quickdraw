@@ -11,8 +11,8 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { bindingOf, declarationOf, importedBy, isCore, isPackage, wholeModule } from "./names";
-import { type Option, optionOf, plain, propertyName } from "./values";
+import { bindingOf, declarationOf, importedBy, isCore, moduleOf } from "./names";
+import { optionOf, plain, propertyName } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -37,9 +37,10 @@ export function coreName(app: UpgradeApp, node: Node | undefined): string | unde
   const [owner, name] = isMember
     ? [value.getExpression(), value.getName()]
     : [value.getLeft(), value.getRight().getText()];
-  const from = Node.isIdentifier(owner) ? wholeModule(bindingOf(owner)) : undefined;
-  if (from !== undefined) {
-    return isCore(from) ? name : undefined;
+  const binding = Node.isIdentifier(owner) ? bindingOf(owner) : undefined;
+  if (Node.isNamespaceImport(binding)) {
+    const from = moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+    return from !== undefined && isCore(from) ? name : undefined;
   }
   const whole = coreName(app, owner);
   return whole === undefined ? undefined : `${whole}.${name}`;
@@ -71,39 +72,12 @@ export function callsOf(app: UpgradeApp, name: string): CallExpression[] {
 }
 
 /**
- * The package that made `node`, through the app's variables: `otelOnCall({ meter })`.
- * `undefined` for what the app's own code makes, and for what a function of it is given.
+ * Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which
+ * take the same options. The first two are members of what an app calls
+ * `initQuickdraw()`, so they count by their names.
  */
-export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): string | undefined {
-  let root = plain(node);
-  while (
-    Node.isCallExpression(root) ||
-    Node.isPropertyAccessExpression(root) ||
-    Node.isAwaitExpression(root)
-  ) {
-    root = plain(root.getExpression());
-  }
-  const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
-  const from = importedBy(declaration)?.module ?? wholeModule(declaration);
-  if (declaration !== undefined && from !== undefined) {
-    return isPackage(app, declaration.getSourceFile(), from) ? from : undefined;
-  }
-  // const { socket } = shared
-  const variable = Node.isBindingElement(declaration)
-    ? declaration.getParent().getParent()
-    : declaration;
-  return Node.isVariableDeclaration(variable) && depth > 0
-    ? packageOf(app, variable.getInitializer(), depth - 1)
-    : undefined;
-}
-
-/**
- * Every call of a function that goes by one of `names`: members of what an app calls
- * `initQuickdraw()`, so they count by their names. Another package can have one of the
- * same name, as Node's `createServer`, which takes a listener.
- */
-export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallExpression[] {
-  return filesWith(app, ...names)
+export function serverCalls(app: UpgradeApp): CallExpression[] {
+  return filesWith(app, "createServer", "createDispatcher", "createTestApp")
     .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
     .filter((call) => {
       const callee = plain(call.getExpression());
@@ -112,17 +86,14 @@ export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallEx
         : Node.isIdentifier(callee)
           ? (importedBy(bindingOf(callee))?.name ?? callee.getText())
           : "";
-      if (!names.includes(name)) {
+      if (!["createServer", "createDispatcher", "createTestApp"].includes(name)) {
         return false;
       }
-      const from = packageOf(app, callee);
-      return from === undefined || isCore(from);
+      // Node's own `createServer`, which takes a listener, and any other package's.
+      const root = Node.isPropertyAccessExpression(callee) ? callee.getExpression() : callee;
+      const source = importedBy(Node.isIdentifier(root) ? declarationOf(app, root) : undefined);
+      return source === undefined || isCore(source.module);
     });
-}
-
-/** Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which take the same options. */
-export function serverCalls(app: UpgradeApp): CallExpression[] {
-  return callsNamed(app, "createServer", "createDispatcher", "createTestApp");
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */
@@ -136,14 +107,6 @@ export function propertiesCalled(
       ...file.getDescendantsOfKind(SyntaxKind.ShorthandPropertyAssignment),
     ])
     .filter((property) => propertyName(property) === name);
-}
-
-/**
- * Whether another package can have set an option. What the app's own code sets is found
- * by the option's name, so a note that looks for that asks here about the rest.
- */
-export function isOutside(app: UpgradeApp, option: Option): boolean {
-  return option.state === "hidden" && option.by.some((it) => packageOf(app, it) !== undefined);
 }
 
 /** Why a finding can't be sure, when a part of the options is built somewhere else. */

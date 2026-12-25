@@ -1,18 +1,13 @@
 // `share: "all"` on a kit's method whose answer depends on who asks: one user got
 // the rows of another. `defineService` refuses it, so the server doesn't start.
 
-import {
-  Node,
-  type ObjectLiteralExpression,
-  type PropertyAssignment,
-  type ShorthandPropertyAssignment,
-} from "ts-morph";
+import { Node, type ObjectLiteralExpression, type PropertyAssignment } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { kitMethodIn, kitMethodOf } from "../code/kits";
+import { kitMethodOf } from "../code/kits";
 import { coreName, propertiesCalled } from "../code/quickdraw";
-import { definedIn, membersOf, servicesOf } from "../code/services";
-import { optionOf, plain, setTo, textOf, valueOf, writtenValue } from "../code/values";
-import type { Finding, UpgradeNote } from "../notes";
+import { membersOf } from "../code/services";
+import { plain, textOf, valueOf } from "../code/values";
+import type { UpgradeNote } from "../notes";
 
 /** The methods that answer each caller with what that caller may see. */
 const REFUSED = new Set([
@@ -28,16 +23,6 @@ const REFUSED = new Set([
 /** The rest of what the kits can make. A name in neither can be a contract's own for one of them. */
 const ALLOWED = new Set(["get", "adminMeta", "adminSubscribers"]);
 
-/** Why the kit's method `name` can't be `"all"`, `undefined` when it can. */
-function refusalOf(name: string): string | undefined {
-  if (ALLOWED.has(name)) {
-    return undefined;
-  }
-  return REFUSED.has(name)
-    ? `on \`${name}\``
-    : `on \`${name}\`, a name of the contract's own: only \`get\` may stay \`"all"\``;
-}
-
 /** Whether the code shows what is spread: a method of the app's own, or something else of quickdraw's. */
 function isShown(app: UpgradeApp, spread: Node): boolean {
   const value = plain(spread);
@@ -49,67 +34,51 @@ function isShown(app: UpgradeApp, spread: Node): boolean {
   return isOther || membersOf(app, spread).hidden.length === 0;
 }
 
-/** A `share: "all"` beside something that is spread, and why it's refused or may be. */
+/** A `share: "all"` beside a kit's method, and the method's name. */
 interface Shared {
-  readonly property: PropertyAssignment | ShorthandPropertyAssignment;
-  /** The kit's method, `undefined` when the code doesn't show what is spread. */
+  readonly property: PropertyAssignment;
+  /** `undefined` when the code doesn't show what method that is. */
   readonly method: string | undefined;
-  readonly detail: string;
 }
 
 function sharedMethods(app: UpgradeApp): Shared[] {
-  return propertiesCalled(app, "share")
-    .filter((property) => textOf(app, writtenValue(property)) === "all")
-    .flatMap((property) => {
-      const object: ObjectLiteralExpression = property.getParent();
-      const spreads = object.getProperties().filter((it) => Node.isSpreadAssignment(it));
-      return spreads.flatMap((it): Shared[] => {
-        const spread = it.getExpression();
-        const method = kitMethodOf(app, spread)?.name;
-        const isClear = method === undefined && isShown(app, spread);
-        const detail =
-          method === undefined
-            ? "the code doesn't show whether this is a kit's method"
-            : refusalOf(method);
-        return isClear || detail === undefined ? [] : [{ property, method, detail }];
-      });
-    });
+  return propertiesCalled(app, "share").flatMap((property): Shared[] => {
+    if (!Node.isPropertyAssignment(property) || textOf(app, property.getInitializer()) !== "all") {
+      return [];
+    }
+    const object: ObjectLiteralExpression = property.getParent();
+    return object
+      .getProperties()
+      .filter((it) => Node.isSpreadAssignment(it))
+      .map((it) => ({
+        spread: it.getExpression(),
+        method: kitMethodOf(app, it.getExpression())?.name,
+      }))
+      .filter(({ spread, method }) =>
+        method === undefined ? !isShown(app, spread) : !ALLOWED.has(method),
+      )
+      .map(({ method }) => ({ property, method }));
+  });
 }
 
-/** The kits' methods in services whose `share` isn't written beside them, or can't be read there. */
-function sharedElsewhere(app: UpgradeApp): Finding[] {
-  return servicesOf(app)
-    .flatMap(({ call }) => definedIn(app, call, "methods").members)
-    .flatMap(({ node, value }) => {
-      const method = kitMethodIn(app, value)?.name;
-      const detail = method === undefined ? undefined : refusalOf(method);
-      const share = optionOf(app, value, "share");
-      const mode = textOf(app, setTo(share));
-      if (detail === undefined || mode === "caller") {
-        return [];
-      }
-      if (share.state === "there" && mode === "all") {
-        const isBeside = share.node.getParent() === valueOf(app, value);
-        return isBeside ? [] : [app.at(node, `${detail}; it comes from what is spread here`)];
-      }
-      // What a kit makes has no `share` that it would refuse.
-      const isKits = share.state === "hidden" && share.by.every((it) => kitMethodOf(app, it));
-      const doubt = `${detail}, if its \`share\` is \`"all"\`: the code doesn't show that`;
-      return isKits ? [] : [app.at(node, doubt)];
-    });
+function detailOf(method: string | undefined): string {
+  if (method === undefined) {
+    return "the code doesn't show whether this is a kit's method";
+  }
+  return REFUSED.has(method)
+    ? `on \`${method}\``
+    : `on \`${method}\`, a name of the contract's own: only \`get\` may stay \`"all"\``;
 }
 
 export const kitShareAll: UpgradeNote = {
   id: "kit-share-all",
   title: "A kit's method can't be `share: \"all\"` when its answer depends on who asks",
   todo: 'Write `share: "caller"`, which still runs the same call of one user only once. With `"all"` the server doesn\'t start.',
-  detect: (app) => [
-    ...sharedMethods(app).map(({ property, detail }) => app.at(property, detail)),
-    ...sharedElsewhere(app),
-  ],
+  detect: (app) =>
+    sharedMethods(app).map(({ property, method }) => app.at(property, detailOf(method))),
   fix: (app) => {
     for (const { property, method } of sharedMethods(app)) {
-      const written = plain(writtenValue(property));
+      const written = plain(property.getInitializer());
       // A constant that holds "all" can be used for other methods too.
       if (REFUSED.has(method ?? "") && Node.isStringLiteral(written)) {
         written.setLiteralValue("caller");

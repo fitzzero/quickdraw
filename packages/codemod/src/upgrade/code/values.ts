@@ -16,7 +16,7 @@ import {
   SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
+import { bindingOf, declarationOf, exportedFrom, moduleOf } from "./names";
 
 /** `node` inside its parentheses, type assertions, `satisfies` and `!`. */
 export function plain(node: Node | undefined): Node | undefined {
@@ -69,9 +69,12 @@ function valueOfMember(
   depth: number,
 ): Node | undefined {
   const target = plain(object);
-  const from = Node.isIdentifier(target) ? wholeModule(bindingOf(target)) : undefined;
-  if (target !== undefined && from !== undefined) {
-    return valueOfDeclaration(app, exportedFrom(app, target.getSourceFile(), from, name), depth);
+  const binding = Node.isIdentifier(target) ? bindingOf(target) : undefined;
+  if (Node.isNamespaceImport(binding)) {
+    const from = moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+    const member =
+      from === undefined ? undefined : exportedFrom(app, binding.getSourceFile(), from, name);
+    return valueOfDeclaration(app, member, depth);
   }
   const option = optionOf(app, object, name, depth);
   return option.state === "there" ? valueOf(app, option.value, depth - 1) : undefined;
@@ -112,11 +115,7 @@ export type Option =
     }
   | { readonly state: "missing" }
   /** The object, or a part of it, is built where this can't see it. */
-  | {
-      readonly state: "hidden";
-      /** The expressions that can hold it and that the code doesn't show. */
-      readonly by: readonly Node[];
-    };
+  | { readonly state: "hidden" };
 
 /** What an option is set to, `undefined` when it isn't there. */
 export function setTo(option: Option): Node | undefined {
@@ -124,13 +123,14 @@ export function setTo(option: Option): Node | undefined {
 }
 
 const MISSING: Option = { state: "missing" };
+const HIDDEN: Option = { state: "hidden" };
 
-/** The option when any of several objects has it, and hidden when one of them may. */
+/** Of several objects one may be the one: the option is there when any of them has it. */
 function anyOf(options: readonly Option[]): Option {
-  const by = options.flatMap((it) => (it.state === "hidden" ? it.by : []));
   return (
     options.find(({ state }) => state === "there") ??
-    (by.length > 0 ? { state: "hidden", by } : MISSING)
+    options.find(({ state }) => state === "hidden") ??
+    MISSING
   );
 }
 
@@ -155,7 +155,7 @@ function inLiteral(
   name: string,
   depth: number,
 ): Option {
-  const spreads: Option[] = [];
+  let isHidden = false;
   // From the last one, which wins.
   for (const property of object.getProperties().toReversed()) {
     if (Node.isSpreadAssignment(property)) {
@@ -163,24 +163,27 @@ function inLiteral(
       if (spread.state === "there") {
         return spread;
       }
-      spreads.push(spread);
+      isHidden ||= spread.state === "hidden";
     } else if (propertyName(property) === name) {
       return { state: "there", node: property, value: writtenValue(property) };
     }
   }
-  return anyOf(spreads);
+  return isHidden ? HIDDEN : MISSING;
 }
 
 /**
  * What a call of the app's own function gives, when the code shows one thing: what the
  * function returns, or the argument that it hands back, as a helper for types does.
  */
-export function madeBy(app: UpgradeApp, call: CallExpression, depth = DEPTH): Node | undefined {
+function madeBy(app: UpgradeApp, call: CallExpression, depth: number): Node | undefined {
   const fn = valueOf(app, call.getExpression(), depth);
-  const returned = returnOf(fn);
+  const [returned, another] = isFunction(fn) ? returnedBy(fn) : [];
+  if (!isFunction(fn) || another !== undefined) {
+    return undefined;
+  }
   const value = plain(returned);
   const binding = Node.isIdentifier(value) ? bindingOf(value) : undefined;
-  return Node.isParameterDeclaration(binding) && isFunction(fn)
+  return Node.isParameterDeclaration(binding)
     ? call.getArguments()[fn.getParameters().indexOf(binding)]
     : returned;
 }
@@ -192,12 +195,7 @@ export function resultOf(app: UpgradeApp, node: Node | undefined, depth = DEPTH)
   return made === undefined ? value : resultOf(app, made, depth - 1);
 }
 
-/**
- * Whether `object` has the option `name`: written there, spread into it or built elsewhere.
- * `object` is what stands in the code, and `undefined` when nothing does. What `valueOf`
- * can't follow is `undefined` too, so ask about the node itself, or `within` for an
- * option of an option: something that isn't shown is never something that is missing.
- */
+/** Whether `object` has the option `name`: written there, spread into it or built elsewhere. */
 export function optionOf(
   app: UpgradeApp,
   object: Node | undefined,
@@ -211,12 +209,6 @@ export function optionOf(
   if (Node.isObjectLiteralExpression(value)) {
     return inLiteral(app, value, name, depth);
   }
-  if (Node.isCallExpression(value)) {
-    const made = madeBy(app, value, depth - 1);
-    return made === undefined
-      ? { state: "hidden", by: [value] }
-      : optionOf(app, made, name, depth - 1);
-  }
   if (Node.isConditionalExpression(value)) {
     return anyOf(
       [value.getWhenTrue(), value.getWhenFalse()].map((it) => optionOf(app, it, name, depth - 1)),
@@ -229,18 +221,9 @@ export function optionOf(
       ? right
       : anyOf([optionOf(app, value.getLeft(), name, depth - 1), right]);
   }
-  // `undefined`, null, false, and a function, which is no object of options
   const nothing =
-    Node.isIdentifier(value) ||
-    Node.isNullLiteral(value) ||
-    Node.isFalseLiteral(value) ||
-    isFunction(value);
-  return nothing ? MISSING : { state: "hidden", by: [value ?? object] };
-}
-
-/** An option of an option. It's hidden when the outer one is, and missing when that is. */
-export function within(app: UpgradeApp, outer: Option, name: string): Option {
-  return outer.state === "there" ? optionOf(app, outer.value, name) : outer;
+    Node.isIdentifier(value) || Node.isNullLiteral(value) || Node.isFalseLiteral(value);
+  return nothing ? MISSING : HIDDEN;
 }
 
 /** A function that is written out, with its body. */
@@ -270,12 +253,6 @@ export function returnedBy(fn: Written): Node[] {
     .getDescendantsOfKind(SyntaxKind.ReturnStatement)
     .filter((it) => it.getFirstAncestor(isAnyFunction) === fn)
     .flatMap((it) => it.getExpression() ?? []);
-}
-
-/** What a function returns, when that is one expression. */
-export function returnOf(fn: Node | undefined): Node | undefined {
-  const [returned, another] = isFunction(fn) ? returnedBy(fn) : [];
-  return another === undefined ? returned : undefined;
 }
 
 /** The text of a string that is written out, `undefined` for any other value. */
