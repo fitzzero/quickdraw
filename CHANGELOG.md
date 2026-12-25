@@ -37,6 +37,10 @@ places of that change in an app, or makes the edit.
   answer writes into the cache. It does not for a list that an effect copies
   from `data`. New credentials, of the same user too, drop the frames that
   still wait, also as over a browser's WebSocket, where nothing changes.
+- **The warning about a node that doesn't answer names the right version.** Nodes
+  answer presence requests since 5.1.2, and the warning and `docs/deploying.md` said
+  since 5.1.1. Whoever upgraded from 5.1.1 one node at a time read there that the
+  old nodes answer, and they don't.
 
 ### Codemod
 
@@ -67,6 +71,15 @@ places of that change in an app, or makes the edit.
 - **The template is upgraded as an app is, before every change to the packages
   merges.** CI's `template` job installs the packages with the packed
   `quickdraw-codemod upgrade --from`, and its log says what the command did.
+- **An entry that apps have to hear of ends with its upgrade note, or with why it
+  has none.** A test holds every such entry since 5.2.0 to that, and
+  `docs/releasing.md` says how to write a note. The `template` job asks for one too.
+  A step of the template that a change makes fail was let through when the changelog
+  had an entry about it. Now `upgrade` also has to list a place in the template that
+  it doesn't list without the change.
+- **A large pull request no longer skips the `godot` and `cluster` jobs.** Their
+  search for changed files stopped at its first match, which made git fail on a list
+  of about a thousand files, and the job was skipped as if nothing had changed.
 
 ## [5.2.0] - 2026-12-25
 
