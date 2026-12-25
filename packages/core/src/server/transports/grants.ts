@@ -16,7 +16,13 @@ import { onNodeEvent } from "../cluster/deployment";
 import type { AdapterProbe } from "../emit/hub";
 import { describeError } from "../pipeline/metrics";
 import type { ResolvePrincipal, ServiceGrants } from "./auth";
-import { lowerGrants, sameGrants, type FinishedRead, type HeldGrants } from "./grantReads";
+import {
+  lowerGrants,
+  sameGrants,
+  type FinishedRead,
+  type GrantRead,
+  type HeldGrants,
+} from "./grantReads";
 import type { NodeGrants } from "./grantState";
 import type { QuickdrawIo, QuickdrawServerSocket } from "./types";
 
@@ -78,14 +84,18 @@ function applyRead(node: NodeGrants, userId: string, { may, grants }: FinishedRe
 }
 
 /**
- * Reads `userId`'s grants for this node's sockets, which were told `told`
+ * Reads `userId`'s grants (`read`) for this node's sockets, which were told `told`
  * and hold at most that, and resolves their subscriptions again when that
  * changed them, after the pass the message itself made. Never rejects: false
  * after a failure, which is logged and leaves the sockets with what they hold.
  */
-async function reread(node: NodeGrants, userId: string, told: HeldGrants): Promise<boolean> {
+async function reread(
+  node: NodeGrants,
+  userId: string,
+  told: HeldGrants,
+  read: GrantRead,
+): Promise<boolean> {
   const { io, load, logger, passes } = node;
-  const read = node.reads.begin(userId);
   let found: ServiceGrants;
   try {
     if (load === undefined) {
@@ -138,7 +148,9 @@ async function applySent(node: NodeGrants, userId: string, sent: ServiceGrants):
   const sockets = socketsOf(io, userId);
   // Without a socket here nobody holds them; a read that is out may still be out of date.
   const applied =
-    sockets.length > 0 || reads.reading(userId) ? reread(node, userId, sent) : undefined;
+    sockets.length > 0 || reads.reading(userId)
+      ? reread(node, userId, sent, reads.begin(userId))
+      : undefined;
   const waits = !sockets.every(({ data }) => sameGrants(data.principal?.serviceAccess, sent));
   await resolved;
   return waits ? ((await applied) ?? true) : true;
@@ -180,14 +192,15 @@ export function listenForGrants(node: NodeGrants): void {
  * `grantState.ts`). A socket keeps what it brought when that read fails.
  */
 export function followHandshakes(node: NodeGrants, resolve: ResolvePrincipal): ResolvePrincipal {
-  const { io, load, handshakes } = node;
+  const { io, load, handshakes, reads } = node;
   if (load === undefined) {
     return resolve;
   }
   io.on("connection", (socket) => {
     const { principal } = socket.data;
     if (handshakes.connected(socket) && principal !== null) {
-      void reread(node, principal.userId, principal.serviceAccess);
+      const { userId, serviceAccess } = principal;
+      void reread(node, userId, serviceAccess, reads.beginAgain(userId));
     }
   });
   return handshakes.following(resolve);

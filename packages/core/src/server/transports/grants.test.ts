@@ -302,6 +302,17 @@ describe("reads of a user's grants that overlap", () => {
     expect(holds()).toEqual(NONE);
   });
 
+  it("two refreshes give nothing from the older one while the newer is out", async () => {
+    const { app, holds, reads } = await node(NONE);
+    const both = [app.server.access.refresh(board.di), app.server.access.refresh(board.di)];
+    reads[0]?.resolve(ADMIN);
+    await both[0];
+    expect(holds()).toEqual(NONE);
+    reads[1]?.resolve(NONE);
+    expect(await both[1]).toEqual(NONE);
+    expect(holds()).toEqual(NONE);
+  });
+
   it("two refreshes resolve with the newer grants when the older finishes last", async () => {
     const { app, holds, reads } = await node(ADMIN);
     const both = [app.server.access.refresh(board.di), app.server.access.refresh(board.di)];
@@ -452,6 +463,42 @@ describe("a socket that connects while grants change", () => {
       expect(holds(connection)).toEqual(NONE);
     });
     expect(reads).toEqual([board.di]);
+  });
+
+  it.each([
+    ["given, while its own read is still out", ADMIN, false],
+    ["given, when its own read failed", ADMIN, true],
+    ["taken away, while its own read is still out", NONE, false],
+    ["taken away, when its own read failed", NONE, true],
+  ] as const)("holds up nothing that a reload finds: %s", async (_name, now, fails) => {
+    const before = now === ADMIN ? NONE : ADMIN;
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const first = await begins(as(board.di, before));
+    first.signIn();
+    const open = await first.connecting;
+    const second = await begins(as(board.di, before));
+    const refreshed = app.server.access.refresh(board.di);
+    second.signIn();
+    const connecting = await second.connecting;
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(2);
+    });
+    if (fails) {
+      found[1]?.reject(new Error("the database is down"));
+      await tick();
+    }
+    found[0]?.resolve(now);
+    expect(await refreshed).toEqual(now);
+    expect(holds(open)).toEqual(now);
+    expect(holds(connecting)).toEqual(now);
+    found[1]?.resolve(now);
+    await tick();
+    expect(holds(open)).toEqual(now);
   });
 
   it("reads them again for itself alone: its second read counts for no other handshake", async () => {
@@ -826,6 +873,22 @@ describe("the order of a user's reads", () => {
     b.failed();
     expect(reads.reading("u1")).toBe(false);
     expect(reads.begin("u1").overlapped()).toBe(false);
+  });
+
+  it("lets the read of a change give, whatever a connecting socket's read after it does", () => {
+    const reads = createGrantReads();
+    const [change, again] = [reads.begin("u1"), reads.beginAgain("u1")];
+    expect(change.done(ADMIN)).toEqual({ may: "set", grants: ADMIN });
+    // It began later, so what it finds is no older.
+    expect(again.done(NONE)).toEqual({ may: "set", grants: NONE });
+    const [older, newer] = [reads.begin("u1"), reads.beginAgain("u1")];
+    expect(newer.done(NONE)).toEqual({ may: "set", grants: NONE });
+    expect(older.done(ADMIN)).toEqual({ may: "nothing", grants: NONE });
+    // One that a change came after may be out of date itself.
+    const [socket, later] = [reads.beginAgain("u1"), reads.begin("u1")];
+    expect(socket.done(ADMIN)).toEqual({ may: "lower", grants: ADMIN });
+    later.failed();
+    expect(reads.reading("u1")).toBe(false);
   });
 
   it("takes grants down to the lower of two, and never up", () => {
