@@ -310,6 +310,104 @@ template that you try stays in effect.
 that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
 two at once.
 
+## From a release to the apps
+
+Nothing here knows the apps. Each one asks for releases itself, once a day, with a
+small workflow of its own that calls
+[`.github/workflows/upgrade-app.yml`](../.github/workflows/upgrade-app.yml). This
+repository is public, so a private app can call it too. The path of a change:
+
+1. It merges into `main`, and the workflow above publishes it to npm.
+2. Within a day an app's workflow runs `quickdraw-codemod upgrade`. When there is a new
+   version, it opens a pull request from `quickdraw/<version>`. The text is what the
+   command did and what it leaves by hand.
+3. It starts the app's CI on that pull request.
+4. When the app asked for it, a patch release merges by itself on the next day's run.
+   Everything else waits for a person.
+
+The caller, `.github/workflows/quickdraw-upgrade.yml` in the app:
+
+```yaml
+name: Quickdraw upgrade
+on:
+  schedule: [{ cron: "17 9 * * *" }]
+  workflow_dispatch:
+    inputs:
+      to: { description: "latest or a version", default: latest }
+jobs:
+  upgrade:
+    permissions: { contents: write, pull-requests: write, actions: write }
+    uses: fitzzero/quickdraw/.github/workflows/upgrade-app.yml@main
+    with:
+      to: ${{ inputs.to || 'latest' }}
+      merge-patches: true
+```
+
+The [`quickdraw-upgrade` skill](../packages/skills/skills/quickdraw-upgrade/SKILL.md)
+goes through the installation and lists all inputs. An app has to know this first:
+
+- **The caller only works from the app's default branch.** GitHub runs a schedule, and
+  shows the "Run workflow" button, only for a file that is there. Where `main` is the
+  default and pull requests go into `dev`, it begins with the app's own next release.
+- **In a public repository GitHub switches a schedule off** after 60 days without
+  activity.
+- **A repository setting has to be on**, and it's off by default: Settings, Actions,
+  General, "Workflow permissions", "Allow GitHub Actions to create and approve pull
+  requests". Without it the job `open` fails, and says so.
+- **The app's CI needs `workflow_dispatch:`.** GitHub holds back the runs of a pull
+  request that a workflow opened until a person approves them. A run that is started
+  with `workflow_dispatch` starts at once, so `open` starts the CI that way. **What
+  the CI binds to `pull_request` is skipped there**, the template's check for new
+  security advisories for example.
+- **A merge by the workflow starts no `on: push` workflow** of the app.
+
+What the jobs do is in `scripts/upgrade-app*.sh`, and
+`bash scripts/upgrade-app.test.sh` tests them. Three rules hold them together:
+
+- **The job that runs code of packages can only read, and the jobs that can write run
+  none.** `upgrade` hands over a patch. `open` and `merge` use it with git alone, and
+  refuse one that touches `.github/`.
+- **A merge goes by what the run finds itself**: the versions in the lockfiles, the
+  commit that `open` made and nobody changed, that a merge gives exactly what the
+  upgrade gives today, and the CI run that `open` started on that commit. The title,
+  the text and labels decide nothing. What isn't certain isn't merged, and the log of
+  the job `merge` says why.
+- **A person's work and a person's decision stay.** A branch that somebody else pushed
+  to is left alone, and a pull request that somebody closed, or merged and reverted,
+  doesn't come back.
+
+Apps call the workflow at `@main` on purpose: it's as trusted as the packages that it
+installs, and a fix to it reaches every app with the next release.
+
+**npm needs some minutes after a release.** A run in that gap ends red, says so, and
+opens nothing. The next day's run picks the release up. When npm answers with an older
+version than the open pull request has, the run changes nothing.
+
+### How an app tries `dev`
+
+A second caller, with `candidate: true`, packs this repository's `dev` and runs the
+app's own checks with it, as CI does with the template (`scripts/try-template.sh`). It
+opens nothing, and its run is red when a check fails:
+
+```yaml
+name: Quickdraw candidate
+on:
+  schedule: [{ cron: "47 9 * * *" }]
+  workflow_dispatch:
+jobs:
+  try:
+    # The job only reads. GitHub wants the rights of all jobs of the called file.
+    permissions: { contents: write, pull-requests: write, actions: write }
+    uses: fitzzero/quickdraw/.github/workflows/upgrade-app.yml@main
+    with:
+      candidate: true
+      steps: check knip build test
+```
+
+`steps` names those of the four scripts that the app has. A run skips the try when no
+shipped source changed on `dev` since the last one, unless a person started it. A try
+takes some minutes and up to 7 GB of memory.
+
 ## Bringing the release back to `dev`
 
 The workflow's `carry` job then merges that commit into `dev`, with

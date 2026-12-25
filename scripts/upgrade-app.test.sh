@@ -474,6 +474,7 @@ app no-dispatch 5.1.5
 export GH_FAILS=dispatch
 daily
 check "a CI that can't be started makes the run red" exits 1
+# shellcheck disable=SC2016
 check "and it says what the CI needs" says 'needs `workflow_dispatch:`'
 
 app long 5.1.5

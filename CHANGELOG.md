@@ -8,6 +8,10 @@ places of that change in an app, or makes the edit.
 
 ### Behavior changes
 
+- **`quickdraw-skills link --check` reports one more link**,
+  `.claude/skills/quickdraw-upgrade`, as missing until it is committed. Run
+  `quickdraw-skills link` and commit it (Releasing: "An app can get every release as a
+  pull request"). (note: none, `upgrade` makes the link itself)
 - **A sign-in fails when Google, Discord or GitHub takes longer than 10
   seconds to answer a request.** quickdraw set no limit, so when a provider
   hung, the person waited for minutes in front of a blank page, and a sign-in
@@ -68,6 +72,15 @@ places of that change in an app, or makes the edit.
 
 ### Releasing
 
+- **An app can get every release as a pull request, with the upgrade already done.**
+  Nothing told an app that a new version was out. A workflow of a few lines in the app
+  now calls `.github/workflows/upgrade-app.yml` of this repository once a day. It runs
+  `quickdraw-codemod upgrade`, opens a pull request with what is left to do by hand,
+  and starts the app's CI on it. With `merge-patches: true` a patch release with
+  nothing left and a green CI merges by itself a day later. With `candidate: true` it
+  runs the app's own checks with quickdraw's unreleased `dev` instead. Nothing happens
+  in an app that doesn't add it. The new `quickdraw-upgrade` skill has the installation
+  and says how to finish such a pull request.
 - **The template is upgraded as an app is, before every change to the packages
   merges.** CI's `template` job installs the packages with the packed
   `quickdraw-codemod upgrade --from`, and its log says what the command did.
