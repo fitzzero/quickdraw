@@ -277,6 +277,38 @@ export const join = (io: Server) => setupRedisAdapter(io, { host });
     });
   });
 
+  it("names the adapter when the code doesn't show which call makes the server", () => {
+    const HIDDEN = "the code doesn't show its server: look at its `auth.loadServiceAccess`";
+    // An alias of the app's own, which nothing here follows
+    expectPlaces(
+      loaderReadsPrimary,
+      `import { qd } from "@server/quickdraw";
+import { createAdapter } from "@socket.io/redis-adapter"; // here: ${HIDDEN}
+qd.createServer({ services, socket: { adapter: createAdapter(pub, sub) }, auth: { loadServiceAccess } });
+`,
+    );
+    expectPlaces(
+      loaderReadsPrimary,
+      `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+const makeServer = qd.createServer;
+const server = makeServer({ services, auth: { loadServiceAccess } });
+await setupRedisAdapter(server.io); // here: ${HIDDEN}
+const { createAdapter } = await import("@socket.io/cluster-adapter"); // here: ${HIDDEN}
+`,
+    );
+    // Neither a test, nor an adapter of another library
+    expectPlaces(loaderReadsPrimary, {
+      [API]: `import { qd } from "@server/quickdraw";
+import { instrument } from "@socket.io/admin-ui";
+import { PrismaPg } from "@prisma/adapter-pg";
+qd.createServer({ services, auth: { loadServiceAccess } });
+`,
+      "apps/api/src/nodes.test.ts": `import { createAdapter } from "@socket.io/redis-adapter";
+other.io.adapter(createAdapter(pub, sub));
+`,
+    });
+  });
+
   it("leaves an app on one server alone, and what is no server that runs", () => {
     expectPlaces(loaderReadsPrimary, {
       [API]: `import { createServer } from "node:http";

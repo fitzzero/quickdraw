@@ -14,6 +14,9 @@ const LOADER = "loadServiceAccess";
 
 const DOUBT = "the code doesn't show whether this server has a cluster adapter";
 
+/** One of Socket.IO's adapters, by the name of its package. */
+const PACKAGE = String.raw`(?:@socket\.io/[\w-]+-adapter|socket\.io-redis)`;
+
 /** The servers that the app runs: a dispatcher has no sockets, and a test is no node. */
 function serversOf(app: UpgradeApp): CallExpression[] {
   return serverCalls(app).filter(
@@ -50,9 +53,16 @@ function madeBy(app: UpgradeApp, io: Node): Node | undefined {
 function hasAdapterPackage(app: UpgradeApp): boolean {
   return app.files
     .filter((file) => posix.basename(file) === "package.json")
-    .some((file) =>
-      /"(?:@socket\.io\/[\w-]+-adapter|socket\.io-redis)"/u.test(app.read(file) ?? ""),
-    );
+    .some((file) => new RegExp(`"${PACKAGE}"`, "u").test(app.read(file) ?? ""));
+}
+
+/** Where the code sets an adapter or loads the package of one, for an app whose servers it doesn't show. */
+function adapterPlaces(app: UpgradeApp): Node[] {
+  const isPackage = new RegExp(`^${PACKAGE}$`, "u");
+  const loaded = filesWith(app, "@socket.io/", "socket.io-redis")
+    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.StringLiteral))
+    .filter((it) => isPackage.test(it.getLiteralValue()) && !isTestFile(app.at(it).file));
+  return [...adaptedLater(app), ...loaded];
 }
 
 /**
@@ -104,6 +114,11 @@ export const loaderReadsPrimary: UpgradeNote = {
   todo: `If the app runs on several nodes, pass \`auth.${LOADER}\` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node there is nothing to do.`,
   detect: (app) => {
     const servers = serversOf(app);
+    if (servers.length === 0) {
+      // `qd` can come from where no name is followed to: an alias of the app's own.
+      const detail = `a cluster adapter, and the code doesn't show its server: look at its \`auth.${LOADER}\``;
+      return adapterPlaces(app).map((node) => app.at(node, detail));
+    }
     const adapted = adaptedLater(app).map((io) => {
       const server = madeBy(app, io);
       return servers.find((call) => call === server);
