@@ -64,7 +64,7 @@ bash scripts/pack-packages.sh . ../tarballs   # in a checkout of quickdraw
 node ../quickdraw/packages/codemod/bin/cli.mjs upgrade . --from ../tarballs   # in the app
 ```
 
-`git checkout .` in the app takes it back.
+`git checkout .` and `bun install` in the app take it back.
 
 ## `v5`: from 4.x to 5.0
 
