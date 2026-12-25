@@ -5,6 +5,7 @@ import { isBuiltin } from "node:module";
 import {
   type BinaryExpression,
   type CallExpression,
+  type Identifier,
   Node,
   type PropertyAssignment,
   type ShorthandPropertyAssignment,
@@ -13,8 +14,17 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { bindingOf, declarationOf, importedBy, isCore, isPackage, wholeModule } from "./names";
-import { nameIn, type Option, optionOf, plain } from "./values";
+import {
+  bindingOf,
+  declarationOf,
+  exportedFrom,
+  importedBy,
+  isCore,
+  isPackage,
+  wholeModule,
+} from "./names";
+import { isAround, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
+import { nameIn, type Option, optionOf, plain, setTo } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -47,13 +57,41 @@ export function coreName(app: UpgradeApp, node: Node | undefined): string | unde
   return whole === undefined ? undefined : `${whole}.${name}`;
 }
 
-/** `name`, and what files of the app call it when they export it again: `export { admin as adminKit }`. */
-function namesOf(app: UpgradeApp, name: string): string[] {
-  const again = filesWith(app, name)
-    .flatMap((file) => file.getExportDeclarations())
-    .flatMap((declaration) => declaration.getNamedExports())
-    .filter((it) => it.getName() === name)
-    .flatMap((it) => it.getAliasNode()?.getText() ?? []);
+/** What else the code calls the thing that `name` stands for here: `start` for `createServer`, in the forms of `namesOf`. */
+function otherName(name: Identifier): string | undefined {
+  const parent = name.getParent();
+  if (Node.isBindingElement(parent)) {
+    return parent.getPropertyNameNode() === name ? parent.getName() : undefined;
+  }
+  if (Node.isExportSpecifier(parent) || Node.isImportSpecifier(parent)) {
+    return parent.getNameNode() === name ? parent.getAliasNode()?.getText() : undefined;
+  }
+  // qd.createServer, and qd.createServer.bind(qd)
+  let value: Node = Node.isPropertyAccessExpression(parent) ? parent : name;
+  while (isAround(value.getParent()) || boundIn(value.getParent()?.getParent()) === value) {
+    const around = value.getParentOrThrow();
+    value = isAround(around) ? around : around.getParentOrThrow();
+  }
+  const holder = value.getParent();
+  if (Node.isPropertyAssignment(holder)) {
+    return propertyName(holder);
+  }
+  const own = Node.isVariableDeclaration(holder) ? holder.getNameNode() : undefined;
+  return Node.isIdentifier(own) ? own.getText() : undefined;
+}
+
+/**
+ * `name`, and what else the app calls it: `export { admin as adminKit }`,
+ * `const { createServer: start } = qd`, `const start = qd.createServer`.
+ */
+function namesOf(app: UpgradeApp, name: string, depth = 2): string[] {
+  const others = filesWith(app, name)
+    .flatMap((file) => mentionsOf(file, name))
+    .flatMap((it) => otherName(it) ?? [])
+    .filter((it) => it !== name);
+  const again = [...new Set(others)].flatMap((it) =>
+    depth > 0 ? namesOf(app, it, depth - 1) : [it],
+  );
   return [name, ...again];
 }
 
@@ -100,40 +138,116 @@ export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): s
     : undefined;
 }
 
-/**
- * The package that exports `callee` itself, as Node does with its `createServer`. A member
- * of something that a package made has none: `qd.createServer`, where a package that
- * several apps share has the `qd`.
- */
-function exporterOf(app: UpgradeApp, callee: Node | undefined): string | undefined {
-  const isMember = Node.isPropertyAccessExpression(callee);
-  const owner = isMember ? plain(callee.getExpression()) : callee;
-  const declaration = Node.isIdentifier(owner) ? declarationOf(app, owner) : undefined;
+/** The function that `node` binds: `qd.createServer` for `qd.createServer.bind(qd)`. */
+function boundIn(node: Node | undefined): Node | undefined {
+  const member = Node.isCallExpression(node) ? memberIn(plain(node.getExpression())) : undefined;
+  return member?.name === "bind" ? member.owner : undefined;
+}
+
+/** Where a function comes from that the app calls. */
+interface Origin {
+  /** What it's called there. */
+  readonly name: string;
+  /** The import that brings it, or the whole module that it's a member of, when that leads out of the app. */
+  readonly source?: { readonly module: string; readonly at: Node };
+}
+
+/** The member `name` of `owner`: the app's own object or module can have another function under that name. */
+function originOfMember(
+  app: UpgradeApp,
+  owner: Node | undefined,
+  name: string,
+  depth: number,
+): Origin {
+  const target = plain(owner);
+  const declaration = Node.isIdentifier(target) ? declarationOf(app, target) : undefined;
   const source = importedBy(declaration);
   // import * as http from "node:http", and import http from "node:http"
-  const isWhole = source === undefined || source.name === "default";
-  const from = isMember && !isWhole ? undefined : (source?.module ?? wholeModule(declaration));
-  return declaration !== undefined &&
-    from !== undefined &&
-    !isCore(from) &&
-    isPackage(app, declaration.getSourceFile(), from)
-    ? from
+  const isDefault = source?.name === "default";
+  const whole = isDefault ? source.module : wholeModule(declaration);
+  if (declaration !== undefined && whole !== undefined) {
+    const own = exportedFrom(app, declaration.getSourceFile(), whole, name);
+    const there = { name, source: { module: whole, at: declaration } };
+    return originOfDeclaration(app, own, depth - 1) ?? there;
+  }
+  return originOf(app, setTo(optionOf(app, target, name)), depth - 1) ?? { name };
+}
+
+function originOfDeclaration(
+  app: UpgradeApp,
+  declaration: Node | undefined,
+  depth: number,
+): Origin | undefined {
+  const source = importedBy(declaration);
+  if (declaration !== undefined && source !== undefined) {
+    return { name: source.name, source: { module: source.module, at: declaration } };
+  }
+  if (Node.isBindingElement(declaration)) {
+    // const { createServer: start } = qd
+    const whole = declaration.getParent().getParent();
+    const owner = Node.isVariableDeclaration(whole) ? whole.getInitializer() : undefined;
+    return originOfMember(app, owner, keyOf(declaration), depth - 1);
+  }
+  return Node.isVariableDeclaration(declaration)
+    ? originOf(app, declaration.getInitializer(), depth - 1)
     : undefined;
 }
 
-/** Every call of a function that goes by one of `names`: what an app calls `initQuickdraw()` has them as members. */
-export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallExpression[] {
-  return filesWith(app, ...names)
+/** Where the function comes from that `callee` names, through the names that the app has for it. */
+function originOf(app: UpgradeApp, callee: Node | undefined, depth = 8): Origin | undefined {
+  const value = plain(callee);
+  if (depth <= 0) {
+    return undefined;
+  }
+  if (Node.isIdentifier(value)) {
+    return originOfDeclaration(app, declarationOf(app, value), depth) ?? { name: value.getText() };
+  }
+  const member = memberIn(value);
+  return member === undefined
+    ? boundIn(value) && originOf(app, boundIn(value), depth - 1)
+    : originOfMember(app, member.owner, member.name, depth);
+}
+
+/** The package that exports a function itself, as Node does with its `createServer`. */
+function exporterOf(app: UpgradeApp, { source }: Origin): string | undefined {
+  return source !== undefined &&
+    !isCore(source.module) &&
+    isPackage(app, source.at.getSourceFile(), source.module)
+    ? source.module
+    : undefined;
+}
+
+/** A call, and where its function comes from. */
+interface Named {
+  readonly call: CallExpression;
+  readonly origin: Origin;
+}
+
+/**
+ * Every call of a function that goes by one of `names` where it comes from: what an app
+ * calls `initQuickdraw()` has them as members, and the app can have other names for them.
+ */
+function callsTo(app: UpgradeApp, names: readonly string[]): Named[] {
+  const all = new Set(names.flatMap((name) => namesOf(app, name)));
+  return filesWith(app, ...all)
     .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
-    .filter((call) => {
+    .flatMap((call): Named[] => {
       const callee = plain(call.getExpression());
-      const name = Node.isPropertyAccessExpression(callee)
-        ? callee.getName()
-        : Node.isIdentifier(callee)
-          ? (importedBy(bindingOf(callee))?.name ?? callee.getText())
-          : "";
-      return names.includes(name);
+      const name = Node.isIdentifier(callee) ? callee.getText() : memberIn(callee)?.name;
+      const origin = all.has(name ?? "") ? originOf(app, callee) : undefined;
+      if (origin === undefined) {
+        return [];
+      }
+      // An import that this can't follow, through a path of the app's own, counts by its name.
+      const isLost = origin.source !== undefined && exporterOf(app, origin) === undefined;
+      const isNamed = names.includes(origin.name) || (isLost && all.has(origin.name));
+      return isNamed ? [{ call, origin }] : [];
     });
+}
+
+/** Every call that makes a service, by whatever name. */
+export function serviceCalls(app: UpgradeApp): CallExpression[] {
+  return callsTo(app, ["defineService"]).map(({ call }) => call);
 }
 
 /**
@@ -142,11 +256,13 @@ export function callsNamed(app: UpgradeApp, ...names: readonly string[]): CallEx
  * and another one's doesn't without `services`, which quickdraw's need.
  */
 export function serverCalls(app: UpgradeApp): CallExpression[] {
-  return callsNamed(app, "createServer", "createDispatcher", "createTestApp").filter((call) => {
-    const from = exporterOf(app, plain(call.getExpression()));
-    const services = (): Option => optionOf(app, call.getArguments()[0], "services");
-    return from === undefined || (!isBuiltin(from) && services().state !== "missing");
-  });
+  return callsTo(app, ["createServer", "createDispatcher", "createTestApp"])
+    .filter(({ call, origin }) => {
+      const from = exporterOf(app, origin);
+      const services = (): Option => optionOf(app, call.getArguments()[0], "services");
+      return from === undefined || (!isBuiltin(from) && services().state !== "missing");
+    })
+    .map(({ call }) => call);
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */

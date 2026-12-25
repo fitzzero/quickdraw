@@ -5,9 +5,11 @@ import {
   type BindingElement,
   type FunctionDeclaration,
   type FunctionExpression,
+  type Identifier,
   type MethodDeclaration,
   Node,
   type ObjectLiteralElementLike,
+  type SourceFile,
   type SpreadAssignment,
   SyntaxKind,
 } from "ts-morph";
@@ -49,6 +51,30 @@ export function propertyName(property: Named): string {
 /** The name of what a part of a pattern takes: `socket` for `{ socket }` and for `{ socket: options }`. */
 export function keyOf(element: BindingElement): string {
   return element.getPropertyNameNode()?.getText() ?? element.getName();
+}
+
+/** The object and the name of a member: `qd.createServer`, `qd["createServer"]`. */
+export function memberIn(
+  node: Node | undefined,
+): { readonly owner: Node; readonly name: string } | undefined {
+  if (Node.isPropertyAccessExpression(node)) {
+    return { owner: node.getExpression(), name: node.getName() };
+  }
+  const key = Node.isElementAccessExpression(node) ? node.getArgumentExpression() : undefined;
+  return Node.isElementAccessExpression(node) && Node.isStringLiteral(key)
+    ? { owner: node.getExpression(), name: key.getLiteralValue() }
+    : undefined;
+}
+
+/** Where `file` has the name `name`, whatever it stands for there. */
+export function mentionsOf(file: SourceFile, name: string): Identifier[] {
+  const word = new RegExp(
+    String.raw`(?<![\p{ID_Continue}$])${name.replaceAll("$", String.raw`\$`)}(?![\p{ID_Continue}$])`,
+    "gu",
+  );
+  return [...file.getFullText().matchAll(word)]
+    .map(({ index }) => file.getDescendantAtPos(index))
+    .filter((it) => Node.isIdentifier(it));
 }
 
 /** What a property is set to, as it's written: a method is its own value. */

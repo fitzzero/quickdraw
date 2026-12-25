@@ -6,7 +6,7 @@ import { type CallExpression, Node, type ObjectLiteralExpression } from "ts-morp
 import type { UpgradeApp } from "../app";
 import { laterOn } from "./changes";
 import { declarationOf } from "./names";
-import { callsNamed, callsOf, coreName } from "./quickdraw";
+import { callsOf, coreName, serviceCalls } from "./quickdraw";
 import {
   type Entered,
   nameIn,
@@ -176,7 +176,7 @@ export interface Service {
 
 /** Every service of the app, those of its tests too. */
 export function servicesOf(app: UpgradeApp): Service[] {
-  return callsNamed(app, "defineService").map((call) => {
+  return serviceCalls(app).map((call) => {
     const [named] = call.getArguments();
     return { call, named, contract: contractOf(app, named) };
   });

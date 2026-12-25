@@ -770,6 +770,112 @@ define(contract, { access, collections: { mine: { scopeAccess: "self" } }, metho
     });
   });
 
+  const hook = "onCall: (record) => audit.auditLog.create({ data: record })";
+  const recovery = "socket: { connectionStateRecovery: {} }";
+
+  it("counts through a path of the app's own that this can't follow", () => {
+    for (const path of ["@server/quickdraw", "src/quickdraw", "#server/quickdraw.js"]) {
+      for (const [names, call] of [
+        ["{ qd }", "qd.createServer"],
+        ["{ createServer }", "createServer"],
+        ["{ createServer as start }", "start"],
+        ["* as own", "own.createServer"],
+        ["qd", "qd.createServer"],
+        // Whose name is another one in the file that has it
+        ["{ createQuickdrawServer }", "createQuickdrawServer"],
+      ] as const) {
+        const app = (option: string): Files => ({
+          "src/quickdraw.ts": `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+export const { createServer: createQuickdrawServer } = initQuickdraw({});
+`,
+          [API]: `import ${names} from "${path}";
+${call}({ services, ${option} }); // here
+`,
+        });
+        expectPlaces(hookReturnsQuery, app(hook));
+        expect(hookReturnsQuery.detect(noteApp(app(hook)))[0]?.detail).toContain(
+          "the code can't show",
+        );
+        expect(connectionRecovery.detect(noteApp(app(recovery)))[0]).not.toHaveProperty("detail");
+      }
+    }
+  });
+
+  it("counts under any name that the app gives its function", () => {
+    const own = `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+export const qd = initQuickdraw({});
+export const { createServer: createQuickdrawServer, defineService: service } = qd;
+export const makeServer = qd.createServer;
+export const define = qd.defineService;
+export { makeServer as boot };
+export const bound = qd.createServer.bind(qd);
+export const own = { start: qd.createServer, make: makeServer as typeof makeServer };
+`;
+    const imports = `import * as all from "./quickdraw";
+import { boot, bound, createQuickdrawServer, define, makeServer, own, qd, service } from "./quickdraw";
+import { boot as again } from "./barrel";
+const { createServer: here, createServer } = qd;
+const { start } = own;
+const twice = makeServer;
+`;
+    const files = (code: string): Files => ({
+      ...(service("") as Record<string, string>),
+      "apps/api/src/quickdraw.ts": own,
+      "apps/api/src/barrel.ts": 'export { boot } from "./quickdraw";\n',
+      [API]: `import { custom } from "@fitzzero/quickdraw-core/server";
+import { messageContract } from "@project/shared";
+${imports}${code}`,
+    });
+    for (const call of [
+      ...["createQuickdrawServer", "makeServer", "boot", "again", "bound", "own.start", "own.make"],
+      ...["all.boot", "all.makeServer", "all.createQuickdrawServer", "all.qd.createServer"],
+      ...["here", "createServer", "start", "twice", 'qd["createServer"]', "(qd.createServer)"],
+    ]) {
+      expectPlaces(
+        hookReturnsQuery,
+        files(`${call}({ services, ${hook} }); // here: the code can't show\n`),
+      );
+      const app = noteApp(files(`${call}({ services, ${recovery} });\n`));
+      expect(connectionRecovery.detect(app).map(({ detail }) => detail)).toEqual([undefined]);
+    }
+    for (const call of ["service", "define", "all.define", "all.service"]) {
+      expectPlaces(
+        rowlessMethods,
+        files(`${call}(messageContract, {
+  access: policy,
+  methods: { post: { access: custom(isMember), handler } }, // here: \`post\` of \`messageService\`
+});
+`),
+      );
+    }
+    // A name that it only shares with one of these
+    for (const call of ["own.stop", "all.qd.start", "other.boot", "start.makeServer"]) {
+      const app = noteApp(
+        files(`const other = { boot() {} };\n${call}({ services, ${recovery} });\n`),
+      );
+      expect(connectionRecovery.detect(app).map(({ detail }) => detail)).toEqual([
+        "the code doesn't show which server gets this",
+      ]);
+    }
+  });
+
+  it("gives its tracked client away under any name too", () => {
+    expectPlaces(trackedType, {
+      "apps/api/src/quickdraw.ts": `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+export const { createServer: createQuickdrawServer } = initQuickdraw({});
+`,
+      [API]: `import type { PrismaClient } from "@prisma/client";
+import { createQuickdrawServer } from "./quickdraw";
+export const db = new Proxy({} as PrismaClient, onFirstUse); // here: the tracked client itself
+createQuickdrawServer({ services, db });
+export async function bump(prisma: PrismaClient) { // here: gets the tracked client
+  await prisma.task.update({ where, data });
+}
+await bump(db);
+`,
+    });
+  });
+
   it("counts also when another package made the `qd`, for each note that asks", () => {
     const taken = [
       'import { qd } from "@acme/shared";',
@@ -833,6 +939,10 @@ import { createServer } from "node:net";
 import vite, { createServer as dev } from "vite";
 import { createServer as again } from "./http";
 const { createServer: later } = await import("node:http2");
+const { createServer: start } = http;
+const listen = http.createServer;
+start(${handler});
+listen(${handler});
 http.createServer(${handler});
 https.createServer(${handler});
 createServer(${handler});
@@ -3004,6 +3114,35 @@ qd.createServer({ services, onCall: (record) => (last ??= db.call.create(record)
 qd.createServer({ services, onCall: (record) => db.$executeRaw\`insert \${record.id}\` }); // here
 `,
     );
+  });
+
+  it("finds a query in a hook also when it can't see which server gets it", () => {
+    const words = "if a server of quickdraw's gets this hook, look whether it's a Prisma query";
+    expectPlaces(hookReturnsQuery, {
+      [API]: `import { startServer } from "@acme/shared";
+import { log } from "./log";
+pick(qd)({ services, onCall: (record) => db.call.create({ data: record }) }); // here: ${words}
+export const hooks = {
+  onCollectionRead(read) { return db.read.create({ data: read }); }, // here: ${words}
+  onCollectionReadStart: log,
+};
+options.onCall = (record) => db.call.create({ data: record }); // here: ${words}
+startServer({ services, onCall: (record) => db.call.create({ data: record }) }); // here: ${words}
+// It gets no services, so it's no server of quickdraw's
+startServer({ onCall: (record) => dial(record) });
+hooks.onCall = (record) => { dial(record); };
+`,
+      "apps/api/src/log.ts": `export const log = (read) => db.read.create({ data: read }); // here: ${words}
+`,
+      "apps/api/src/log.test.ts": "export const hooks = { onCall: (record) => seen(record) };\n",
+      [WEB]: "export const props = { onCall: () => dial(user) };\n",
+    });
+    // Once, where a server gets it and the code shows that
+    const code = `const log = (record) => db.call.create({ data: record });
+qd.createServer({ services, onCall: log });
+other({ services, onCall: log });
+`;
+    expect(hookReturnsQuery.detect(noteApp(code))).toHaveLength(1);
   });
 
   it("leaves a hook alone that returns nothing, is async or only logs", () => {

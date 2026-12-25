@@ -20,6 +20,7 @@ import {
   isAround,
   isFunction,
   keyOf,
+  mentionsOf,
   plain,
   propertyName,
   wholeOf,
@@ -354,17 +355,6 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
       : [];
 }
 
-/** Where `file` names something `name`. */
-function namesOf(file: SourceFile, name: string): Identifier[] {
-  const word = new RegExp(
-    String.raw`(?<![\p{ID_Continue}$])${name.replaceAll("$", String.raw`\$`)}(?![\p{ID_Continue}$])`,
-    "gu",
-  );
-  return [...file.getFullText().matchAll(word)]
-    .map(({ index }) => file.getDescendantAtPos(index))
-    .filter((it) => Node.isIdentifier(it));
-}
-
 /** Where the app names `variable` again, in other files too when it's exported. */
 export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
   const own = nameOf(variable);
@@ -372,7 +362,7 @@ export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
     return [];
   }
   const [file, name] = [own.getSourceFile(), own.getText()];
-  const uses = namesOf(file, name).filter((it) => it !== own && bindingOf(it) === variable);
+  const uses = mentionsOf(file, name).filter((it) => it !== own && bindingOf(it) === variable);
   const statement = Node.isVariableDeclaration(variable)
     ? variable.getVariableStatement()
     : undefined;
@@ -385,7 +375,7 @@ export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
   return [
     ...uses,
     ...others
-      .flatMap((it) => namesOf(it, name))
+      .flatMap((it) => mentionsOf(it, name))
       .filter((it) => !Node.isImportSpecifier(it.getParent()))
       .filter((it) => declarationOf(app, it) === variable),
   ];
