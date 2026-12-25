@@ -130,17 +130,19 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- **A call's answer reaches the app before the events that arrived after it.**
-  An app keeps a list from two sources: a join's answer sets it (`useJoin`'s
-  `onJoined`), and each event replaces it (`useEvent`). When one read of the
-  socket held both, the event's handler ran first and the older answer then
-  replaced its list, so a member who had just joined did not show. That could
-  happen on Node, in tests for example, and over Socket.IO's polling, which a
-  browser falls back to where WebSockets are blocked. An event now waits until
-  the caller of the answer before it has heard it, one macrotask as a rule, and
-  an answer waits for the events before it. This holds for `useJoin`, query and
-  mutation hooks, `.call()` and `call`. An event with no such answer before it
-  is handed over at once, as before.
+- **A call's answer reaches its caller before the frames that arrived after
+  it.** An app keeps a list from two sources: a join's answer sets it
+  (`useJoin`'s `onJoined`), and each event replaces it (`useEvent`). When one
+  read of the socket held both, the event's handler ran first and the older
+  answer then replaced its list, so a member who had just joined did not show.
+  That happened on Node, in tests for example, and over Socket.IO's polling,
+  which a browser falls back to where WebSockets are blocked. There, the
+  client now hands over what it receives as it always did over a browser's
+  WebSocket: one frame after the other, whatever each carries, and the frames
+  behind an answer once its caller heard it. That holds for `onJoined`, a
+  mutation's callbacks, `.call()`, `call` and what a query's answer writes into
+  the cache. It does not for a list that an effect copies from `data`. Over a
+  browser's WebSocket nothing changes.
 
 ## [5.1.6] - 2026-12-02
 

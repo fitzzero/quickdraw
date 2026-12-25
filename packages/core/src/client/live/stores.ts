@@ -23,7 +23,6 @@
 
 import type { CacheSession } from "../cacheSession";
 import type { QuickdrawConnection } from "../connection";
-import { handOverOf } from "../socket";
 import { createCollectionHub, type CollectionHub } from "./collections";
 import { createEntityStore, type EntityStore } from "./entityStore";
 import { createEventBus, type EventBus } from "./events";
@@ -50,7 +49,7 @@ export function createStores(host: LiveHost, presence?: PresenceStore): LiveData
     entities: createEntityStore(host),
     collections: createCollectionHub(host),
     streams: createStreamStore(host),
-    events: createEventBus(handOverOf(host.connection.socket)),
+    events: createEventBus(),
     presence: presence ?? createPresenceStore(),
   });
 }

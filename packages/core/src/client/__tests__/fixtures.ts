@@ -224,3 +224,16 @@ export function holdOutput(
     },
   };
 }
+
+/**
+ * Gives `connection` Socket.IO packets as one read of its socket does:
+ * several messages in one synchronous loop, as `ws` hands over one TCP chunk.
+ */
+export function feed(connection: QuickdrawConnection, ...packets: string[]): void {
+  const { transport } = connection.socket.io.engine as unknown as {
+    readonly transport: { onData(data: string): void };
+  };
+  for (const packet of packets) {
+    transport.onData(`4${packet}`);
+  }
+}

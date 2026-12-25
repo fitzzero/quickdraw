@@ -91,6 +91,7 @@ import {
   createCallHold,
   createSocket,
   failBuffered,
+  receivedOf,
   type CallHold,
   type HeldCall,
   type QuickdrawSocket,
@@ -619,7 +620,8 @@ function createLifecycle(
     if (rotateTimer === undefined) {
       rotateTimer = setTimeout(() => {
         rotateTimer = undefined;
-        reconnect();
+        // What the old socket received is heard first: nobody sends it to the new one.
+        receivedOf(socket).after(reconnect);
       }, Math.random() * withinMs);
     }
   }
@@ -853,6 +855,8 @@ export function createQuickdrawConnection(
       if (authKey(next) === authKey(auth)) {
         return false;
       }
+      // What waits was sent to the user the connection still acts for: it is heard now, not lost.
+      receivedOf(socket).flush();
       auth = next;
       renewSession(session);
       retry.stop();

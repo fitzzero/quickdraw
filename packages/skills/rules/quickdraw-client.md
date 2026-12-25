@@ -218,7 +218,8 @@ await rename.mutateAsync({ id, title }); // resolves with the output, rejects wi
   until its own answer), `error` and `retry()` (a refused join, tried
   again on the user's say). `onJoined` runs before the handlers of the
   events that arrived after the answer, so a list may be set by the one and
-  replaced by the others.
+  replaced by the others. Never copy `data` into such a list in an effect:
+  it may run after a newer event.
   Never join from a plain `useQuery` or a mount effect: a reconnect leaves
   the socket out of the room while the cached answer still looks fine.
   Without React, `connection.onHello`.

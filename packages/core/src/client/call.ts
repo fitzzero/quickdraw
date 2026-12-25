@@ -36,10 +36,6 @@
 //   may still be running it. `isUnknownOutcome` tells them from refusals, so
 //   an optimistic addition waits for its scope's next load instead of being
 //   refused (`optimisticCall.ts`).
-// - An answer, a refusal too, reaches its caller in the order it arrived
-//   among the connection's room events: the events behind it wait until its
-//   promise chain has run, and it waits for the events before it
-//   (`handOver.ts`). `onReply` alone hears it the moment it arrives.
 // - A reply `{ ok: true, nm: true, v }` resolves as it is: the version the
 //   caller sent is current, and the caller keeps its copy.
 //
@@ -65,7 +61,7 @@ import {
   type QuickdrawSocket,
 } from "./connection";
 import { refusalAt, ticketOf, type Ticket } from "./issuer";
-import { failBuffered, handOverOf, type CallHold } from "./socket";
+import { failBuffered, type CallHold } from "./socket";
 import { notifyEach } from "./watch";
 
 /**
@@ -363,31 +359,20 @@ export function call<Output = unknown>(
     let settled = false;
     let sent = false;
     let letGo = (): void => undefined;
-    /** Settles the call: at once, or for an `arrived` answer, in its turn (`handOver.ts`). */
-    const settle = (outcome: CallResult | QuickdrawError, arrived = false): void => {
+    const settle = (outcome: CallResult | QuickdrawError): void => {
       if (settled) {
         return;
       }
       settled = true;
       letGo();
       signal?.removeEventListener("abort", onAbort);
-      if (!(outcome instanceof QuickdrawError)) {
+      if (outcome instanceof QuickdrawError) {
+        reject(outcome);
+      } else {
         notifyEach([request.onReply], (onReply) => {
           onReply?.(outcome);
         });
-      }
-      const tell = (): void => {
-        if (outcome instanceof QuickdrawError) {
-          reject(outcome);
-        } else {
-          resolve(outcome as CallResult<Output>);
-        }
-      };
-      const handOver = arrived ? handOverOf(socket) : undefined;
-      if (handOver === undefined) {
-        tell();
-      } else {
-        handOver.answer(tell);
+        resolve(outcome as CallResult<Output>);
       }
     };
     function onAbort(): void {
@@ -398,7 +383,7 @@ export function call<Output = unknown>(
     }
     const hold = callHoldOf(connection);
     const answered = (error: Error | null, reply: unknown): void => {
-      settle(outcomeOfAck(connection, kind, timeoutMs, error, reply), error === null);
+      settle(outcomeOfAck(connection, kind, timeoutMs, error, reply));
     };
     const send = (ms: number): void => {
       sent = emitCall(socket, envelopeOf(id, request), ms, answered, hold !== undefined);

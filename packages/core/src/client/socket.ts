@@ -34,10 +34,10 @@ import type { QuickdrawError } from "../protocol/errors";
 import { createJsonParser } from "../protocol/parser";
 import { PROTOCOL_VERSION, type HelloFrame } from "../protocol/version";
 import { QUICKDRAW_VERSION } from "../version";
-import { orderFrames } from "./handOver";
+import { receiveInTurns } from "./received";
 import { notifyEach } from "./watch";
 
-export { handOverOf } from "./handOver";
+export { receivedOf } from "./received";
 
 /** The client's Socket.IO socket, typed with the v5 frames. */
 export type QuickdrawSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -99,7 +99,7 @@ export function createSocket(
       send({ ...credentials(), qd: { protocol: PROTOCOL_VERSION, client: QUICKDRAW_VERSION } });
     },
   });
-  orderFrames(socket);
+  receiveInTurns(socket);
   return socket;
 }
 
