@@ -15,7 +15,15 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { bindingOf, declarationOf, exportedFrom, importedBy, isCore, wholeModule } from "./names";
-import { isAround, isFunction, keyOf, plain, propertyName, type Written } from "./syntax";
+import {
+  bracketed,
+  isAround,
+  isFunction,
+  keyOf,
+  plain,
+  propertyName,
+  type Written,
+} from "./syntax";
 
 /** The names that lead from an object to a part of it. `undefined` is one that the code doesn't show. */
 type Path = readonly (string | undefined)[];
@@ -79,11 +87,8 @@ function isSet(place: Node): boolean {
   if (Node.isForOfStatement(parent) || Node.isForInStatement(parent)) {
     return parent.getInitializer() === place;
   }
-  // ({ a: options.a, b } = other)
+  // ({ url: options.url } = env), and [options.url] = urls
   if (Node.isPropertyAssignment(parent)) {
-    return parent.getInitializer() === place && isSet(parent.getParent());
-  }
-  if (Node.isShorthandPropertyAssignment(parent)) {
     return isSet(parent.getParent());
   }
   return Node.isArrayLiteralExpression(parent) ? isSet(parent) : Node.isDeleteExpression(parent);
@@ -128,11 +133,11 @@ function namesIn(app: UpgradeApp, source: Node): (string | undefined)[] {
   if (!Node.isObjectLiteralExpression(value)) {
     return [undefined];
   }
-  return value.getProperties().map((property) => {
-    const isShown =
-      !Node.isSpreadAssignment(property) && !Node.isComputedPropertyName(property.getNameNode());
-    return isShown ? propertyName(property) : undefined;
-  });
+  return value
+    .getProperties()
+    .map((it) =>
+      Node.isSpreadAssignment(it) || bracketed(it) !== undefined ? undefined : propertyName(it),
+    );
 }
 
 /** The changes to an object that something else has too, as `holder`: a parameter, another `const`, or a pattern. */
@@ -190,17 +195,6 @@ function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefi
   return isFunction(fn) && fn.getBody() !== undefined ? fn : undefined;
 }
 
-/** What sets something on its first argument: `Object.assign` and the like. */
-function changesByAssign(app: UpgradeApp, call: Node, sources: readonly Node[]): Change[] {
-  return sources.flatMap((source) =>
-    namesIn(app, source).map((name) => ({
-      node: name === undefined ? source : call,
-      path: [name],
-      isMaybe: false,
-    })),
-  );
-}
-
 /** Whether what `callee` names changes nothing of what it gets. */
 function isHarmless(app: UpgradeApp, callee: Node | undefined): boolean {
   let root = callee;
@@ -231,7 +225,10 @@ function changesIn(
   const callee = plain(call.getExpression());
   const [name, all] = [callee?.getText() ?? "", { node: call, path: [undefined] }];
   if (index === 0 && name === "Object.assign") {
-    return changesByAssign(app, call, call.getArguments().slice(1));
+    const sources = call.getArguments().slice(1);
+    return sources.flatMap((source) =>
+      namesIn(app, source).map((it) => ({ node: source, path: [it], isMaybe: false })),
+    );
   }
   if (index === 0 && SETS.has(name)) {
     return [{ ...all, isMaybe: false }];
@@ -385,19 +382,15 @@ function placesOf(app: UpgradeApp, node: Node | undefined, depth = 6): Place[] {
       ? []
       : [{ variable, path: [] }, ...sourceOf(app, variable, depth - 1)];
   }
-  // The literal itself: in a `const`, on one side of a condition too, or in an object that is
-  let [child, parent] = [value, value.getParent()];
-  while (
-    isAround(parent) ||
-    Node.isConditionalExpression(parent) ||
-    Node.isBinaryExpression(parent)
-  ) {
-    [child, parent] = [parent, parent.getParent()];
+  // The literal itself: in a `const`, or in an object that is
+  let parent = value.getParent();
+  while (isAround(parent)) {
+    parent = parent.getParent();
   }
-  if (Node.isVariableDeclaration(parent) && parent.getInitializer() === child) {
+  if (Node.isVariableDeclaration(parent)) {
     return [{ variable: parent, path: [] }];
   }
-  return Node.isPropertyAssignment(parent) && parent.getInitializer() === child
+  return Node.isPropertyAssignment(parent)
     ? inside(placesOf(app, parent.getParent(), depth - 1), propertyName(parent))
     : [];
 }
@@ -415,10 +408,8 @@ export interface Later {
 export function laterOn(app: UpgradeApp, node: Node | undefined): Later[] {
   return placesOf(app, node).flatMap(({ variable, path }) =>
     changesOf(app, variable).flatMap(({ path: set, node: at, isMaybe }) => {
-      const isThere = path.every((name, index) => {
-        const other = index < set.length ? set[index] : undefined;
-        return other === undefined || other === name;
-      });
+      // A name that isn't shown can be this one, and what holds the object can be another one.
+      const isThere = path.every((name, index) => [undefined, name].includes(set[index]));
       // `options.socket.retries = 3` leaves `options` its `socket`.
       const isDeeper = set.length > path.length + 1;
       return isThere && !isDeeper ? [{ name: set[path.length], node: at, isMaybe }] : [];

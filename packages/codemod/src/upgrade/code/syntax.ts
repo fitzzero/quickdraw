@@ -32,10 +32,17 @@ export function plain(node: Node | undefined): Node | undefined {
   return current;
 }
 
+/** A property of an object literal that has a name, which a spread hasn't. */
+export type Named = Exclude<ObjectLiteralElementLike, SpreadAssignment>;
+
+/** The expression of a name that stands in brackets: `NAME` for `[NAME]: value`. */
+export function bracketed(property: Named): Node | undefined {
+  const name = property.getNameNode();
+  return Node.isComputedPropertyName(name) ? name.getExpression() : undefined;
+}
+
 /** The name of a property, without the quotes and brackets it can have. */
-export function propertyName(
-  property: Exclude<ObjectLiteralElementLike, SpreadAssignment>,
-): string {
+export function propertyName(property: Named): string {
   return property.getName().replaceAll(/^["'[]+|["'\]]+$/gu, "");
 }
 

@@ -14,7 +14,7 @@ import {
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
 import { bindingOf, declarationOf, importedBy, isCore, isPackage, wholeModule } from "./names";
-import { type Option, optionOf, plain, propertyName } from "./values";
+import { nameIn, type Option, optionOf, plain } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -159,7 +159,7 @@ export function propertiesCalled(
       ...file.getDescendantsOfKind(SyntaxKind.PropertyAssignment),
       ...file.getDescendantsOfKind(SyntaxKind.ShorthandPropertyAssignment),
     ])
-    .filter((property) => propertyName(property) === name);
+    .filter((property) => nameIn(app, property) === name);
 }
 
 /** Every assignment to a member called `name`: `options.name = value`. */

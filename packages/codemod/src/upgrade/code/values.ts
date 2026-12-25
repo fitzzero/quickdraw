@@ -6,19 +6,19 @@
 import {
   type CallExpression,
   Node,
-  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
-  type SpreadAssignment,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
+  bracketed,
   isAnyFunction,
   isAround,
   isFunction,
   keyOf,
+  type Named,
   plain,
   propertyName,
   returnedBy,
@@ -323,15 +323,10 @@ function setBy(
   return set.state === "there" ? { ...set, node: property } : set;
 }
 
-/** The name of a property, `undefined` for a key in brackets that the code doesn't show: `[name]: value`. */
-export function nameIn(
-  app: UpgradeApp,
-  property: Exclude<ObjectLiteralElementLike, SpreadAssignment>,
-): string | undefined {
-  const name = property.getNameNode();
-  return Node.isComputedPropertyName(name)
-    ? textOf(app, name.getExpression())
-    : propertyName(property);
+/** The name of a property, `undefined` for one in brackets that the code doesn't show: `[name]: value`. */
+export function nameIn(app: UpgradeApp, property: Named): string | undefined {
+  const name = bracketed(property);
+  return name === undefined ? propertyName(property) : textOf(app, name);
 }
 
 function inLiteral(
@@ -357,7 +352,7 @@ function inLiteral(
       return setBy(app, property, writtenValue(property), from, depth);
     }
     if (key === undefined) {
-      others.push(hidden(property));
+      others.push(hidden(bracketed(property) ?? property));
     }
   }
   return anyOf(others);
