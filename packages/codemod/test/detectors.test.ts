@@ -1035,6 +1035,9 @@ import { options } from "./options";
 validateRedirectOrigin(origin, { allowCodespaces: isDev }); // here: has no effect any more
 validateRedirectOrigin(origin, options);
 validateRedirectOrigin(origin, { allowCodespaces: false });
+const later = {};
+later["allowCodespaces"] = isDev; // here: has no effect any more
+validateRedirectOrigin(origin, later);
 `,
       "apps/api/src/options.ts": `export const options = { allowCodespaces: true }; // here: has no effect any more
 export const others = { allowCodespaces: true }; // here: doesn't show
@@ -2502,6 +2505,11 @@ qd.createServer(options);
 options.socket.connectionStateRecovery = {}; // here
 const server = qd.createServer(options);
 server.options.connectionStateRecovery ??= {}; // here: doesn't show which server gets this
+const NAME = "connectionStateRecovery";
+(options as Options)["socket"]["connectionStateRecovery"] = {}; // here
+options.socket[NAME] = {}; // here
+options.socket[name] = {};
+options.socket["connectionStateRecoveryOff"] = {};
 delete other.connectionStateRecovery;
 if (options.socket.connectionStateRecovery === undefined) { start(); }
 `;
@@ -3175,6 +3183,7 @@ export const hooks = {
   onCollectionReadStart: log,
 };
 options.onCall = (record) => db.call.create({ data: record }); // here: ${words}
+options["onCall"] = (record) => db.call.create({ data: record }); // here: ${words}
 startServer({ services, onCall: (record) => db.call.create({ data: record }) }); // here: ${words}
 // Neither its name nor what it gets shows that this makes a server
 startServer({ onCall: (record) => dial(record) });

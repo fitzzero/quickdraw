@@ -24,7 +24,7 @@ import {
   wholeModule,
 } from "./names";
 import { isAround, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
-import { nameIn, type Option, optionOf, plain, setTo } from "./values";
+import { nameIn, type Option, optionOf, plain, setTo, textOf } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -285,14 +285,17 @@ export function propertiesCalled(
     .filter((property) => nameIn(app, property) === name);
 }
 
-/** Every assignment to a member called `name`: `options.name = value`. */
+/** Every assignment to a member called `name`: `options.name = value`, `options["name"] = value`. */
 export function assignmentsTo(app: UpgradeApp, name: string): BinaryExpression[] {
   return filesWith(app, name)
     .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.BinaryExpression))
     .filter((it) => {
       const place = plain(it.getLeft());
       const isAssignment = /^(?:\?\?|\|\||&&)?=$/u.test(it.getOperatorToken().getText());
-      return isAssignment && Node.isPropertyAccessExpression(place) && place.getName() === name;
+      const key = Node.isElementAccessExpression(place)
+        ? textOf(app, place.getArgumentExpression())
+        : memberIn(place)?.name;
+      return isAssignment && key === name;
     });
 }
 
