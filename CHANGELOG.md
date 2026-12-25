@@ -4,29 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
-### Server
+### Behavior changes
 
-- **A call's record says where its time went.** `CallRecord.stages` holds the
-  milliseconds a call was in each stage: `input`, `access`, `version`,
-  `handler` and `output`. With `queueMs` they add up to `durationMs`. A call
-  slower than `slowMs` names the longest in its log message:
-  `cardService.list ok in 1240 ms (handler 1190 ms)`. A call that joined an
-  identical run shows its wait under `handler`, and one the time limit
-  stopped shows the stage it was in until its answer. A query cancelled while
-  it waited for a slot now has that wait in `queueMs`, which said 0, and so
-  has a collection read whose socket left. `CallStages` is exported from
-  `./server`. An app's test that builds a `CallRecord` by hand adds the
-  field.
-- **`onFlush` reports each batch of live updates.** They leave after the
-  reply, one batch at a time for the whole server, and nothing measured them.
-  `createServer` and `createDispatcher` now hand each batch's `FlushRecord` to
-  `onFlush`: the call that wrote, its rows, how long the batch waited for the
-  ones before it (`waitMs`) and how long it took (`runMs`). A batch whose own
-  time passes `slowMs` logs one warning (`category: "quickdraw.flush"`),
-  without the hook too, and the batches it held up log none. The hook may
-  write to the database: what it writes leaves in its turn, and the hook is
-  not called for it. `otelOnFlush({ meter })`, on `./server/otel`, records
-  the two times as `quickdraw.flush.wait` and `quickdraw.flush.run`.
+- **`quickdraw-skills link --check` reports one more link**,
+  `.claude/hooks/no-bare-bun.mjs`, as missing until it is committed. Run
+  `quickdraw-skills link` and commit it (Docs and skills:
+  "`@fitzzero/quickdraw-skills` ships a hook").
+- **`CallRecord` has a new required field, `stages`** (Server: "A call's
+  record says where its time went"). An app's test that builds a `CallRecord`
+  by hand adds it, or no longer compiles. The same goes for a test that builds
+  a `SharedData`, which has a new `bytes()`.
+- **A slow call's log message has more at its end.** It names what took
+  longest, `cardService.list ok in 1240 ms (handler 1190 ms)`, so a log search
+  or an alert that expects the line to end after `ms` finds none. Every call's
+  log entry has `stages` too.
+- **A slow batch of live updates logs a warning.** A batch whose own time
+  passes `slowMs` logs one (`category: "quickdraw.flush"`), without an
+  `onFlush` hook too, and the batches it held up log none (Server: "`onFlush`
+  reports each batch of live updates"). When batches wait longer than `slowMs`
+  and none was slow, one warning says that.
+- **`queueMs` holds the wait of a query that was cancelled in the queue.** A
+  query cancelled while it waited for a slot said 0, and so did a collection
+  read whose socket left.
 - **An async hook that rejects no longer ends the process.** What `onCall`,
   `onCollectionReadStart` and `onCollectionRead` threw was logged and
   ignored, but nobody heard what their promise rejected with. That is logged
@@ -38,6 +37,25 @@ All notable changes to this project will be documented in this file.
   for each call now. `onCollectionReadStart` and `onCollectionRead` do the
   same for each read. A hook that is not meant to write must not return the
   query.
+
+### Server
+
+- **A call's record says where its time went.** `CallRecord.stages` holds the
+  milliseconds a call was in each stage: `input`, `access`, `version`,
+  `handler` and `output`. With `queueMs` they add up to `durationMs`. A call
+  slower than `slowMs` names the longest in its log message:
+  `cardService.list ok in 1240 ms (handler 1190 ms)`. A call that joined an
+  identical run shows its wait under `handler`, and one the time limit
+  stopped shows the stage it was in until its answer. `CallStages` is
+  exported from `./server`.
+- **`onFlush` reports each batch of live updates.** They leave after the
+  reply, one batch at a time for the whole server, and nothing measured them.
+  `createServer` and `createDispatcher` now hand each batch's `FlushRecord` to
+  `onFlush`: the call that wrote, its rows, how long the batch waited for the
+  ones before it (`waitMs`) and how long it took (`runMs`). The hook may
+  write to the database: what it writes leaves in its turn, and the hook is
+  not called for it. `otelOnFlush({ meter })`, on `./server/otel`, records
+  the two times as `quickdraw.flush.wait` and `quickdraw.flush.run`.
 - **`createServer({ callStats: true })` logs the busiest methods' p50 and p95
   once a minute.** Slow calls were logged and fast ones were not, so no app
   knew the p95 of any of its methods. The server now counts every call, every
@@ -108,8 +126,7 @@ All notable changes to this project will be documented in this file.
   until `.claude/settings.json` names it. An app with its own copy deletes
   `.claude/hooks/disallow-bare-bun.sh` and changes one line in its settings,
   the hook's `command`, to
-  `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`. Commit the
-  new link: `quickdraw-skills link --check` reports it as missing until then.
+  `node "${CLAUDE_PROJECT_DIR:-.}/.claude/hooks/no-bare-bun.mjs"`.
 
 ## [5.1.6] - 2026-12-02
 

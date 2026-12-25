@@ -8,6 +8,7 @@ set -euo pipefail
 export LC_ALL=C
 
 script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/auto-release.sh"
+here="$(dirname "$script")"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
@@ -110,11 +111,115 @@ commit() {
   git -C "$repo" commit -qm "change $1"
 }
 
+# changelog <line>...: commits a CHANGELOG with these lines under its title.
+changelog() {
+  commit CHANGELOG.md "$(printf '%s\n' '# Changelog' '' "$@")"
+}
+
+# seed_changed <name> <version>: <version> is out and tagged, and shipped
+# source changed since.
+seed_changed() {
+  seed "$1" "$2"
+  git -C "$repo" tag "core-v$2"
+  commit packages/core/src/feature.ts "export const feature = 1;"
+}
+
 # --- the version in the repository is not on npm: publish it -----------------
 
 seed unpublished 5.0.1
+changelog '## [5.0.1]' '' '### Server' '' '- something'
 run
-expect_plan "an unpublished version is the release" action=publish version=5.0.1 previous=5.0.1
+expect_plan "an unpublished version is the release" action=publish version=5.0.1 previous=5.0.1 size=
+
+seed unpublished-minor 5.1.0
+changelog '## [Unreleased]' '' '## [5.1.0]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_plan "an unpublished minor may change behaviour" action=publish version=5.1.0
+
+seed unpublished-prerelease 5.0.1-rc.1
+changelog '## [5.0.1-rc.1]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_plan "and so may a prerelease" action=publish version=5.0.1-rc.1
+
+seed unpublished-patch 5.0.10
+changelog '## [5.0.10]' '' '### Behavior changes' '' '- a call differs'
+run
+expect_refused "an unpublished patch that changes behaviour" "5.0.10 is a patch"
+
+seed unpublished-leftover 5.0.1
+changelog '## [Unreleased]' '' '- a later fix' '' '## [5.0.1]' '' '- something'
+run
+expect_refused "an unpublished version with entries under Unreleased" "to '## [5.0.1]'"
+if [ -z "$out" ]; then report ok "a refusal prints no plan"; else report fail "a refusal prints no plan"; fi
+
+seed unpublished-headings 5.1.7
+for heading in 'Breaking changes' 'Upgrading from 5.1.6'; do
+  changelog '## [5.1.7]' '' "### $heading" '' '- a call differs'
+  run
+  expect_refused "an unpublished patch with '$heading'" "- a call differs"
+done
+changelog '## [5.1.7]' '' '### Server' '' '- **Behavior change: a call differs.**'
+run
+expect_refused "an unpublished patch with a marker in an entry" "**Behavior change: a call differs.**"
+
+seed unpublished-breaking 5.2.0
+changelog '## [5.2.0]' '' '### Breaking changes' '' '- a call is gone'
+run
+expect_refused "an unpublished minor with a breaking change" "5.2.0 is not a major"
+changelog '## [Unreleased]' '' '### Breaking changes' '' '- a call is gone' '' '## [5.2.0]' '' '- something'
+run
+expect_refused "and with one that waits under Unreleased" "bumps the four packages to 6.0.0"
+changelog '## [5.2.0]' '' '### Server' '' '- **Behavior change: a call differs.**'
+run
+expect_plan "an unpublished minor with a marker in an entry" action=publish version=5.2.0
+
+seed unpublished-major 6.0.0
+changelog '## [6.0.0]' '' '### Breaking changes' '' '- a call is gone' '' '### Upgrading from 5' '' 'Read this.'
+run
+expect_plan "an unpublished major may break" action=publish version=6.0.0
+
+# 5.1.1 is not 5.1.10, whose section stands above it.
+seed unpublished-prefix 5.1.1
+changelog '## [5.1.10]' '' '### Behavior changes' '' '- a call differs' '' '## [5.1.1]' '' '- a fix'
+run
+expect_plan "a section is found by its whole version" action=publish version=5.1.1
+
+seed npm-silent 5.1.6
+git -C "$repo" tag core-v5.1.6
+run
+expect_refused "a version with a tag that npm does not show" "run this again when npm answers"
+
+# --- what CI says before main does -------------------------------------------
+
+# Nobody published these yet: a major bumped by hand, or a publish that failed.
+seed ci-major 6.0.0
+major=('## [6.0.0]' '' '### Breaking changes' '' '- a call is gone')
+changelog "${major[@]}"
+run --by-tag --write
+expect_plan "--by-tag: an honest major" action=publish version=6.0.0
+changelog '## [Unreleased]' '' '### Server' '' '- a fix' '' "${major[@]}"
+run --by-tag --write
+expect_refused "--by-tag: a fix under Unreleased" "to '## [6.0.0]'"
+expect_refused "it says what to do while the release runs" "wait until the tag core-v6.0.0"
+changelog '## [Unreleased]' '' '### Breaking changes' '' '- another is gone' '' "${major[@]}"
+run --by-tag --write
+expect_refused "--by-tag: a breaking entry under Unreleased" "to '## [6.0.0]'"
+
+seed ci-patch 5.1.7
+changelog '## [5.1.7]' '' '### Behavior changes' '' '- a call differs'
+run --by-tag --write
+expect_refused "--by-tag: a patch by hand that changes behaviour" "5.1.7 is a patch"
+
+seed ci-published 5.1.6
+git -C "$repo" tag core-v5.1.6
+commit packages/core/src/feature.ts "export const feature = 1;"
+run --by-tag
+expect_plan "--by-tag: a version with a tag is published" action=bump version=5.1.7
+git -C "$repo" tag core-v5.1.7
+run --published
+expect_refused "a next version that is out already" "core-v5.1.7 exists already"
+run --by-tag
+expect_plan "--by-tag: only says so" action=bump version=5.1.7
 
 # --- it is on npm, with no tag to compare against: seed the tag --------------
 
@@ -136,7 +241,7 @@ seed bumped 5.0.1
 git -C "$repo" tag core-v5.0.1
 commit packages/core/src/feature.ts "export const feature = 1;"
 run --published
-expect_plan "shipped source bumps the patch" action=bump version=5.0.2 previous=5.0.1 anchor=core-v5.0.1 changed=1
+expect_plan "shipped source bumps the patch" action=bump version=5.0.2 previous=5.0.1 anchor=core-v5.0.1 changed=1 size=patch
 
 seed manifest 5.0.1
 git -C "$repo" tag core-v5.0.1
@@ -156,6 +261,209 @@ git -C "$repo" tag core-v5.0.1
 commit packages/skills/hooks/no-bare-bun.mjs "export {};"
 run --published
 expect_plan "the skills package's hooks are shipped source" action=bump version=5.0.2 changed=1
+
+# --- the size, from the CHANGELOG -------------------------------------------
+
+seed docs-only 5.1.6
+git -C "$repo" tag core-v5.1.6
+changelog '## [Unreleased]' '' '### Breaking changes' '' '- a call is gone'
+run --published
+expect_refused "a wrong entry without a change to shipped source" "is a major"
+
+older=('## [5.1.6] - 2026-01-01' '' '### Behavior changes' '' '- an older change')
+
+seed_changed behavior 5.1.6
+changelog '## [Unreleased]' '' '### Server' '' '- a fix' '' '### Behavior changes' '' '- a call differs'
+run --published
+expect_plan "a behaviour change is a minor" action=bump version=5.2.0 previous=5.1.6 size=minor
+run --published --write --date 2026-10-10
+expect_file "--write bumps to the minor" packages/core/src/version.ts 'QUICKDRAW_VERSION = "5.2.0"'
+expect_file "--write dates the minor's heading" CHANGELOG.md '## [5.2.0] - 2026-10-10'
+
+seed_changed behavior-suffix 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes for 5.1 apps' '' '- a call differs'
+run --published
+expect_plan "a longer heading counts" version=5.2.0 size=minor
+
+seed_changed behavior-spelling 5.1.6
+changelog '## [Unreleased]' '' '### Behaviour Changes' '' '- a call differs'
+run --published
+expect_plan "the other spelling counts" version=5.2.0 size=minor
+
+seed_changed behavior-crlf 5.1.6
+changelog $'## [Unreleased]\r' $'\r' $'### Behavior changes\r' $'\r' $'- a call differs\r'
+run --published
+expect_plan "Windows line endings count" version=5.2.0 size=minor
+run --published --write --date 2026-10-10
+expect_file "and --write dates their heading" CHANGELOG.md '## [5.2.0] - 2026-10-10'
+
+seed_changed behavior-empty 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes' '' '### Server' '' '- a fix'
+run --published
+expect_plan "a heading with no entry is a patch" version=5.1.7 size=patch
+
+seed_changed behavior-older 5.1.6
+changelog '## [Unreleased]' '' '### Server' '' '- a fix' '' "${older[@]}"
+run --published
+expect_plan "a behaviour change in an older section is a patch" version=5.1.7 size=patch
+
+seed_changed no-unreleased 5.1.6
+changelog "${older[@]}"
+run --published
+expect_plan "no Unreleased section is a patch" version=5.1.7 size=patch
+
+seed_changed breaking 5.1.6
+changelog '## [Unreleased]' '' '### Behavior changes' '' '- a call differs' '' '### Breaking changes' '' '- a call is gone'
+run --published
+expect_refused "a breaking change" "is a major"
+expect_refused "it names the entry" "- a call is gone"
+expect_refused "and says who bumps" "The pull request that brings it bumps the four packages to 6.0.0"
+
+seed_changed upgrading 5.1.6
+changelog '## [Unreleased]' '' '### Upgrading from 5.1.6' '' '- a call differs'
+run --published
+expect_refused "an Upgrading heading" "under '### Behavior changes'"
+
+# --- near misses: never a patch without a word --------------------------------
+
+seed_changed near 5.1.6
+released=$'\n\n## [5.1.6] - 2026-01-01\n\n### Behavior changes\n\n- shipped\n'
+# expect_size <minor|patch|refused> <description> <changelog, as printf %b>:
+# what the script's reader answers. It is asked alone, to keep this table quick.
+expect_size() {
+  printf '# Changelog\n\n%b%s' "$3" "$released" > "$repo/CHANGELOG.md"
+  status=0
+  out="$(cd "$repo" && node "$here/changelog.mjs" next 5.1.6 2> "$tmp/stderr")" || status=$?
+  err="$(cat "$tmp/stderr")"
+  case "$1" in
+    refused) expect_refused "$2" "auto-release:   CHANGELOG.md:" ;;
+    *) expect_plan "$2" "$1" ;;
+  esac
+}
+u='## [Unreleased]\n\n'
+e='\n\n- a call differs'
+
+expect_size minor "two spaces after ###" "$u###  Behavior changes$e"
+expect_size minor "a tab after ###" "$u###\tBehavior changes$e"
+expect_size minor "a space before ###" "$u ### Behavior changes$e"
+expect_size minor "a bold heading" "$u### **Behavior changes**$e"
+expect_size minor "a closing ###" "$u### Behavior changes ###$e"
+expect_size minor "a sub-heading above the entry" "$u### Behavior changes\n\n#### Server$e"
+expect_size minor "a paragraph above the entry" "$u### Behavior changes\n\nRead these.$e"
+expect_size minor "types that break, below the heading" "$u### Behavior changes\n\n- **Breaking for types: x**"
+expect_size minor "a '## ' line in a code block above" "$u- a fix:\n\n\`\`\`bash\n## x\n\`\`\`\n\n### Behavior changes$e"
+
+for heading in '## Behavior changes' '#### Behavior changes' '### Server\n\n#### Behavior changes' \
+  '### Server: behavior changes' '### Changed behavior' '### Changes in behavior' \
+  '### Security (behavior changes)' '**Behavior changes**' 'Behavior changes\n----' \
+  '### Changed (breaking)' '### Behavior and breaking changes' '### Upgrade notes' \
+  '### Behavior changes\n\n#### Breaking'; do
+  expect_size refused "a heading '$heading'" "$u$heading$e"
+done
+for entry in '* a call differs' '+ a call differs' ' - a call differs' '1. a call differs' \
+  'A call differs now.' '| before | after |' '#### get() refuses unknown ids\n\nIt answered null.'; do
+  expect_size refused "below the heading, '$entry'" "$u### Behavior changes\n\n$entry"
+  expect_size refused "below a breaking one, '$entry'" "$u### Breaking changes\n\n$entry"
+done
+for entry in '- **Behavior change: a call differs.**' '- **Breaking for types: x**' \
+  '- A fix. Later calls.\n  **Behaviour\n  change:** a call differs.' '- it changes the behavior of a call'; do
+  expect_size refused "below ### Server, '$entry'" "$u### Server\n\n$entry"
+done
+for section in '## Unreleased' '## [unreleased]' '##  [Unreleased]' '## [Unreleased] - soon' \
+  '## [5.1.7]' '## [5.2.0] (unreleased)' '## [6.0.0]'; do
+  expect_size refused "a section '$section'" "$section\n\n### Behavior changes$e"
+done
+expect_size refused "two unreleased sections" "$u- a fix\n\n$u- another"
+expect_size refused "above every section" "### Behavior changes$e"
+expect_size refused "a code block that never ends" "$u- a fix:\n\n\`\`\`bash\n## x\n\n### Behavior changes$e"
+
+expect_size patch "an empty heading at another level" "$u### Server\n\n- a fix\n\n#### Behavior changes"
+expect_size patch "an entry that speaks of behaviour alone" "$u### Server\n\n- the documented behavior is back"
+
+mkdir -p "$tmp/bin"
+printf '#!/usr/bin/env bash\ncase "$*" in *changelog.mjs*) exit 0 ;; esac\nexec "%s" "$@"\n' "$(command -v node)" > "$tmp/bin/node"
+chmod +x "$tmp/bin/node"
+real_path="$PATH"
+PATH="$tmp/bin:$PATH"
+run --published
+PATH="$real_path"
+expect_refused "a reader that answers nothing" "gave no size"
+
+# --- the changelog as it stood before real releases ---------------------------
+
+# before <version> <last version>: this repository's CHANGELOG just before
+# <version>, above the one that <last version> shipped. Only the last version
+# gets a tag: 5.1.2's entries stood under 5.1.1 until 5.1.6 was out.
+before() {
+  seed "before-$1" "$2"
+  git -C "$here" show "core-v$2:CHANGELOG.md" > "$repo/CHANGELOG.md"
+  commit packages/core/src/feature.ts "export const feature = 1;"
+  git -C "$repo" tag "core-v$2"
+  git -C "$here" show "core-v$1^:CHANGELOG.md" > "$repo/CHANGELOG.md"
+  commit packages/core/src/feature.ts "export const feature = 2;"
+  run --published
+}
+if git -C "$here" rev-parse --verify --quiet 'core-v5.1.5^' > /dev/null; then
+  before 5.1.1 5.1.0
+  expect_plan "5.1.1 is a patch" version=5.1.1 size=patch
+  before 5.1.5 5.1.4
+  expect_plan "5.1.5 is a patch" version=5.1.5 size=patch
+  before 5.1.3 5.1.2
+  for entry in "**Behavior change: the admin kit's reads" '**Behavior change: a server that cannot' \
+    '**Behavior change: calls through' '**Behavior change: a handshake' '**Breaking for types: `trackPrisma`'; do
+    expect_refused "5.1.3 is not a patch: $entry" "$entry"
+  done
+  if [ "$(grep -c 'CHANGELOG.md:' <<< "$err")" = 5 ]; then report ok "and it names no other"; else report fail "and it names no other"; fi
+else
+  echo "skip - the changelog before real releases: this clone has no tags or no history"
+fi
+
+# --- entries under a version that is already out -----------------------------
+
+seed late 5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the second change'
+git -C "$repo" tag core-v5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the late change' '- the second change'
+run --published
+expect_refused "an entry under a released version" "'## [Unreleased]'"
+expect_refused "it names the entry" "- the late change"
+if [[ "$err" != *"- the first change"* ]]; then
+  report ok "and not the ones that shipped"
+else
+  report fail "and not the ones that shipped"
+fi
+
+changelog '## [Unreleased]' '' '- the late change' '' \
+  '## [5.1.6] - 2026-01-01' '' '- the first change, corrected' '- the second change'
+commit packages/core/src/feature.ts "export const feature = 1;"
+run --published
+expect_plan "a corrected entry is not a late one" action=bump version=5.1.7
+
+expect_late() {
+  run --published
+  expect_refused "$1" "Not in core-v5.1.6"
+}
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the second change' '* the late change'
+expect_late "a late entry with another bullet"
+expect_refused "what to do with one that did ship" "If it did ship with it"
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change' '- the second change, in two parts:' '  - one' '  - two'
+run --published
+expect_plan "an indented line is no late entry" action=bump version=5.1.7
+
+# The card stayed open over two releases.
+changelog '## [5.1.7] - 2026-01-02' '' '- a fix' '' \
+  '## [5.1.6] - 2026-01-01' '' '- the first change' '- the late change' '- the second change'
+sed -i.bak 's/5\.1\.6/5.1.7/' "$repo"/packages/*/package.json
+rm "$repo"/packages/*/package.json.bak
+git -C "$repo" tag core-v5.1.7
+expect_late "an entry under an older version"
+expect_refused "it names that entry" "- the late change"
+
+# 5.1.6 shipped with its entries under another version, moved afterwards.
+seed_changed sectionless 5.1.6
+changelog '## [5.1.6] - 2026-01-01' '' '- the first change'
+run --published
+expect_plan "a release that shipped without a section is not compared" action=bump version=5.1.7
 
 # --- what it refuses -------------------------------------------------------
 

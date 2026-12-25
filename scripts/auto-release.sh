@@ -4,14 +4,20 @@
 # A release is a merge to `main`: .github/workflows/publish.yml asks this
 # script what that merge releases, then publishes it. Two answers do the work:
 #
-#   * the version in the repository is not on npm — somebody bumped it, for a
-#     patch with a CHANGELOG entry or a deliberate minor or major: publish it;
+#   * the version in the repository is not on npm — somebody bumped it, or an
+#     earlier publish failed: publish it;
 #   * it is on npm, and shipped source changed since that release — nobody
-#     bumped, so this script does, by the patch, writing the new version into
-#     every place the repository keeps it.
+#     bumped, so this script does, writing the new version into every place the
+#     repository keeps it.
 #
 # Anything else is nothing to do: a docs- or test-only change never cuts a
 # release, and a prerelease version is never bumped by machine.
+#
+# How far it bumps is what the CHANGELOG says under `## [Unreleased]`: a minor
+# when `### Behavior changes` has an entry, else a patch, so a patch never
+# changes anything for an app. scripts/changelog.mjs reads it, and refuses what
+# is breaking, what stands where an app would miss it, and what it can't read:
+# docs/releasing.md has the rule.
 #
 # rallycry/conveyor's scripts/auto-tag-release.sh is the same idea with the
 # version in the git tag alone, so that its pull request branches never carry
@@ -26,10 +32,12 @@
 # disagree.
 #
 # Usage:
-#   bash scripts/auto-release.sh [--published] [--write] [--date <YYYY-MM-DD>]
+#   bash scripts/auto-release.sh [--published | --by-tag] [--write] [--date <YYYY-MM-DD>]
 #
 #   --published  the version in the repository is already on npm. The caller
 #                asks the registry; this script never reaches the network.
+#   --by-tag     take the version as published when its core-v tag exists: what
+#                CI knows, so that a pull request hears what `main` would say.
 #   --write      apply the bump it decides on (only `action=bump` has one).
 #   --date       the date an auto-bump writes into the CHANGELOG heading
 #                (default: today, UTC).
@@ -44,6 +52,7 @@
 #   anchor    the release tag the shipped-source diff compared against, empty
 #             when there is none to compare against yet
 #   changed   shipped-source files changed since the anchor
+#   size      minor or patch, for a bump; empty when there is none
 set -euo pipefail
 export LC_ALL=C
 
@@ -84,18 +93,20 @@ note() {
 }
 
 published=0
+by_tag=0
 write=0
 date_iso=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --published) published=1 ;;
+    --by-tag) by_tag=1 ;;
     --write) write=1 ;;
     --date)
       shift
       date_iso="${1:-}"
       [ -n "$date_iso" ] || fail "--date needs a date"
       ;;
-    *) fail "unknown argument '$1' (expected --published, --write or --date)" ;;
+    *) fail "unknown argument '$1' (expected --published, --by-tag, --write or --date)" ;;
   esac
   shift
 done
@@ -129,30 +140,55 @@ if ! [[ "$version" =~ $semver ]]; then
   fail "'$version' is not a semantic version (MAJOR.MINOR.PATCH with an optional -prerelease)"
 fi
 
+# The changelog is read by a file of its own: `next <version>` prints the size
+# of the release after <version>, `own <version>` checks one that is not out.
+changelog="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/changelog.mjs"
+
+anchor="core-v$version"
+tagged=0
+if git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
+  tagged=1
+fi
+if [ "$by_tag" -eq 1 ]; then
+  published="$tagged"
+fi
+
 # `action=publish`: the version in the repository is not on npm, so it is the
-# release, whatever changed. Nothing to decide and nothing to write.
+# release, whatever changed. It ships as it is, so its changelog has to be right
+# already.
 if [ "$published" -eq 0 ]; then
+  if [ "$tagged" -eq 1 ]; then
+    fail "npm does not show $version, but $anchor exists, so it is out: run this again when npm answers (it can take a few minutes to show a new version)"
+  fi
+  node "$changelog" own "$version" || fail "$version can't be released with this changelog"
   note "$version is not on npm yet: publishing the version the repository is at."
-  printf 'action=publish\nversion=%s\nprevious=%s\nanchor=\nchanged=0\n' "$version" "$version"
+  printf 'action=publish\nversion=%s\nprevious=%s\nanchor=\nchanged=0\nsize=\n' "$version" "$version"
   exit 0
 fi
 
-anchor="core-v$version"
-if ! git rev-parse --verify --quiet "refs/tags/$anchor" > /dev/null 2>&1; then
+if [ "$tagged" -eq 0 ]; then
   # Conveyor seeds a baseline tag on its first run for the same reason: with
   # nothing to diff against, republishing is the only other guess, and it is
   # the wrong one. The workflow tags this release, and the next push to `main`
   # can see what changed since it.
   note "$version is on npm, and there is no $anchor tag to compare against: nothing to release."
   note "The workflow tags it, so the next push to main can see what changed since it."
-  printf 'action=none\nversion=%s\nprevious=%s\nanchor=\nchanged=0\n' "$version" "$version"
+  printf 'action=none\nversion=%s\nprevious=%s\nanchor=\nchanged=0\nsize=\n' "$version" "$version"
   exit 0
 fi
+
+# Also when nothing is released: a pull request that only writes an entry has to
+# hear that it stands wrong, not the next one that changes source.
+size="$(node "$changelog" next "$version")" || fail "nothing can be released after $version with this changelog"
+case "$size" in
+  minor | patch) ;;
+  *) fail "scripts/changelog.mjs gave no size, but '$size'" ;;
+esac
 
 case "$version" in
   *-*)
     note "$version is on npm and is a prerelease: the next one is cut by hand (bump it on dev)."
-    printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\n' "$version" "$version" "$anchor"
+    printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\nsize=\n' "$version" "$version" "$anchor"
     exit 0
     ;;
 esac
@@ -171,18 +207,32 @@ fi
 
 if [ "$changed_count" -eq 0 ]; then
   note "$version is on npm and no shipped source changed since $anchor: nothing to release."
-  printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\n' "$version" "$version" "$anchor"
+  printf 'action=none\nversion=%s\nprevious=%s\nanchor=%s\nchanged=0\nsize=\n' "$version" "$version" "$anchor"
   exit 0
 fi
 
 next="$(node -e '
-  const parts = String(process.argv[1]).split(".");
-  process.stdout.write(`${parts[0]}.${parts[1]}.${Number(parts[2]) + 1}`);
-' "$version")" || fail "could not bump $version"
+  const [major, minor, patch] = process.argv[1].split(".").map(Number);
+  process.stdout.write(
+    process.argv[2] === "minor" ? `${major}.${minor + 1}.0` : `${major}.${minor}.${patch + 1}`,
+  );
+' "$version" "$size")" || fail "could not bump $version"
+
+# Published by hand from another ref, say: the release would publish nothing and
+# be green. CI only says so, because `dev` is a version behind while a release
+# waits for a person to bring it back.
+if git rev-parse --verify --quiet "refs/tags/core-v$next" > /dev/null 2>&1; then
+  taken="core-v$next exists already, so $next is out"
+  if [ "$by_tag" -eq 1 ]; then
+    note "$taken, and this branch does not have it yet."
+  else
+    fail "$taken: bring it to main, or bump past it by hand on dev (docs/releasing.md)"
+  fi
+fi
 
 note "$version is on npm and $changed_count shipped file(s) changed since $anchor:"
 printf '%s\n' "$changed" | sed 's/^/auto-release:   /' >&2
-note "Releasing $next."
+note "Releasing $next, a $size."
 
 if [ "$write" -eq 1 ]; then
   node -e '
@@ -246,5 +296,5 @@ if [ "$write" -eq 1 ]; then
   ' "$version" "$next" "$date_iso" || fail "could not write the bump"
 fi
 
-printf 'action=bump\nversion=%s\nprevious=%s\nanchor=%s\nchanged=%s\n' \
-  "$next" "$version" "$anchor" "$changed_count"
+printf 'action=bump\nversion=%s\nprevious=%s\nanchor=%s\nchanged=%s\nsize=%s\n' \
+  "$next" "$version" "$anchor" "$changed_count" "$size"

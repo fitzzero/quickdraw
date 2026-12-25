@@ -181,6 +181,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
+          # The release check below compares with the last release's tag.
+          fetch-depth: 0
           persist-credentials: false
 
       - uses: actions/setup-node@v7
@@ -203,6 +205,12 @@ jobs:
 
       - name: Test scripts/carry-release.sh
         run: bash scripts/carry-release.test.sh
+
+      # What a merge to main would release now, with the bump it would write
+      # (last, because it changes this checkout). It fails on a changelog the
+      # release would refuse, while the card that wrote it is still open.
+      - name: Check the changelog as a release would
+        run: bash scripts/auto-release.sh --by-tag --write
 
   # Whether the godot job has anything to prove: on pushes and manual runs
   # always, on a pull request only when it touches the GDScript client, the
