@@ -199,12 +199,13 @@ on npm and a package's shipped source changed since its tag,
 `scripts/auto-release.sh` takes the next patch and writes it into
 `packages/*/package.json`, `packages/core/src/version.ts` and `bun.lock` for
 the workflow to commit on `main`, so a release never waits on a bump nobody
-made. The four packages share one version (a test holds them to it), a minor
-or a major is bumped by hand on `dev`, and a change's CHANGELOG entry goes
-under `## [Unreleased]`, which the release that ships it dates. Agents never
-publish or push tags, and never bump a version except when the owner asks for
-that minor or major. The rule, the by-hand run and the one-time npm setup are
-in `docs/releasing.md`.
+made; its `carry` job then merges that commit into `dev`
+(`scripts/carry-release.sh`). The four packages share one version (a test holds
+them to it), a minor or a major is bumped by hand on `dev`, and a change's
+CHANGELOG entry goes under `## [Unreleased]`, which the release that ships it
+dates. Agents never publish or push tags, and never bump a version except when
+the owner asks for that minor or major. The rule, the by-hand run and the
+one-time npm setup are in `docs/releasing.md`.
 
 ## Domain-Specific Context
 
