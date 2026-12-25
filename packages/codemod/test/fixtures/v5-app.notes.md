@@ -53,6 +53,12 @@ Declare in the contract what a sender must hold (`requires`). If any user may se
 
 - [ ] `packages/shared/src/contracts/message.ts:31` `typing` of `messageService` has no `requires`, and its service no `access` for it
 
+### Each node of a cluster loads a user's grants itself (`loader-reads-primary`, 5.1.6)
+
+If the app runs on several nodes, pass `auth.loadServiceAccess` on each of them, and let it read the database that takes the writes: no replica that can lag, no cache, and no answer shared with a query that was already on its way. A node that reads an older copy gives back a grant that was just taken away. On one node there is nothing to do.
+
+- [ ] `apps/api/src/admin.ts:13` `loadServiceAccess`: look at what it reads
+
 ### The Redis adapter has another key by default (`redis-key-prefix`, 5.1.6)
 
 If the app runs on several nodes, pass `keyPrefix: "socket.io"` for the deploy that upgrades them, or old and new nodes don't hear each other while it runs. Take it out again after that deploy ("Deployments sharing a Valkey" in quickdraw's docs/deploying.md). On one node there is nothing to do.

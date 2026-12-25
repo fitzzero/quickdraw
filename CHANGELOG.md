@@ -33,8 +33,7 @@ places of that change in an app, or makes the edit.
   fails, that node logs an error, and the user's sockets there lose what was
   taken away and get nothing new until the grants are reloaded or they
   reconnect. A socket that connects while its user's grants change calls it
-  once more too, on a single server as well. (note: none, the app's code doesn't
-  show whether what a loader reads can lag)
+  once more too, on a single server as well. (note: loader-reads-primary)
 
 ### Fixed
 
@@ -92,7 +91,7 @@ places of that change in an app, or makes the edit.
 - **`upgrade` knows what the releases since 5.0.0 ask of an app.** Some of it
   came to light one start of the server at a time: a second method without
   `rowless` only once the first one had it. The command reads the app's code and
-  lists every place at once. It has 19 upgrade notes, for the changes that made
+  lists every place at once. It has 20 upgrade notes, for the changes that made
   apps do work and for those that the code shows for certain. Two of them it does
   itself: `share: "caller"` on a kit's method, and `connectionStateRecovery` taken
   out. It never writes `rowless`, `requires`, `reads` or `editable`, which decide

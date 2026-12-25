@@ -12,6 +12,7 @@ import { connectionRecovery } from "../src/upgrade/notes/connection-recovery";
 import { devSignInEnv } from "../src/upgrade/notes/dev-sign-in-env";
 import { hookReturnsQuery } from "../src/upgrade/notes/hook-returns-query";
 import { kitShareAll } from "../src/upgrade/notes/kit-share-all";
+import { loaderReadsPrimary } from "../src/upgrade/notes/loader-reads-primary";
 import { mcpOrigins } from "../src/upgrade/notes/mcp-origins";
 import { mockSession } from "../src/upgrade/notes/mock-session";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
@@ -170,6 +171,134 @@ describe("redis-key-prefix", () => {
 }
 `,
     );
+  });
+});
+
+describe("loader-reads-primary", () => {
+  const LOOK = "`loadServiceAccess`: look at what it reads";
+  const DOUBT = "doesn't show whether this server has a cluster adapter";
+  /** All that it says, word for word. */
+  const said = (files: Files) =>
+    loaderReadsPrimary.detect(noteApp(files)).map(({ detail }) => detail);
+
+  it("finds the loader of a server that is made with an adapter", () => {
+    const files = {
+      [API]: `import { createAdapter } from "@socket.io/redis-adapter";
+import { auth } from "./auth";
+qd.createServer({
+  services,
+  socket: { adapter: createAdapter(pub, sub) },
+  auth: {
+    authenticate,
+    loadServiceAccess: (id) => replica.user.findUnique({ where: { id } }), // here: ${LOOK}
+  },
+});
+qd.createServer({ services, auth, cluster });
+qd.createServer({ services, auth, socket: { ...(isCluster && { adapter }) } });
+qd.createServer({ services, auth, socket: { adapter } });
+`,
+      "apps/api/src/auth.ts": `import { loadServiceAccess } from "./grants";
+export const auth = {
+  authenticate,
+  loadServiceAccess, // here: ${LOOK}
+};
+`,
+    };
+    expectPlaces(loaderReadsPrimary, files);
+    // A loader that servers share is named once, by the server that is sure to have an adapter.
+    expect(said(files)).toEqual([LOOK, LOOK]);
+  });
+
+  it("follows an adapter that is set later to the server it goes on, and to no other one", () => {
+    const servers = `import { createDispatcher, setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+const auth = (db) => ({ authenticate, loadServiceAccess: (id) => db.user.findUnique({ where: { id } }) }); // here: ${LOOK}
+const load = (id) => db.user.findUnique({ where: { id } });
+const server = qd.createServer({ services, auth: auth(db) });
+const bench = qd.createServer({ services, auth: { authenticate, loadServiceAccess: load } });
+const jobs = createDispatcher({ services, db });
+`;
+    const cases = [
+      `${servers}const redis = await setupRedisAdapter(server.io, { host });\n`,
+      `${servers}server.io.adapter(createAdapter(pub, sub));\n`,
+      `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+async function start() {
+  return qd.createServer({
+    services,
+    auth: { authenticate, loadServiceAccess }, // here
+  });
+}
+const server = await start();
+await setupRedisAdapter(server.io);
+`,
+    ];
+    for (const code of cases) {
+      expectPlaces(loaderReadsPrimary, code);
+      expect(said(code)).toEqual([LOOK]);
+    }
+  });
+
+  it("finds a server behind an adapter that loads no grants, when somebody can sign in", () => {
+    expectPlaces(
+      loaderReadsPrimary,
+      `qd.createServer({
+  services,
+  socket: { adapter },
+  auth: { authenticate }, // here: no \`loadServiceAccess\`
+});
+qd.createServer({ services, socket: { adapter } });
+`,
+    );
+  });
+
+  it("says so when the code doesn't show the adapter, the loader or the server", () => {
+    expectPlaces(
+      loaderReadsPrimary,
+      `import { makeAuth } from "@acme/auth";
+export const start = (options: Options, socket: SocketOptions) => [
+  qd.createServer({ ...options, services }), // here: ${DOUBT}
+  qd.createServer({ services, socket, auth: { loadServiceAccess } }), // here: ${LOOK}; the code ${DOUBT}
+  qd.createServer({ services, cluster, auth: { loadServiceAccess } }), // here: ${LOOK}; the code ${DOUBT}
+  qd.createServer({ services, socket: { adapter }, auth: makeAuth() }), // here: \`auth.loadServiceAccess\` may be there: look inside
+  qd.createServer({ services, auth: { loadServiceAccess } }),
+];
+`,
+    );
+    const server = `qd.createServer({ services, auth: { loadServiceAccess } }); // here: ${DOUBT}\n`;
+    expectPlaces(loaderReadsPrimary, {
+      [API]: server,
+      "apps/api/src/cluster.ts": `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+export const join = (io: Server) => setupRedisAdapter(io, { host });
+`,
+    });
+    // Something that isn't read here can set it: a script, or a package without quickdraw.
+    expectPlaces(loaderReadsPrimary, {
+      [API]: server,
+      "packages/infra/package.json": '{ "dependencies": { "@socket.io/redis-adapter": "^8.3.0" } }',
+    });
+  });
+
+  it("leaves an app on one server alone, and what is no server that runs", () => {
+    expectPlaces(loaderReadsPrimary, {
+      [API]: `import { createServer } from "node:http";
+import { PrismaPg } from "@prisma/adapter-pg";
+const db = new PrismaClient({ adapter: new PrismaPg({ connectionString }) });
+const server = qd.createServer({
+  services,
+  socket: { pingInterval: 25_000 },
+  auth: { authenticate, loadServiceAccess },
+  ...(tracer === undefined ? {} : { tracing }),
+});
+const isLocal = server.io.adapter() === initial;
+createServer(app).listen(port);
+export const makeJobs = (options: Options) => qd.createDispatcher({ ...options, services });
+`,
+      "package.json": '{ "dependencies": { "@prisma/adapter-pg": "^7.0.0" } }',
+      "apps/api/src/__tests__/nodes.ts": `import { createTestApp } from "@fitzzero/quickdraw-core/testing";
+await createTestApp({ services, socket: { adapter }, auth: { loadServiceAccess } });
+const node = qd.createServer({ services, socket: { adapter }, auth: { loadServiceAccess } });
+other.io.adapter(createAdapter(pub, sub));
+`,
+    });
   });
 });
 

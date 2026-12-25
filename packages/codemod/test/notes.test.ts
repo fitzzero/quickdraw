@@ -149,13 +149,15 @@ describe("an app with one place of each note", () => {
     const root = upgradeApp("ships-done", (app) => {
       cpSync(DONE_V5, app, { recursive: true });
     });
-    // It only asks to look at a list, and no code can show that somebody did.
-    const looks = "self-list-policy";
-    const notes = NOTES.filter(({ id }) => id !== looks);
+    // These only ask to look at a list and at a loader, and no code can show that somebody did.
+    const looks = ["self-list-policy", "loader-reads-primary"];
+    const notes = NOTES.filter(({ id }) => !looks.includes(id));
     const { code, out } = runUpgrade(root, ["--check"], { ...SHIPPED, notes });
     expect(out).toContain("Nothing in the app's code is left to do by hand.");
     expect(code).toBe(0);
     const all = runUpgrade(root, ["--check"], SHIPPED).out;
-    expect(all.match(/^### .*$/gmu)).toEqual([expect.stringContaining(`(\`${looks}\`, `)]);
+    expect(all.match(/^### .*$/gmu)).toEqual(
+      looks.map((id) => expect.stringContaining(`(\`${id}\`, `)),
+    );
   });
 });
