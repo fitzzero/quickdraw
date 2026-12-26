@@ -72,7 +72,7 @@ export function serverDatabases(app: UpgradeApp): readonly Database[] {
 }
 
 function findDatabases(app: UpgradeApp): Database[] {
-  const declarations = serverCalls(app).flatMap((call) => {
+  const declarations = serverCalls(app, ["db"]).flatMap((call) => {
     const db = optionOf(app, call.getArguments()[0], "db");
     const value = db.state === "there" ? plain(db.value) : undefined;
     const declaration = Node.isIdentifier(value) ? declarationOf(app, value) : undefined;

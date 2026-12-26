@@ -3,6 +3,7 @@
 // alone, with no type checker and no node_modules, because an app that is about to
 // be upgraded may not compile and may have nothing installed.
 
+import { isBuiltin } from "node:module";
 import { posix } from "node:path";
 import {
   type ExportDeclaration,
@@ -30,6 +31,19 @@ export function moduleOf(declaration: ExportDeclaration | ImportDeclaration): st
   return moduleSpecifier !== undefined && ts.isStringLiteral(moduleSpecifier)
     ? moduleSpecifier.text
     : undefined;
+}
+
+/** The module in `await import("...")`. */
+function awaitedModule(node: Node | undefined): string | undefined {
+  return /^await import\(\s*["']([^"']+)["']\s*\)$/u.exec(node?.getText() ?? "")?.[1];
+}
+
+/** The module that `binding` has as a whole: `import * as core from "..."`, or `const core = await import("...")`. */
+export function wholeModule(binding: Node | undefined): string | undefined {
+  if (Node.isNamespaceImport(binding)) {
+    return moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
+  }
+  return Node.isVariableDeclaration(binding) ? awaitedModule(binding.getInitializer()) : undefined;
 }
 
 /** The first answer that `ask` gives for one of `items`. */
@@ -130,31 +144,47 @@ export function importedBy(
   }
   // const { setupRedisAdapter } = await import("...")
   if (Node.isBindingElement(declaration)) {
-    const variable = declaration.getParent().getParent();
-    const text = Node.isVariableDeclaration(variable) ? variable.getInitializer()?.getText() : "";
-    const from = /^await import\(\s*["']([^"']+)["']\s*\)$/u.exec(text ?? "")?.[1];
+    const from = wholeModule(declaration.getParent().getParent());
     const name = declaration.getPropertyNameNode()?.getText() ?? declaration.getName();
     return from === undefined ? undefined : { module: from, name };
   }
   return undefined;
 }
 
-/** The app's sources by their paths, and its packages by their names. */
+/** The app's sources by their paths, its packages by their names, and what they depend on. */
 interface Files {
   readonly byPath: ReadonlyMap<string, SourceFile>;
   /** The name and the folder of each package, with a slash at the end of the folder. */
   readonly packages: readonly { readonly name: string; readonly folder: string }[];
+  /** The folders of all packages, the innermost ones first. */
+  readonly folders: readonly string[];
+  readonly dependencies: ReadonlySet<string>;
 }
 
 const known = new WeakMap<UpgradeApp, Files>();
 
-function packageName(text: string): string | undefined {
+/** What a note reads of a package.json: nothing when it's broken. */
+interface Manifest {
+  readonly name?: unknown;
+  readonly dependencies?: unknown;
+  readonly devDependencies?: unknown;
+  readonly peerDependencies?: unknown;
+  readonly optionalDependencies?: unknown;
+}
+
+function manifestIn(text: string): Manifest {
   try {
-    const { name } = JSON.parse(text) as { name?: unknown };
-    return typeof name === "string" ? name : undefined;
+    return (JSON.parse(text) ?? {}) as Manifest;
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+function dependenciesOf(manifest: Manifest): string[] {
+  const { dependencies, devDependencies, peerDependencies, optionalDependencies } = manifest;
+  return [dependencies, devDependencies, peerDependencies, optionalDependencies].flatMap((it) =>
+    typeof it === "object" && it !== null ? Object.keys(it) : [],
+  );
 }
 
 function filesOf(app: UpgradeApp): Files {
@@ -162,14 +192,19 @@ function filesOf(app: UpgradeApp): Files {
   if (found !== undefined) {
     return found;
   }
+  const manifests = app.files
+    .filter((file) => posix.basename(file) === "package.json")
+    .map((file) => ({
+      folder: file.slice(0, -"package.json".length),
+      manifest: manifestIn(app.read(file) ?? ""),
+    }));
   const files: Files = {
     byPath: new Map(app.sources.map((file) => [app.at(file).file, file])),
-    packages: app.files
-      .filter((file) => posix.basename(file) === "package.json")
-      .flatMap((file) => {
-        const name = packageName(app.read(file) ?? "");
-        return name === undefined ? [] : [{ name, folder: file.slice(0, -"package.json".length) }];
-      }),
+    packages: manifests.flatMap(({ folder, manifest: { name } }) =>
+      typeof name === "string" ? [{ name, folder }] : [],
+    ),
+    folders: manifests.map(({ folder }) => folder).toSorted((a, b) => b.length - a.length),
+    dependencies: new Set(manifests.flatMap(({ manifest }) => dependenciesOf(manifest))),
   };
   known.set(app, files);
   return files;
@@ -177,11 +212,7 @@ function filesOf(app: UpgradeApp): Files {
 
 /** The folder of the package that `file` belongs to, with a slash at its end; "" for the root's. */
 export function packageFolder(app: UpgradeApp, file: string): string {
-  const folders = app.files
-    .filter((it) => posix.basename(it) === "package.json")
-    .map((it) => it.slice(0, -"package.json".length))
-    .filter((folder) => file.startsWith(folder));
-  return folders.toSorted((a, b) => b.length - a.length)[0] ?? "";
+  return filesOf(app).folders.find((folder) => file.startsWith(folder)) ?? "";
 }
 
 const EXTENSIONS = [".ts", ".tsx", ".mts", ".cts"];
@@ -226,6 +257,18 @@ function moduleFiles(app: UpgradeApp, from: SourceFile, module: string): SourceF
   // writes. So a name that the usual entry doesn't have is looked for in all of them.
   const rest = [...files.byPath].filter(([path]) => path.startsWith(workspace.folder));
   return [...entry, ...rest.map(([, file]) => file).filter((file) => !entry.includes(file))];
+}
+
+/**
+ * Whether `module`, as `from` names it, is another package: Node's own, or a dependency that
+ * has no sources here. A name that is neither is a path of the app's that this can't follow.
+ */
+export function isPackage(app: UpgradeApp, from: SourceFile, module: string): boolean {
+  const name = module.split("/", module.startsWith("@") ? 2 : 1).join("/");
+  return (
+    isBuiltin(module) ||
+    (filesOf(app).dependencies.has(name) && moduleFiles(app, from, module).length === 0)
+  );
 }
 
 /** What `file` exports as `name`; an export that leaves the app is the answer itself. */

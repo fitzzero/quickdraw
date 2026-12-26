@@ -1,11 +1,20 @@
 // A mock client whose session isn't known: it reads nothing until it is, as the real
 // client does, so a test or a story that counted on its reads sees none.
 
-import { Node, type ObjectLiteralExpression, type PropertyAssignment, SyntaxKind } from "ts-morph";
+import {
+  Node,
+  type ObjectLiteralExpression,
+  type PropertyAssignment,
+  type ShorthandPropertyAssignment,
+  SyntaxKind,
+} from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { callsOf, filesWith, propertiesCalled } from "../code/quickdraw";
-import { optionOf, plain, propertyName, valueOf } from "../code/values";
-import type { UpgradeNote } from "../notes";
+import { optionOf, plain, propertyName, valueOf, writtenValue } from "../code/values";
+import type { Finding, UpgradeNote } from "../notes";
+
+/** The `isKnown` of an object. */
+type Known = PropertyAssignment | ShorthandPropertyAssignment;
 
 /** All that a mock client's session can have. An object with something else is no session. */
 const SESSION = new Set(["userId", "serviceAccess", "isConnected", "isKnown"]);
@@ -34,10 +43,10 @@ function sessions(app: UpgradeApp): Set<Node | undefined> {
   return new Set([...started, ...set, ...shown].map((node) => valueOf(app, node)));
 }
 
-function isUnknown(property: Node): property is PropertyAssignment {
-  return (
-    Node.isPropertyAssignment(property) && Node.isFalseLiteral(plain(property.getInitializer()))
-  );
+/** Whether `isKnown` is `false` there, `undefined` when the code doesn't show it. */
+function isUnknown(app: UpgradeApp, property: Known): boolean | undefined {
+  const value = valueOf(app, writtenValue(property));
+  return Node.isTrueLiteral(value) ? false : Node.isFalseLiteral(value) || undefined;
 }
 
 /** Whether `object` can be a session: with a `status` it's what `useQuickdraw()` returns, say. */
@@ -56,17 +65,17 @@ export const mockSession: UpgradeNote = {
       return [];
     }
     const known = sessions(app);
-    return propertiesCalled(app, "isKnown")
-      .filter(isUnknown)
-      .filter((property) => canBeSession(property.getParent()))
-      .map((property) => {
-        const object: ObjectLiteralExpression = property.getParent();
-        return app.at(
-          property,
-          known.has(object)
-            ? undefined
-            : "the code doesn't show whether a mock client gets this session",
-        );
-      });
+    return propertiesCalled(app, "isKnown").flatMap((property): Finding[] => {
+      const object: ObjectLiteralExpression = property.getParent();
+      const unknown = isUnknown(app, property);
+      if (known.has(object)) {
+        const doubt = "when it's `false`: the code doesn't show that";
+        return unknown === false ? [] : [app.at(property, unknown ? undefined : doubt)];
+      }
+      // An app's own code has `isKnown` too, for a session that nobody mocks.
+      return unknown === true && canBeSession(object)
+        ? [app.at(property, "the code doesn't show whether a mock client gets this session")]
+        : [];
+    });
   },
 };

@@ -1,6 +1,6 @@
-// The quickdraw entries in the app's package.json files. Only the text of a range
-// is ever changed, at its place in the file, so the order of the keys and the
-// formatting stay as they are.
+// The quickdraw entries in the app's package.json files, and the patches that it made of
+// quickdraw's packages. Only the text of a range is ever changed, at its place in the
+// file, so the order of the keys and the formatting stay as they are.
 
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,6 +45,22 @@ export interface Manifest {
   readonly entries: readonly Entry[];
 }
 
+/** A patch that the app made of a quickdraw package for itself, with `bun patch`. */
+export interface Patch {
+  /** The manifest that names it. */
+  readonly file: string;
+  /** 1-based. */
+  readonly line: number;
+  readonly name: string;
+  /**
+   * What bun has to install for the patch to count: a version, or the path of a packed
+   * package. Empty for an entry that names none, which bun never applies.
+   */
+  readonly resolved: string;
+  /** The file that has the changes. */
+  readonly path: string;
+}
+
 /** The quickdraw entries of a manifest, in their order. */
 export function entriesOf(file: string, text: string): Entry[] {
   const source = ts.parseJsonText(file, text);
@@ -67,6 +83,23 @@ export function entriesOf(file: string, text: string): Entry[] {
   return entries;
 }
 
+/** A manifest's patches of quickdraw packages: `"@fitzzero/quickdraw-core@5.1.5": "patches/core.patch"`. */
+export function patchesOf(file: string, text: string): Patch[] {
+  const source = ts.parseJsonText(file, text);
+  return propertiesOf(source.statements[0]?.expression)
+    .filter(([field]) => field === "patchedDependencies")
+    .flatMap(([, patches]) => propertiesOf(patches))
+    .flatMap(([key, value]) => {
+      const name = PACKAGES.find((it) => key === it || key.startsWith(`${it}@`));
+      if (name === undefined || !ts.isStringLiteral(value)) {
+        return [];
+      }
+      const { line } = source.getLineAndCharacterOfPosition(value.getStart(source));
+      const resolved = key.slice(name.length + 1);
+      return [{ file, line: line + 1, name, resolved, path: value.text }];
+    });
+}
+
 /** The keys and values of an object in a JSON file; nothing for any other value. */
 function propertiesOf(node: ts.Expression | undefined): [string, ts.Expression][] {
   return node === undefined || !ts.isObjectLiteralExpression(node)
@@ -86,6 +119,13 @@ export function findManifests(root: string): Manifest[] {
       return { file, text, entries: entriesOf(file, text) };
     })
     .filter(({ entries }) => entries.length > 0);
+}
+
+/** The app's patches of quickdraw packages. `bun patch` writes them to the root's manifest, and bun 1.3 reads a workspace's too. */
+export function findPatches(root: string): Patch[] {
+  return manifestFiles(root).flatMap((file) =>
+    patchesOf(file, readFileSync(join(root, file), "utf8")),
+  );
 }
 
 /** A manifest's text with the ranges `rangeOf` gives; an entry it gives none for stays. */

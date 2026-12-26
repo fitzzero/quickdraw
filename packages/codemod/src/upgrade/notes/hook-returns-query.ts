@@ -1,46 +1,45 @@
 // A hook of the server that returns a Prisma query: a query runs once somebody calls
 // `then` on it, which the server does now with what a hook returns.
 
-import { Node } from "ts-morph";
+import { Node, SyntaxKind } from "ts-morph";
+import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
-import { declarationOf, importedBy } from "../code/names";
-import { coreName, serverCalls, unseen } from "../code/quickdraw";
-import { isFunction, optionOf, plain, returnedBy, valueOf } from "../code/values";
-import type { UpgradeNote } from "../notes";
+import {
+  assignmentsTo,
+  coreName,
+  filesWith,
+  isSetBy,
+  packageOf,
+  propertiesCalled,
+  serverCalls,
+  unseen,
+} from "../code/quickdraw";
+import {
+  isFunction,
+  type Option,
+  optionOf,
+  plain,
+  resultOf,
+  returnedBy,
+  valueOf,
+  writtenValue,
+} from "../code/values";
+import type { Finding, UpgradeNote } from "../notes";
 
 const HOOKS = ["onCall", "onCollectionReadStart", "onCollectionRead"];
 
-/** The function a hook is: written there, held by a name, or made by a function of the app. */
-function hookFunction(app: UpgradeApp, node: Node | undefined): Node | undefined {
-  const value = valueOf(app, node);
-  if (!Node.isCallExpression(value)) {
-    return value;
-  }
-  const maker = valueOf(app, value.getExpression());
-  return isFunction(maker) ? valueOf(app, returnedBy(maker)[0]) : undefined;
-}
-
-/** Whether another package made the hook, `otelOnCall({ meter })`: then it's no query of the app's. */
-function isOthers(app: UpgradeApp, node: Node | undefined, depth = 4): boolean {
-  let root = plain(node);
-  while (Node.isCallExpression(root) || Node.isPropertyAccessExpression(root)) {
-    root = plain(root.getExpression());
-  }
-  const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
-  if (Node.isVariableDeclaration(declaration) && depth > 0) {
-    return isOthers(app, declaration.getInitializer(), depth - 1);
-  }
-  return Node.isNamespaceImport(declaration) || importedBy(declaration) !== undefined;
-}
-
-/** What may come out of `node`: both sides of a condition, and what comes after `&&`. */
+/** What `node` can come to: both sides of a condition or of `??`, and what stands after `&&`, `,` and `=`. */
 function outcomes(node: Node | undefined): Node[] {
   const value = plain(node);
   if (Node.isConditionalExpression(value)) {
     return [value.getWhenTrue(), value.getWhenFalse()].flatMap(outcomes);
   }
   if (Node.isBinaryExpression(value)) {
-    return [value.getLeft(), value.getRight()].flatMap(outcomes);
+    const operator = value.getOperatorToken().getText();
+    const left = ["??", "||"].includes(operator) ? outcomes(value.getLeft()) : [];
+    const isPassedOn = /^(?:,|=|(?:\?\?|\|\||&&)=?)$/u.test(operator);
+    const right = isPassedOn ? outcomes(value.getRight()) : [];
+    return [...left, ...right];
   }
   return value === undefined ? [] : [value];
 }
@@ -53,9 +52,11 @@ function queriesOf(app: UpgradeApp, fn: Node | undefined, depth = 3): Node[] {
   }
   return returnedBy(fn)
     .flatMap(outcomes)
+    .flatMap((it) => outcomes(valueOf(app, it)))
     .filter((it) => {
       if (!Node.isCallExpression(it)) {
-        return false;
+        // db.$executeRaw`insert ...`
+        return Node.isTaggedTemplateExpression(it);
       }
       const callee = plain(it.getExpression());
       const text = callee?.getText() ?? "";
@@ -67,32 +68,91 @@ function queriesOf(app: UpgradeApp, fn: Node | undefined, depth = 3): Node[] {
     });
 }
 
+/** What `hook`, which stands at `place` or is a part of it, returns that may be a query. */
+function findingsOf(app: UpgradeApp, name: string, hook: Node, place: Node): Finding[] {
+  const value = resultOf(app, hook);
+  if (isFunction(value)) {
+    const detail = `\`${name}\` returns this call; the code can't show whether it's a Prisma query`;
+    return queriesOf(app, value).map((node) => app.at(node, detail));
+  }
+  // `undefined`, or what another package made, `otelOnCall({ meter })`: no query of the app's
+  const isNone = Node.isIdentifier(value) || Node.isNullLiteral(value);
+  return isNone || packageOf(app, hook) !== undefined
+    ? []
+    : [app.at(place, `the code doesn't show what \`${name}\` returns`)];
+}
+
+/** Where the app sets the hook `name`, and what to: in an object, as a method of one, or on one. */
+function settersOf(app: UpgradeApp, name: string): { place: Node; value: Node | undefined }[] {
+  const methods = filesWith(app, name)
+    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.MethodDeclaration))
+    .filter((it) => it.getName() === name && Node.isObjectLiteralExpression(it.getParent()));
+  return [
+    ...[...propertiesCalled(app, name), ...methods].map((it) => ({
+      place: it,
+      value: writtenValue(it),
+    })),
+    ...assignmentsTo(app, name).map((it) => ({ place: it, value: it.getRight() })),
+  ];
+}
+
+/** Whether the object goes right into another package's function that nothing shows to make a server: neither its name nor `services`. */
+function isForOthers(app: UpgradeApp, place: Node): boolean {
+  const object = place.getParent();
+  const user = object?.getParent();
+  return (
+    (Node.isCallExpression(user) || Node.isNewExpression(user)) &&
+    packageOf(app, user.getExpression()) !== undefined &&
+    optionOf(app, object, "services").state === "missing"
+  );
+}
+
+/**
+ * The hooks that no server is seen to get. An app can name the call that makes its server
+ * in more ways than this can follow, and a query in one of its hooks runs all the same.
+ */
+function elsewhere(app: UpgradeApp, inServers: readonly Option[]): Finding[] {
+  return HOOKS.flatMap((name) =>
+    settersOf(app, name)
+      .filter(({ place }) => !inServers.some((option) => isSetBy(option, place)))
+      .filter(({ place }) => !/\.tsx$/u.test(app.at(place).file) && !isForOthers(app, place))
+      .filter(({ place }) => !isTestFile(app.at(place).file))
+      .flatMap(({ value }) => outcomes(resultOf(app, value) ?? value))
+      .flatMap((hook) => queriesOf(app, resultOf(app, hook)))
+      .map((node) =>
+        app.at(
+          node,
+          `\`${name}\` returns this call; if a server of quickdraw's gets this hook, look whether it's a Prisma query`,
+        ),
+      ),
+  );
+}
+
 export const hookReturnsQuery: UpgradeNote = {
   id: "hook-returns-query",
   title: "A hook that returns a Prisma query runs it",
   todo: "If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.",
-  detect: (app) =>
-    serverCalls(app).flatMap((call) => {
-      const [options] = call.getArguments();
-      const hooks = HOOKS.map((name) => ({ name, option: optionOf(app, options, name) }));
-      const found = hooks.flatMap(({ name, option }) => {
-        if (option.state !== "there") {
-          return [];
-        }
-        const fn = hookFunction(app, option.value);
-        if (fn === undefined) {
-          const doubt = `the code doesn't show what \`${name}\` returns`;
-          return isOthers(app, option.value) ? [] : [app.at(option.node, doubt)];
-        }
-        return queriesOf(app, fn).map((node) =>
-          app.at(
-            node,
-            `\`${name}\` returns this call; the code can't show whether it's a Prisma query`,
-          ),
-        );
-      });
-      return hooks.some(({ option }) => option.state === "hidden")
-        ? [...found, app.at(call, unseen("onCall"))]
-        : found;
-    }),
+  detect: (app) => {
+    const servers = serverCalls(app, HOOKS).map((call) => ({
+      call,
+      hooks: HOOKS.map((name) => ({ name, option: optionOf(app, call.getArguments()[0], name) })),
+    }));
+    const found = servers.flatMap(({ call, hooks }) => [
+      ...hooks.flatMap(({ name, option }) =>
+        option.state === "there"
+          ? outcomes(resultOf(app, option.value) ?? option.value).flatMap((hook) =>
+              findingsOf(app, name, hook, option.node),
+            )
+          : [],
+      ),
+      ...(hooks.some(({ option }) => option.state === "hidden")
+        ? [app.at(call, unseen("onCall"))]
+        : []),
+    ]);
+    const options = servers.flatMap(({ hooks }) => hooks.map(({ option }) => option));
+    const others = elsewhere(app, options).filter(
+      ({ file, line }) => !found.some((it) => it.file === file && it.line === line),
+    );
+    return [...found, ...others];
+  },
 };

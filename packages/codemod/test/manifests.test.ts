@@ -6,7 +6,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { installedPackages } from "../src/upgrade/lockfile";
-import { entriesOf, movedRange, PACKAGES, withRanges } from "../src/upgrade/manifests";
+import { entriesOf, movedRange, PACKAGES, patchesOf, withRanges } from "../src/upgrade/manifests";
 import { manifestFiles } from "../src/workspaces";
 import { PACKAGE, REPO } from "./helpers";
 
@@ -67,6 +67,49 @@ describe("a manifest that can't be read", () => {
     expect(() => manifestFiles(root)).toThrow(
       `quickdraw-codemod: ${join(root, "package.json")} is no valid JSON: `,
     );
+  });
+});
+
+describe("a manifest's patches of quickdraw", () => {
+  it("name the version, or the packed package, that each one is for", () => {
+    const text = `{
+  "dependencies": { "@fitzzero/quickdraw-core@5.1.0": "no-patch" },
+  "patchedDependencies": {
+    "@fitzzero/quickdraw-core@5.1.5": "patches/@fitzzero%2Fquickdraw-core@5.1.5.patch",
+    "socket.io@4.8.3": "patches/socket.io@4.8.3.patch",
+    "@fitzzero/quickdraw-corelike@1.0.0": "patches/other.patch",
+    "@fitzzero/quickdraw-lint@/tmp/fitzzero-quickdraw-lint-5.2.0.tgz": "patches/lint.patch",
+    "@fitzzero/quickdraw-skills": "patches/skills.patch",
+    "@fitzzero/quickdraw-codemod@5.1.5": null
+  }
+}
+`;
+    expect(patchesOf("package.json", text)).toEqual([
+      {
+        file: "package.json",
+        line: 4,
+        name: "@fitzzero/quickdraw-core",
+        resolved: "5.1.5",
+        path: "patches/@fitzzero%2Fquickdraw-core@5.1.5.patch",
+      },
+      {
+        file: "package.json",
+        line: 7,
+        name: "@fitzzero/quickdraw-lint",
+        resolved: "/tmp/fitzzero-quickdraw-lint-5.2.0.tgz",
+        path: "patches/lint.patch",
+      },
+      {
+        file: "package.json",
+        line: 8,
+        name: "@fitzzero/quickdraw-skills",
+        resolved: "",
+        path: "patches/skills.patch",
+      },
+    ]);
+    for (const other of ["{}", "[]", '{ "patchedDependencies": [] }', ""]) {
+      expect(patchesOf("package.json", other)).toEqual([]);
+    }
   });
 });
 

@@ -7,7 +7,7 @@ import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
 import { callsOf, filesWith, serverCalls, unseen } from "../code/quickdraw";
-import { type Option, optionOf, plain, resultOf } from "../code/values";
+import { type Option, optionOf, placeOf, plain, resultOf, within } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
 const LOADER = "loadServiceAccess";
@@ -19,10 +19,8 @@ const PACKAGE = String.raw`(?:@socket\.io/[\w-]+-adapter|socket\.io-redis)`;
 
 /** The servers that the app runs: a dispatcher has no sockets, and a test is no node. */
 function serversOf(app: UpgradeApp): CallExpression[] {
-  return serverCalls(app).filter(
-    (call) =>
-      !/(?:createDispatcher|createTestApp)$/u.test(call.getExpression().getText()) &&
-      !isTestFile(app.at(call).file),
+  return serverCalls(app, ["auth"], ["createServer"]).filter(
+    (call) => !isTestFile(app.at(call).file),
   );
 }
 
@@ -75,8 +73,7 @@ function adapterOf(
   adapted: readonly (CallExpression | undefined)[],
 ): Option["state"] {
   const [options] = call.getArguments();
-  const socket = optionOf(app, options, "socket");
-  const { state } = socket.state === "there" ? optionOf(app, socket.value, "adapter") : socket;
+  const { state } = within(app, optionOf(app, options, "socket"), "adapter");
   if (state === "there" || adapted.includes(call)) {
     return "there";
   }
@@ -95,12 +92,12 @@ function loaderOf(
     // Without `auth` nobody signs in, so nobody has grants.
     return auth.state === "missing" ? undefined : { node: call, detail: unseen(`auth.${LOADER}`) };
   }
-  const loader = optionOf(app, resultOf(app, auth.value) ?? auth.value, LOADER);
+  const loader = within(app, auth, LOADER);
   if (loader.state === "there") {
-    return { node: loader.node, detail: `\`${LOADER}\`: look at what it reads` };
+    return { node: placeOf(loader), detail: `\`${LOADER}\`: look at what it reads` };
   }
   return {
-    node: auth.node,
+    node: placeOf(auth),
     detail:
       loader.state === "hidden"
         ? unseen(`auth.${LOADER}`)
@@ -115,7 +112,7 @@ export const loaderReadsPrimary: UpgradeNote = {
   detect: (app) => {
     const servers = serversOf(app);
     if (servers.length === 0) {
-      // `qd` can come from where no name is followed to: an alias of the app's own.
+      // A package that isn't read here can make it, or a function that no name leads to.
       const detail = `a cluster adapter, and the code doesn't show its server: look at its \`auth.${LOADER}\``;
       return adapterPlaces(app).map((node) => app.at(node, detail));
     }

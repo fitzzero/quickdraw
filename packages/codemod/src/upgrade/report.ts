@@ -43,13 +43,33 @@ function noteLines({ note, version, findings }: Hit): string[] {
   ];
 }
 
-function left({ version, left: notes, failures }: UpgradeResult): string[] {
-  if (notes.length === 0 && failures.length === 0) {
+/** The app's own patches of quickdraw, which bun leaves out from now on. */
+function patchLines({ version, patches }: UpgradeResult): string[] {
+  return patches.length === 0
+    ? []
+    : [
+        "### A patch of the app's own no longer applies",
+        "",
+        `bun binds a patch to one version of a package. With any other one it leaves the patch out, often without a word. When ${version} doesn't have the repair, make it again: \`bun patch <package>\`. Take the old entry and its file out either way, because bun keeps them. Don't only change the version in the entry: bun 1.3 then puts the lines in by their numbers, whatever stands there now.`,
+        "",
+        ...patches.map(({ file, line, name, resolved, path }) => {
+          const entry = resolved === "" ? name : `${name}@${resolved}`;
+          return `- [ ] \`${file}:${String(line)}\` \`${entry}\`, with its changes in \`${path}\``;
+        }),
+        "",
+      ];
+}
+
+function left(result: UpgradeResult): string[] {
+  const { version, left: notes, patches, failures } = result;
+  if (notes.length + patches.length + failures.length === 0) {
     return ["Nothing in the app's code is left to do by hand."];
   }
   return [
     "## Left to do by hand",
     "",
+    // First, because the app may not work without what they repaired.
+    ...patchLines(result),
     ...notes.flatMap(noteLines),
     ...failures.flatMap(({ command }) => [
       `### \`${command}\` failed`,

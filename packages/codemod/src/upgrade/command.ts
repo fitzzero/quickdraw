@@ -40,7 +40,8 @@ export function runUpgrade(
     output.err(`quickdraw-codemod: ${failure.command} failed:\n${failure.output.trimEnd()}\n`);
   }
   output.out(reportText(result));
-  return result.left.length + result.failures.length === 0 ? 0 : 3;
+  const { left, patches, failures } = result;
+  return left.length + patches.length + failures.length === 0 ? 0 : 3;
 }
 
 /** How many source files the notes of an upgrade parse. */

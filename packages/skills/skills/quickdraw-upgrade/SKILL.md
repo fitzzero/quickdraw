@@ -22,6 +22,11 @@ from the branch `quickdraw/<version>`.
    - **A note about access is a decision.** `rowless`, `requires`, `reads` and
      `editable` say who may do what. Find out what the code allows today and keep
      exactly that. When you can't tell, ask.
+   - **"A patch of the app's own no longer applies"** means that the app runs without
+     that repair now. Read its file for what it repairs, and look whether the new
+     version does the same. If not, make it again with `bun patch <package>`, and look
+     at the code there first, because it changed. Take the old entry and its file out
+     either way.
    - **"`<command>` failed"** means that this command has to run again once the app
      works, `bun run docs:generate` for example. Commit what it writes.
    - **A place that is right as it is** needs no change. Say so in a comment. The text

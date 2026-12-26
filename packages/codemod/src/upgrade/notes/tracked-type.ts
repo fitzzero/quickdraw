@@ -7,21 +7,21 @@ import type { UpgradeApp } from "../app";
 import { declarationOf } from "../code/names";
 import { coreName, filesWith } from "../code/quickdraw";
 import { isTracked, isUntrackedType, serverDatabases, trackedTypes } from "../code/tracked";
-import { plain } from "../code/values";
+import { plain, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** What Prisma's client does without writing. */
 const READS =
   /^(?:find\w+|count|aggregate|groupBy|\$queryRaw\w*|\$connect|\$disconnect|\$on|\$extends)$/u;
 
-/** The function or class that a parameter belongs to, by the name that it's called with. */
+/** What a parameter's function or class is called by: a variable, a property of an object, or itself. */
 function calledAs(parameter: ParameterDeclaration): Node | undefined {
   const owner = parameter.getParent();
   if (Node.isConstructorDeclaration(owner)) {
     return owner.getParent();
   }
-  const variable = owner.getParent();
-  return Node.isVariableDeclaration(variable) ? variable : owner;
+  const holder = owner.getParent();
+  return Node.isVariableDeclaration(holder) || Node.isPropertyAssignment(holder) ? holder : owner;
 }
 
 /** Whether the function only reads through the parameter, which leaves nothing to do. */
@@ -66,11 +66,13 @@ function trackedCall(app: UpgradeApp, parameter: ParameterDeclaration): Node | u
     ])
     .find((call) => {
       const callee = plain(call.getExpression());
-      return (
-        Node.isIdentifier(callee) &&
-        isTracked(app, call.getArguments()[index]) &&
-        declarationOf(app, callee) === target
-      );
+      if (!isTracked(app, call.getArguments()[index])) {
+        return false;
+      }
+      // bump(tx), or as a member of an object or a module: tasks.bump(tx)
+      return Node.isIdentifier(callee)
+        ? declarationOf(app, callee) === target
+        : Node.isPropertyAccessExpression(callee) && valueOf(app, callee) === owner;
     });
 }
 

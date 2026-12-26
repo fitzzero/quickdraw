@@ -3,8 +3,15 @@
 
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { filesWith, propertiesCalled } from "../code/quickdraw";
-import { optionOf, valueOf, writtenValue } from "../code/values";
+import {
+  assignmentsTo,
+  callsOf,
+  filesWith,
+  isOutside,
+  propertiesCalled,
+  unseen,
+} from "../code/quickdraw";
+import { optionOf, placeOf, valueOf, withOneValue, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 const NAME = "socketOptions";
@@ -23,6 +30,7 @@ function handedOver(app: UpgradeApp): { place: Node; options: Node | undefined }
     });
   return [
     ...propertiesCalled(app, NAME).map((it) => ({ place: it, options: writtenValue(it) })),
+    ...assignmentsTo(app, NAME).map((it) => ({ place: it, options: it.getRight() })),
     ...attributes,
   ];
 }
@@ -41,12 +49,19 @@ export const socketRetries: UpgradeNote = {
   id: "socket-retries",
   title: "The client refuses Socket.IO's `retries`",
   todo: "Take `retries` out of `socketOptions`: a connection with it is a `TypeError`. quickdraw sends a call again by itself where that is safe.",
-  detect: (app) =>
-    handedOver(app).flatMap(({ place, options }): Finding[] => {
-      const retries = optionOf(app, options, "retries");
+  detect: (app) => {
+    const found = handedOver(app).flatMap(({ place, options }): Finding[] => {
+      const retries = withOneValue(optionOf(app, options, "retries"));
       if (retries.state === "hidden") {
         return [app.at(place, "built somewhere else: look for `retries` in it")];
       }
-      return retries.state === "there" && !isOff(app, retries.value) ? [app.at(retries.node)] : [];
-    }),
+      return retries.state === "there" && !isOff(app, retries.value)
+        ? [app.at(placeOf(retries))]
+        : [];
+    });
+    const outside = callsOf(app, "createQuickdrawConnection").filter((call) =>
+      isOutside(app, optionOf(app, call.getArguments()[0], NAME)),
+    );
+    return [...found, ...outside.map((call) => app.at(call, unseen(`${NAME}.retries`)))];
+  },
 };

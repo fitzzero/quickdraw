@@ -4,17 +4,21 @@
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { coreName, filesWith } from "../code/quickdraw";
-import { isFunction, optionOf, plain, returnedBy } from "../code/values";
+import { isFunction, onEveryPath, plain, returnedBy, shownOption } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The field that each of the two types has now. */
 const FIELDS: Readonly<Record<string, string>> = { CallRecord: "stages", SharedData: "bytes" };
 
+/** The types whose argument is the type of what is written out. */
+const AROUND = ["Array", "ReadonlyArray", "Promise"];
+
 /** What the type annotation `type` is about: the value of a variable, of an assertion or of a function. */
 function typed(type: Node): Node[] {
   const parent = type.getParent();
-  // CallRecord[], readonly CallRecord[]
-  if (Node.isArrayTypeNode(parent) || Node.isTypeOperatorTypeNode(parent)) {
+  // CallRecord[], readonly CallRecord[], Array<CallRecord>, Promise<CallRecord>
+  const isAround = Node.isTypeReference(parent) && AROUND.includes(parent.getTypeName().getText());
+  if (Node.isArrayTypeNode(parent) || Node.isTypeOperatorTypeNode(parent) || isAround) {
     return typed(parent);
   }
   if (Node.isInitializerExpressionGetable(parent)) {
@@ -43,7 +47,8 @@ function objectsIn(node: Node): Node[] {
 function findingsOf(app: UpgradeApp, name: string, objects: readonly Node[]): Finding[] {
   const field = FIELDS[name] ?? "";
   return objects.flatMap((object) => {
-    const { state } = optionOf(app, object, field);
+    // What sets the field later comes too late for the type.
+    const { state } = onEveryPath(shownOption(app, object, field));
     if (state === "there") {
       return [];
     }
