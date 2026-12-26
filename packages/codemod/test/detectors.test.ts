@@ -813,6 +813,15 @@ const all = () => ({ ...config(), port });`,
 const name6 = () => "app";
 const optionsOf = () => ({ url, keyPrefix: name0(1) });`;
     expectPlaces(redisKeyPrefix, redis(helper, "optionsOf()", HIDDEN));
+    // And when one calls itself in several places
+    const resolve = `function resolve(it) {
+  if (typeof it === "function") { return resolve(it()); }
+  if (Array.isArray(it)) { return resolve(it[0]); }
+  if (it?.env !== undefined) { return resolve(process.env[it.env] ?? it.default); }
+  if (it?.secret !== undefined) { return resolve(secrets[it.secret]); }
+  return it;
+}`;
+    expectPlaces(redisKeyPrefix, redis(resolve, "{ url, keyPrefix: resolve(config.prefix) }"));
   });
 
   it("is a doubt then for each note that asks for something missing", () => {
