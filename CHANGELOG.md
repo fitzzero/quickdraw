@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
-## [Unreleased]
+## [5.3.0] - 2026-12-26
 
 ### Behavior changes
 
