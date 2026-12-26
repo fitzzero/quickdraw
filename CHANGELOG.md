@@ -6,6 +6,16 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **An MCP tool that answers with a string sends that string.** `tools/call`,
+  over stdio and `POST /mcp`, and `toToolResult` wrote it as JSON, so an agent
+  read `"Done:\n  new \"Save\": button"` in one line. It now gets the text with
+  its line breaks and quotes. Code that calls `JSON.parse` on such an answer
+  has to take it as it is, and a filter that unpacked it can go. Any other
+  value is indented JSON as before, and so is an error. `POST /mcp/invoke`
+  answers as before. (note: mcp-text-answers)
+
 ### Fixed
 
 - **An app that also has `@fitzzero/quickdraw-ui`, or another package named

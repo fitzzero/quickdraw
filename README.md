@@ -1647,8 +1647,12 @@ createMcpStdioServer({ registry, name: "my-app", version: "1.0.0" });
   443).
 - An anonymous caller (the `principal` hook returned nothing) may call
   `"public"` methods, and custom tools that declare `access: "public"`; any
-  other tool answers `UNAUTHENTICATED` before it runs. A failed call reaches
-  the agent as a tool error carrying the code.
+  other tool answers `UNAUTHENTICATED` before it runs.
+- `tools/call` answers with one text: a string that the tool returns goes out
+  as it is, with its line breaks and quotes, and any other value as indented
+  JSON. `toToolResult` writes the same. (`POST /mcp/invoke` answers JSON, so
+  a string is a JSON string in `data`.) A failed call reaches the agent as a
+  tool error whose text is JSON carrying the code.
 - The tool list is the registry's, the same for every caller: `tools/list`
   and `GET /mcp/tools` are not filtered by the principal, so an agent sees
   tools it may not call (and its call is refused). Keep a tool out of the

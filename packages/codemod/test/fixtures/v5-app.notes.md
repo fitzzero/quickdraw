@@ -84,6 +84,12 @@ Take the app's own handler of that path out, or give the router another `path`. 
 
 - [ ] `apps/api/src/mcp.ts:9` `post("/mcp")`
 
+### An MCP tool's string goes out as it is, not as JSON (`mcp-text-answers`, 5.1.6)
+
+If the tool answers with a string, take the text as it is: `JSON.parse` throws on it now, or makes something else of a text such as `42`. A filter that unpacked such strings can go. For a tool that answers with anything else, and for an error, there is nothing to do.
+
+- [ ] `apps/api/src/agent.ts:6` parses a text; the code can't show whether the tool answers with a string
+
 ### A mock client reads nothing while its session isn't known (`mock-session`, 5.1.6)
 
 Look at what the test or the story expects. With `isKnown: false` no query is read before `$session({ isKnown: true })`, and the same user who is known again reads each query once more, which `calls` counts.
