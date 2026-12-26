@@ -3,6 +3,7 @@
 
 import {
   type CallExpression,
+  type Identifier,
   Node,
   type PropertyAssignment,
   type ShorthandPropertyAssignment,
@@ -12,6 +13,7 @@ import type { UpgradeApp } from "../app";
 import { usesOf } from "../code/changes";
 import {
   assignmentsTo,
+  filesWith,
   isFromOutside,
   isOutside,
   isSetBy,
@@ -20,6 +22,7 @@ import {
   serverCalls,
   unseen,
 } from "../code/quickdraw";
+import { mentionsOf } from "../code/syntax";
 import { type Option, optionOf, within } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
@@ -52,12 +55,36 @@ function isOthers(app: UpgradeApp, property: Property): boolean {
   return isGiven && packageOf(app, user.getExpression()) !== undefined;
 }
 
+/**
+ * Whether the app may take what a file exports as `name` where `usesOf` doesn't hear it: under
+ * another name, as a member of a module, or in a JavaScript file.
+ */
+function isTakenUnheard(app: UpgradeApp, name: string): boolean {
+  const isUnheard = (mention: Identifier): boolean => {
+    const parent = mention.getParent();
+    if (Node.isImportSpecifier(parent) || Node.isExportSpecifier(parent)) {
+      return parent.getAliasNode() !== undefined && parent.getNameNode() === mention;
+    }
+    return Node.isBindingElement(parent)
+      ? parent.getPropertyNameNode() === mention
+      : Node.isPropertyAccessExpression(parent) && parent.getNameNode() === mention;
+  };
+  return (
+    app.files.some((it) => /\.[cm]?jsx?$/u.test(it) && app.read(it)?.includes(name) === true) ||
+    filesWith(app, name).some((file) => mentionsOf(file, name).some(isUnheard))
+  );
+}
+
 /** Whether nothing but `calls` gets what `property` sets: it stands in one, or in a `const` that only they name. */
 function isOnlyFor(app: UpgradeApp, calls: readonly Node[], property: Property): boolean {
   const isIn = (node: Node): boolean => node.getAncestors().some((it) => calls.includes(it));
   const holder = property.getFirstAncestorByKind(SyntaxKind.VariableDeclaration);
   const uses = holder === undefined ? [] : usesOf(app, holder);
-  return isIn(property) || (uses.length > 0 && uses.every(isIn));
+  const isExported = holder?.getVariableStatement()?.hasExportKeyword() === true;
+  return (
+    isIn(property) ||
+    (uses.length > 0 && uses.every(isIn) && !(isExported && isTakenUnheard(app, holder.getName())))
+  );
 }
 
 /** Takes the option out, and `socket` with it when that has nothing else. */

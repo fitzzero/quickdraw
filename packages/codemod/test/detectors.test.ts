@@ -2968,6 +2968,52 @@ new Server(http, socket);
     }
   });
 
+  it("leaves a shared one that the app takes under another name, or in another way", () => {
+    const config = "export const socketOptions = { cors, connectionStateRecovery: {} }; // here\n";
+    const taken = (own: string, barrel = "export {};") => ({
+      "apps/api/src/config.ts": config,
+      "apps/api/src/barrel.ts": barrel,
+      "apps/api/src/own.ts": `${own}\nnew Server(http, own);\n`,
+      [API]: `import { socketOptions } from "./config";
+qd.createServer({ services, socket: socketOptions });
+`,
+    });
+    for (const files of [
+      taken('import { socketOptions as own } from "./config";'),
+      taken('import * as config from "./config";\nconst own = config.socketOptions;'),
+      taken('const { socketOptions: own } = await import("./config");'),
+      taken('const own = (await import("./config")).socketOptions;'),
+      taken('import { own } from "./barrel";', 'export { socketOptions as own } from "./config";'),
+      taken(
+        'import { all } from "./barrel";\nconst own = all.socketOptions;',
+        'export * as all from "./config";',
+      ),
+      { ...taken("const own = {};"), "own.mjs": 'import { socketOptions } from "./config.js";\n' },
+    ]) {
+      expectPlaces(connectionRecovery, files);
+      expect(edited(connectionRecovery, files, "apps/api/src/config.ts")).toBe(config);
+    }
+    // Quickdraw's calls alone have it, and other things of the app have its name too
+    const local = {
+      [API]: `const socketOptions = { cors, connectionStateRecovery: {} };
+qd.createServer({ services, socket: socketOptions });
+`,
+      "apps/api/src/own.ts": "new Server(http, settings.socketOptions);\n",
+    };
+    expect(edited(connectionRecovery, local)).toContain("socketOptions = { cors }");
+    for (const files of [
+      taken("const own = { socketOptions: 1 };", 'export { socketOptions } from "./config";'),
+      taken(
+        'import { own as socketOptions } from "./a";',
+        'export { own as socketOptions } from "./a";',
+      ),
+      { ...taken("const own = {};"), "own.config.js": "export default {};\n" },
+    ]) {
+      const text = edited(connectionRecovery, files, "apps/api/src/config.ts");
+      expect(text).toContain("socketOptions = { cors }");
+    }
+  });
+
   it("is sure of it when only another part of `socket` is set later", () => {
     const code = `const options = { services, socket: { connectionStateRecovery: {} } };
 options.socket.pingInterval = 5_000;
