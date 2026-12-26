@@ -87,10 +87,10 @@ places of that change in an app, or makes the edit.
   the install fails, the manifests and `bun.lock` are put back. It ends with what
   is left to do by hand, with file and line, and only with what touches this app:
   exit code 0 for nothing, 3 for something. A patch that the app made of a quickdraw
-  package (`bun patch`) is on that list too, because bun drops it for the new version
-  without a word. `--to` names a version, also one that isn't the newest, `--dry-run`
-  and `--check` write nothing, and `--from <folder>` takes packed packages, which is how
-  an app tries a version that isn't released yet.
+  package (`bun patch`) is on that list too, because bun leaves it out for the new
+  version, and bun 1.3.10 doesn't say so. `--to` names a version, also one that isn't the
+  newest, `--dry-run` and `--check` write nothing, and `--from <folder>` takes packed
+  packages, which is how an app tries a version that isn't released yet.
 - **`upgrade` knows what the releases since 5.0.0 ask of an app.** Some of it
   came to light one start of the server at a time: a second method without
   `rowless` only once the first one had it. The command reads the app's code and
