@@ -253,15 +253,22 @@ export function serviceCalls(app: UpgradeApp): CallExpression[] {
 /** Packages without quickdraw whose servers have nothing to do with its own, as Node's haven't. */
 const STRANGERS = new Set(["socket.io", "vite"]);
 
+/** What makes a server of quickdraw's, or a dispatcher or a test's app, which take the same options. */
+const MAKERS = ["createServer", "createDispatcher", "createTestApp"];
+
 /**
- * Every call that makes a server of quickdraw's, or a dispatcher or a test's app, which take
- * the same options. Other packages have functions of these names too, and Node's never count.
+ * Every call of one of `makers`, by whatever name the app has it. Other packages have
+ * functions of these names too, and Node's never count.
  * A company's package can hand on what it gets, and add the `services` itself. So its
  * function counts with `services`, with one of the options `asked` for, and when the code
  * doesn't show what it gets.
  */
-export function serverCalls(app: UpgradeApp, asked: readonly string[] = []): CallExpression[] {
-  return callsTo(app, ["createServer", "createDispatcher", "createTestApp"])
+export function serverCalls(
+  app: UpgradeApp,
+  asked: readonly string[] = [],
+  makers: readonly string[] = MAKERS,
+): CallExpression[] {
+  return callsTo(app, makers)
     .filter(({ call, origin }) => {
       const from = exporterOf(app, origin);
       const [options] = call.getArguments();

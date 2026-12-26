@@ -1168,6 +1168,9 @@ export const start = (options: Options, socket: SocketOptions) => [
   qd.createServer({ services, socket: { adapter }, auth: makeAuth() }), // here: \`auth.loadServiceAccess\` may be there: look inside
   qd.createServer({ services, auth: { loadServiceAccess } }),
 ];
+const later = { services, socket: { adapter } };
+later.auth = { authenticate, loadServiceAccess };
+qd.createServer(later); // here: \`auth.loadServiceAccess\` may be there: look inside
 `,
     );
     const server = `qd.createServer({ services, auth: { loadServiceAccess } }); // here: ${DOUBT}\n`;
@@ -1184,20 +1187,68 @@ export const join = (io: Server) => setupRedisAdapter(io, { host });
     });
   });
 
-  it("names the adapter when the code doesn't show which call makes the server", () => {
-    const HIDDEN = "the code doesn't show its server: look at its `auth.loadServiceAccess`";
-    // An alias of the app's own, which nothing here follows
+  it("finds the server under any name, and takes neither a dispatcher nor a test's app for one", () => {
+    for (const path of ["@server/quickdraw", "src/quickdraw", "#server/quickdraw.js"]) {
+      expectPlaces(
+        loaderReadsPrimary,
+        `import { qd } from "${path}";
+import { createAdapter } from "@socket.io/redis-adapter";
+qd.createServer({ services, socket: { adapter: createAdapter(pub, sub) }, auth: { loadServiceAccess } }); // here: ${LOOK}
+`,
+      );
+    }
     expectPlaces(
       loaderReadsPrimary,
-      `import { qd } from "@server/quickdraw";
+      `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+import { createTestApp } from "@fitzzero/quickdraw-core/testing";
+const { createServer: createQuickdrawServer, createDispatcher: makeJobs } = initQuickdraw();
+const makeServer = qd.createServer;
+const server = createQuickdrawServer({ services, auth: { loadServiceAccess } }); // here: ${LOOK}
+const admin = makeServer({ services, auth: { loadServiceAccess: loadAdmin } }); // here: ${LOOK}
+const jobs = makeJobs({ ...shared, services });
+const forTests = () => createTestApp({ ...shared, services });
+await setupRedisAdapter(server.io, { host });
+await setupRedisAdapter(admin.io, { host });
+`,
+    );
+    // A company's package that adds the services itself
+    expectPlaces(
+      loaderReadsPrimary,
+      `import * as platform from "@acme/shared";
+platform.createServer({ modules, socket: { adapter }, auth: { loadServiceAccess } }); // here: ${LOOK}
+`,
+    );
+  });
+
+  it("names what each server gives to a function that they share", () => {
+    expectPlaces(
+      loaderReadsPrimary,
+      `const auth = (load) => ({ authenticate, loadServiceAccess: load });
+const optionsOf = ({ adapter, load }) => ({ services, socket: { adapter }, auth: auth(load) });
+qd.createServer(optionsOf({ adapter, load: loadUser })); // here: ${LOOK}
+qd.createServer(optionsOf({ adapter, load: loadAdmin })); // here: ${LOOK}
+qd.createServer(optionsOf({ load: loadBench }));
+const withAuth = (auth) => qd.createServer({ services, socket: { adapter }, auth }); // here: \`auth.loadServiceAccess\` may be there
+const partsOf = (auth) => ({ services, socket: { adapter }, auth });
+qd.createServer(partsOf({ authenticate })); // here: no \`loadServiceAccess\`
+`,
+    );
+  });
+
+  it("names the adapter when the code doesn't show which call makes the server", () => {
+    const HIDDEN = "the code doesn't show its server: look at its `auth.loadServiceAccess`";
+    // A package whose code isn't here makes it
+    expectPlaces(
+      loaderReadsPrimary,
+      `import { startServer } from "@acme/shared";
 import { createAdapter } from "@socket.io/redis-adapter"; // here: ${HIDDEN}
-qd.createServer({ services, socket: { adapter: createAdapter(pub, sub) }, auth: { loadServiceAccess } });
+startServer({ services, socket: { adapter: createAdapter(pub, sub) }, auth: { loadServiceAccess } });
 `,
     );
     expectPlaces(
       loaderReadsPrimary,
       `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
-const makeServer = qd.createServer;
+const makeServer = pick(qd);
 const server = makeServer({ services, auth: { loadServiceAccess } });
 await setupRedisAdapter(server.io); // here: ${HIDDEN}
 const { createAdapter } = await import("@socket.io/cluster-adapter"); // here: ${HIDDEN}
@@ -1205,10 +1256,10 @@ const { createAdapter } = await import("@socket.io/cluster-adapter"); // here: $
     );
     // Neither a test, nor an adapter of another library
     expectPlaces(loaderReadsPrimary, {
-      [API]: `import { qd } from "@server/quickdraw";
+      [API]: `import { startServer } from "@acme/shared";
 import { instrument } from "@socket.io/admin-ui";
 import { PrismaPg } from "@prisma/adapter-pg";
-qd.createServer({ services, auth: { loadServiceAccess } });
+startServer({ services, auth: { loadServiceAccess } });
 `,
       "apps/api/src/nodes.test.ts": `import { createAdapter } from "@socket.io/redis-adapter";
 other.io.adapter(createAdapter(pub, sub));
