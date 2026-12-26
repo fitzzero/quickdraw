@@ -629,7 +629,6 @@ await setupRedisAdapter(io, ${use});${mark}
       "function optionsOf(given) { return { url: given.url, keyPrefix: given.keyPrefix }; }",
       "function optionsOf(given) { const { url, keyPrefix } = given; return { url, keyPrefix }; }",
       "function optionsOf(given) { const prefix = given.keyPrefix; return { keyPrefix: prefix }; }",
-      "const optionsOf = ({ keyPrefix, url }) => ({ url, ...(keyPrefix ? { keyPrefix } : {}) });",
       "const optionsOf = (given) => ({ pingInterval, ...given });",
       "const optionsOf = ({ pingInterval, ...rest }) => ({ ...rest });",
       "const inner = ({ keyPrefix }) => ({ keyPrefix });\nconst optionsOf = (given) => inner({ keyPrefix: given.keyPrefix });",
@@ -661,6 +660,208 @@ const withDefault = (url, keyPrefix = "app") => ({ url, keyPrefix });`;
         '{ keyPrefix: "app" }',
       ),
     );
+  });
+
+  it("may be missing when only one side of a condition in a function has it", () => {
+    const [bare, full] = ["{ url }", '{ url, keyPrefix: "app" }'];
+    const some = '...(isProd ? { keyPrefix: "app" } : {})';
+    for (const [helper, use] of [
+      [`function optionsOf() { return isProd ? ${full} : ${bare}; }`, "optionsOf()"],
+      [`const optionsOf = () => (isProd ? ${bare} : ${full});`, "optionsOf()"],
+      [`const optionsOf = () => ({ url, ${some} });`, "optionsOf()"],
+      ['const optionsOf = () => ({ url, ...(isProd && { keyPrefix: "app" }) });', "optionsOf()"],
+      [`const optionsOf = () => (isProd && ${full}) || ${bare};`, "optionsOf()"],
+      [`const optionsOf = (given) => given ?? ${full};`, "optionsOf({ url })"],
+      [`const optionsOf = (isOn) => (isOn ? ${full} : ${bare});`, "optionsOf(false)"],
+      // Handed on only when it's given: which side this call takes isn't looked at
+      [
+        "const optionsOf = ({ name }) => ({ url, ...(name ? { keyPrefix: name } : {}) });",
+        'optionsOf({ name: "app" })',
+      ],
+      ['const optionsOf = () => ({ url, keyPrefix: isProd ? "app" : undefined });', "optionsOf()"],
+      ['const optionsOf = () => ({ url, keyPrefix: isProd && "app" });', "optionsOf()"],
+      [
+        "const optionsOf = (name) => ({ url, keyPrefix: name });",
+        'optionsOf(isProd ? "app" : undefined)',
+      ],
+      [
+        'const nameOf = () => (isProd ? "app" : undefined);\nconst optionsOf = () => ({ url, keyPrefix: nameOf() });',
+        "optionsOf()",
+      ],
+      [
+        'function optionsOf() { let name; if (isProd) { name = "app"; } return { url, keyPrefix: name }; }',
+        "optionsOf()",
+      ],
+      [
+        `const all = { ${some} };\nconst optionsOf = () => ({ url, keyPrefix: all.keyPrefix });`,
+        "optionsOf()",
+      ],
+      [
+        "const all = { url };\nconst optionsOf = () => ({ url, keyPrefix: all.keyPrefix });",
+        "optionsOf()",
+      ],
+      [
+        `const optionsOf = () => ({ ...${full}, ...(isProd ? { keyPrefix: undefined } : {}) });`,
+        "optionsOf()",
+      ],
+      ["const merge = (a, b) => ({ ...a, ...b });", `merge({ url }, { ${some} })`],
+      [`const good = () => (${full});\nconst bad = () => (${bare});`, "isProd ? good() : bad()"],
+      [`const { other, ...options } = { url, ${some} };`, "options"],
+      [
+        `const config = () => (isProd ? { redis: ${full} } : { redis: ${bare} });`,
+        "config().redis",
+      ],
+      [
+        `const config = () => (isProd ? { redis: ${bare} } : { redis: ${full} });`,
+        "config().redis",
+      ],
+      [
+        `const config = () => ({ redis: isProd ? ${full} : ${bare} });\nconst { redis: own } = config();`,
+        "own",
+      ],
+      [
+        `const config = () => ({ redis: { url, ${some} } });\nconst own = config().redis;`,
+        "{ ...own }",
+      ],
+      [
+        "const redisOf = ({ redis }) => redis;",
+        `redisOf(isProd ? { redis: ${full} } : { redis: ${bare} })`,
+      ],
+      ['const KEY = "keyPrefix";', '{ url, ...(isProd ? { [KEY]: "app" } : {}) }'],
+      ["const optionsOf = () => ({ url, keyPrefix: env.NAME || undefined });", "optionsOf()"],
+      [`const config = () => (isProd ? { redis: ${full} } : {});`, "{ url, ...config().redis }"],
+      [
+        `const config = () => (isProd ? { redis: ${full} } : { redis: ${bare} });
+const all = () => ({ ...config(), port });`,
+        "all().redis",
+      ],
+      [`const { port, ...config } = { port, redis: { url, ${some} } };`, "config.redis"],
+    ] as const) {
+      expectPlaces(redisKeyPrefix, redis(helper, use, HIDDEN));
+    }
+    for (const [helper, use] of [
+      // There on both sides, or whatever the condition comes to
+      [`const optionsOf = () => (isProd ? ${full} : ${full});`, "optionsOf()"],
+      [`const optionsOf = () => ({ url, ${some}, keyPrefix: "b" });`, "optionsOf()"],
+      [`const optionsOf = () => ({ url, keyPrefix: "b", ${some} });`, "optionsOf()"],
+      ['const optionsOf = () => ({ url, keyPrefix: isProd ? "a" : "b" });', "optionsOf()"],
+      ['const optionsOf = (name) => ({ url, keyPrefix: name ?? "app" });', "optionsOf()"],
+      // A condition in the call itself, or in a `const`
+      ["", `isProd ? ${full} : ${bare}`],
+      ["", `{ url, ${some} }`],
+      ["", '{ url, keyPrefix: isProd ? "app" : undefined }'],
+      [`const options = isProd ? ${full} : ${bare};`, "options"],
+      [`const config = isProd ? { redis: ${full} } : { redis: ${bare} };`, "config.redis"],
+      [`const good = () => (${full});`, `isProd ? ${full} : isOpen ? good() : ${bare}`],
+    ] as const) {
+      expectPlaces(redisKeyPrefix, redis(helper, use));
+    }
+    const other = `const config = isProd ? { redis: ${bare} } : { redis: ${full} };`;
+    expectPlaces(redisKeyPrefix, redis(other, "config.redis", SURE));
+    expectPlaces(redisKeyPrefix, {
+      [API]: redis('import * as config from "./config";', "config.redis"),
+      "apps/api/src/config.ts": `export const redis = ${full};\n`,
+    });
+  });
+
+  it("is a doubt then for each note that asks for something missing", () => {
+    const server = (
+      code: string,
+    ): string => `import { createMcpHttpRouter, crud, custom, resolver } from "@fitzzero/quickdraw-core/server";
+import { boardContract } from "@project/shared";
+const some = (value) => (isOpen ? value : {});
+${code}
+`;
+    const contract = (
+      channel: string,
+      head = "",
+    ): string => `import { crud, defineContract, mutation } from "@fitzzero/quickdraw-core";
+const some = (value) => (isOpen ? value : {});
+${head}
+export const boardContract = defineContract("boardService", {
+  methods: {
+    move: mutation({ input: z.object({ id: z.string() }), output: "entity" }),
+    ...crud.contract({ entity, get: true }),
+  },
+  collections: { mine: { item: "entity", scope: "teamId" } },
+  channels: { cursor: ${channel}
+  },
+});
+`;
+    const defined = (definition: string): Files => ({
+      [SHARED]: contract("{ payload, requires: { room } }"),
+      [API]: server(`qd.defineService(boardContract, { access: policy, ${definition}\n});`),
+    });
+    expectPlaces(
+      mcpOrigins,
+      server(
+        "createMcpHttpRouter({ registry, ...some({ allowedOrigins: [web] }) }); // here: look inside",
+      ),
+    );
+    expectPlaces(
+      resolverReads,
+      server('resolver({ levelsFor, ...some({ reads: ["member"] }) }); // here: look inside'),
+    );
+    expectPlaces(
+      ownMcpRoute,
+      server(
+        'app.use(createMcpHttpRouter({ registry, ...some({ path: "/own" }) }));\napp.post("/mcp", handle); // here',
+      ),
+    );
+    expectPlaces(adminEditable, {
+      [SHARED]: contract(
+        "{ payload, requires: { room } }",
+        'admin.contract({ entity, ...some({ editable: ["title"] }) }); // here: look inside',
+      ).replace("{ crud,", "{ admin, crud,"),
+    });
+    expectPlaces(
+      callRecordStages,
+      `import type { CallRecord } from "@fitzzero/quickdraw-core/server";
+const more = () => (isLong ? { stages } : {});
+export const record: CallRecord = { method: "move", ...more() }; // here: unless something spread into it has it
+`,
+    );
+    expectPlaces(channelRequires, {
+      [SHARED]: contract(
+        "{ payload, ...some({ requires: { room } }) }, // here: look whether it has a `requires`",
+      ),
+    });
+    expectPlaces(channelRequires, {
+      [SHARED]: contract(
+        "{ payload }, // here: doesn't show whether its service has an `access` for it",
+      ),
+      [API]: server(
+        'qd.defineService(boardContract, { channels: { cursor: { handler, ...some({ access: "authenticated" }) } } });',
+      ),
+    });
+    expectPlaces(
+      rowlessMethods,
+      defined(`methods: {
+    ...crud.handlers(boardContract, { access: { get: { entry: "Read" } } }),
+    move: { access: custom(isMember), handler, ...some({ rowless: true }) }, // here: unless a \`rowless\` that the code doesn't show
+  },`),
+    );
+    expectPlaces(
+      rowlessMethods,
+      defined(`methods: {
+    ...crud.handlers(boardContract, { access: { get: custom(isMember) }, ...some({ rowless: ["get"] }) }), // here: unless a \`rowless\` that the code doesn't show
+    move: { access: { entry: "Contribute" }, handler },
+  },`),
+    );
+    expectPlaces(
+      selfListPolicy,
+      defined(`collections: {
+    mine: { scopeAccess: "self", ...some({ anchor: team }) }, // here
+  },`),
+    );
+  });
+
+  it("is looked for on the other side too, when a function gives one of two objects", () => {
+    expectPlaces(socketRetries, {
+      [WEB]: `const config = () => (isProd ? { socket: { ackTimeout } } : { socket: { retries: 3 } });
+createQuickdrawConnection({ url, socketOptions: config().socket }); // here: look for \`retries\` in it
+`,
+    });
   });
 
   it("isn't there when something later sets it to `undefined`", () => {

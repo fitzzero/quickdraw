@@ -14,6 +14,18 @@ import type { UpgradeApp } from "../app";
 import { laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
+  anyOf,
+  type Entered,
+  hidden,
+  isWhole,
+  MISSING,
+  oneOf,
+  type Option,
+  PARTLY_UNDEFINED,
+  type Setting,
+  UNDEFINED,
+} from "./option";
+import {
   bracketed,
   isAnyFunction,
   isFunction,
@@ -24,10 +36,10 @@ import {
   returnedBy,
   returnOf,
   wholeOf,
-  type Written,
   writtenValue,
 } from "./syntax";
 
+export { type Entered, onEveryPath, type Option, placeOf, type Setting, setTo } from "./option";
 export {
   isAnyFunction,
   isFunction,
@@ -112,63 +124,63 @@ export function valueOf(app: UpgradeApp, node: Node | undefined, depth = DEPTH):
   return value;
 }
 
-/** A call that led into a function of the app's own: it says what the function's parameters hold. */
-export interface Entered {
-  readonly fn: Written;
-  readonly call: CallExpression;
-  /** The call that led to this one, when it stands in such a function itself. */
-  readonly from: Entered | undefined;
+/**
+ * What `object` is set to when it's a part of something: `config().redis`, or `redis` after
+ * `const { redis } = config()`. `undefined` when it's none.
+ */
+function partOf(
+  app: UpgradeApp,
+  object: Node | undefined,
+  from: Entered | undefined,
+  depth: number,
+): Option | undefined {
+  const value = plain(object);
+  if (Node.isPropertyAccessExpression(value)) {
+    const owner = plain(value.getExpression());
+    const isModule = Node.isIdentifier(owner) && wholeModule(bindingOf(owner)) !== undefined;
+    return isModule ? undefined : optionOf(app, owner, value.getName(), from, depth - 1);
+  }
+  const holder = Node.isIdentifier(value) && depth > 0 ? declarationOf(app, value) : undefined;
+  if (Node.isVariableDeclaration(holder)) {
+    return isConst(holder) ? partOf(app, holder.getInitializer(), from, depth - 1) : undefined;
+  }
+  const whole = Node.isBindingElement(holder) ? holder.getParent().getParent() : undefined;
+  return Node.isBindingElement(holder) &&
+    holder.getDotDotDotToken() === undefined &&
+    Node.isVariableDeclaration(whole)
+    ? optionOf(app, whole.getInitializer(), keyOf(holder), from, depth - 1)
+    : undefined;
 }
 
-/** What something is set to. */
-export interface Setting {
-  /** As it's written. */
-  readonly value: Node | undefined;
-  /** The call that led to where it's written. */
-  readonly from: Entered | undefined;
-}
-
-/** Whether an object has an option, as far as the code shows. */
-export type Option =
-  | (Setting & {
-      readonly state: "there";
-      /** The property that sets it. */
-      readonly node: Node;
-    })
-  | { readonly state: "missing" }
-  /** The object, or a part of it, is built where this can't see it. */
-  | {
-      readonly state: "hidden";
-      /** The expressions that can hold it and that the code doesn't show. */
-      readonly by: readonly Node[];
-    };
-
-/** What an option is set to, `undefined` when it isn't there. */
-export function setTo(option: Option): Node | undefined {
-  return option.state === "there" ? option.value : undefined;
-}
-
-/** Where an option is written: its property, or what a call gives for that. */
-export function placeOf({ node, value }: Setting & { readonly node: Node }): Node {
-  const isGiven = value !== undefined && value !== node && !value.getAncestors().includes(node);
-  return isGiven ? value : node;
-}
-
-const MISSING: Option = { state: "missing" };
-
-/** The option is written there and holds `undefined`, which also takes an earlier value away. */
-const UNDEFINED: Option = { state: "missing" };
-
-function hidden(...by: readonly Node[]): Option {
-  return { state: "hidden", by };
-}
-
-/** The option when any of several objects has it, and hidden when one of them may. */
-function anyOf(options: readonly Option[]): Option {
-  const by = options.flatMap((it) => (it.state === "hidden" ? it.by : []));
-  return (
-    options.find(({ state }) => state === "there") ?? (by.length > 0 ? hidden(...by) : MISSING)
-  );
+/**
+ * Whether a condition can leave nothing in `node`: `isSet ? name : undefined`, a function that
+ * gives this, or a `let` that gets its value under one.
+ */
+function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): boolean {
+  const any = (nodes: readonly (Node | undefined)[]): boolean =>
+    depth > 0 && nodes.some((it) => canBeNothing(app, it, depth - 1));
+  const part = partOf(app, node, undefined, depth);
+  if (part !== undefined) {
+    return part.state === "missing" || (part.state === "there" && !isWhole(part));
+  }
+  const name = plain(node);
+  const holder = Node.isIdentifier(name) && depth > 0 ? declarationOf(app, name) : undefined;
+  if (Node.isVariableDeclaration(holder) && !isConst(holder)) {
+    return holder.getInitializer() === undefined || any([holder.getInitializer()]);
+  }
+  const value = valueOf(app, node, depth);
+  if (Node.isConditionalExpression(value)) {
+    return any([value.getWhenTrue(), value.getWhenFalse()]);
+  }
+  if (Node.isBinaryExpression(value)) {
+    const operator = value.getOperatorToken().getText();
+    return operator === "&&" || (/^(?:\|\||\?\?)$/u.test(operator) && any([value.getRight()]));
+  }
+  if (Node.isCallExpression(value)) {
+    const fn = valueOf(app, value.getExpression(), depth);
+    return isFunction(fn) && any(returnedBy(fn));
+  }
+  return Node.isIdentifier(value) && value.getText() === "undefined";
 }
 
 /** The parameter that `node` hands on, whole or a part of it: `options`, `options.reads`, or a `const` that holds one. */
@@ -211,7 +223,9 @@ function handedOn(
   if (node === undefined || (Node.isIdentifier(value) && value.getText() === "undefined")) {
     return MISSING;
   }
-  return given(app, node, from, depth) ?? { state: "there", node, value: node, from };
+  const held = given(app, node, from, depth);
+  const isPartly = held === undefined && canBeNothing(app, node, depth);
+  return held ?? { state: "there", node, value: node, from, isPartly };
 }
 
 /** What a variable, a parameter or a part of a pattern holds: what it's given, or its default. */
@@ -338,7 +352,10 @@ function inProperty(
   if (key === undefined) {
     return hidden(bracketed(property) ?? property);
   }
-  return key === name ? setBy(app, property, writtenValue(property), from, depth) : MISSING;
+  const option = key === name ? setBy(app, property, writtenValue(property), from, depth) : MISSING;
+  // [NAME]: value
+  const isIndirect = propertyName(property) !== name;
+  return option.state === "there" && isIndirect ? { ...option, isIndirect } : option;
 }
 
 function inLiteral(
@@ -352,18 +369,20 @@ function inLiteral(
   // From the last one, which wins.
   for (const property of object.getProperties().toReversed()) {
     const option = inProperty(app, property, name, from, depth);
-    if (option.state === "there") {
-      return option;
-    }
     options.push(option);
     const isItself = !Node.isSpreadAssignment(property) && nameIn(app, property) === name;
-    if (isItself || option === UNDEFINED) {
+    if (isItself || option === UNDEFINED || isWhole(option)) {
       // What stands before it doesn't count any more.
-      const all = anyOf(options);
-      return all.state === "missing" ? UNDEFINED : all;
+      break;
     }
   }
-  return anyOf(options);
+  const end = options.at(-1) ?? MISSING;
+  const isTaken = options.includes(PARTLY_UNDEFINED);
+  return oneOf(
+    options,
+    isTaken || !isWhole(end),
+    end === UNDEFINED ? UNDEFINED : isTaken ? PARTLY_UNDEFINED : MISSING,
+  );
 }
 
 /** What a call of the app's own function gives, when that is one expression in the function. */
@@ -431,12 +450,27 @@ export function shownOption(
   depth = DEPTH,
 ): Option {
   const rest = depth > 0 ? inRest(app, object, name, from, depth) : undefined;
-  if (rest !== undefined) {
-    return rest;
-  }
+  const option = rest ?? writtenOption(app, object, name, from, depth);
+  const isIndirect = rest !== undefined || from !== undefined;
+  return option.state === "there" && isIndirect ? { ...option, isIndirect } : option;
+}
+
+/** The same, without a mark for the function or the pattern that leads there. */
+function writtenOption(
+  app: UpgradeApp,
+  object: Node,
+  name: string,
+  from: Entered | undefined,
+  depth: number,
+): Option {
   const held = given(app, object, from, depth);
-  if (held !== undefined) {
-    return within(app, held, name, depth - 1);
+  const part = held === undefined ? partOf(app, object, from, depth) : undefined;
+  if (part !== undefined && part.state !== "there") {
+    return hidden(object);
+  }
+  const outer = held ?? part;
+  if (outer !== undefined) {
+    return within(app, outer, name, depth - 1);
   }
   const value = valueOf(app, object, depth);
   if (value !== undefined && value !== plain(object)) {
@@ -461,10 +495,9 @@ export function shownOption(
   }
   // options ?? {}, and `...(isDev && { ... })`, whose left side is no object
   if (Node.isBinaryExpression(value)) {
-    const right = optionOf(app, value.getRight(), name, from, depth - 1);
-    return value.getOperatorToken().getText() === "&&"
-      ? right
-      : anyOf([optionOf(app, value.getLeft(), name, from, depth - 1), right]);
+    const isAnd = value.getOperatorToken().getText() === "&&";
+    const left = isAnd ? MISSING : optionOf(app, value.getLeft(), name, from, depth - 1);
+    return anyOf([left, optionOf(app, value.getRight(), name, from, depth - 1)]);
   }
   // `undefined`, null, false, and a function, which is no object of options
   const nothing =
@@ -505,9 +538,27 @@ export function optionIn(app: UpgradeApp, { value, from }: Setting, name: string
   return optionOf(app, value, name, from);
 }
 
-/** An option of an option. It's hidden when the outer one is, and missing when that is. */
+/**
+ * An option of an option. It's hidden when the outer one is, and missing when that is. A
+ * condition that the outer one stands under counts for it too.
+ */
 export function within(app: UpgradeApp, outer: Option, name: string, depth = DEPTH): Option {
-  return outer.state === "there" ? optionOf(app, outer.value, name, outer.from, depth) : outer;
+  if (outer.state !== "there") {
+    return outer;
+  }
+  const option = optionOf(app, outer.value, name, outer.from, depth);
+  // Another side of a condition can have another object there, which isn't looked at.
+  const isOther = outer.isVarying === true;
+  if (option.state === "missing" && isOther && outer.isIndirect === true) {
+    return hidden(outer.node);
+  }
+  return option.state === "there"
+    ? {
+        ...option,
+        isPartly: isOther || !isWhole(outer) || !isWhole(option),
+        isIndirect: outer.isIndirect === true || option.isIndirect === true,
+      }
+    : option;
 }
 
 /** The text of a string that is written out, `undefined` for any other value. */

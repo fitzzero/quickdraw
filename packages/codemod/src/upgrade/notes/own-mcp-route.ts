@@ -4,7 +4,15 @@ import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { usesOf } from "../code/changes";
 import { callsOf, filesWith } from "../code/quickdraw";
-import { isFunction, optionOf, plain, resultOf, textOf, valueOf } from "../code/values";
+import {
+  isFunction,
+  onEveryPath,
+  optionOf,
+  plain,
+  resultOf,
+  textOf,
+  valueOf,
+} from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The methods of Express that give a path to a handler. */
@@ -76,7 +84,7 @@ function usersOf(app: UpgradeApp, call: CallExpression): CallExpression[] {
 
 function routersOf(app: UpgradeApp): Router[] {
   return callsOf(app, "createMcpHttpRouter").flatMap((call) => {
-    const option = optionOf(app, call.getArguments()[0], "path");
+    const option = onEveryPath(optionOf(app, call.getArguments()[0], "path"));
     const own =
       option.state === "missing"
         ? { text: "/mcp", isShown: true }

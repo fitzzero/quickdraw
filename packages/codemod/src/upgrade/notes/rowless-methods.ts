@@ -20,6 +20,7 @@ import {
   servicesOf,
 } from "../code/services";
 import {
+  onEveryPath,
   type Option,
   optionIn,
   optionOf,
@@ -88,7 +89,7 @@ function made(
 ): Look[] {
   const [, options] = call.getArguments();
   const access = optionOf(app, options, "access");
-  const optOut = optionOf(app, options, "rowless");
+  const optOut = onEveryPath(optionOf(app, options, "rowless"));
   // `undefined` when there may be a list that the code doesn't show
   const rowless = optOut.state === "missing" ? [] : textsOf(app, setTo(optOut));
   const forms = names
@@ -110,7 +111,7 @@ function made(
 /** A method that the service names itself: written out, made by a function, or taken from a kit. */
 function named(app: UpgradeApp, service: Service, method: Member): Look[] {
   const { name, node } = method;
-  const rowless = isRowless(app, optionIn(app, method, "rowless"));
+  const rowless = isRowless(app, onEveryPath(optionIn(app, method, "rowless")));
   if (rowless === "yes") {
     return [];
   }

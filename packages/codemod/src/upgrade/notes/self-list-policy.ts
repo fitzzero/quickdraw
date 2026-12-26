@@ -13,7 +13,7 @@ import {
   serviceName,
   servicesOf,
 } from "../code/services";
-import { optionIn, setTo, textOf, valueOf } from "../code/values";
+import { onEveryPath, optionIn, setTo, textOf, valueOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /**
@@ -51,7 +51,8 @@ function findingsOf(app: UpgradeApp, service: Service): Finding[] {
     .flatMap((member) => {
       const self = optionIn(app, member, "scopeAccess").state;
       // Each list has either an `anchor` or this.
-      if (self === "missing" || optionIn(app, member, "anchor").state === "there") {
+      const anchor = onEveryPath(optionIn(app, member, "anchor"));
+      if (self === "missing" || anchor.state === "there") {
         return [];
       }
       const unseen = 'the code doesn\'t show whether it has `scopeAccess: "self"`';

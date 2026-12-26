@@ -24,7 +24,7 @@ import {
   wholeModule,
 } from "./names";
 import { isAround, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
-import { nameIn, type Option, optionOf, plain, setTo, textOf } from "./values";
+import { nameIn, onEveryPath, type Option, optionOf, plain, setTo, textOf } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -335,7 +335,7 @@ export function withoutOption(
   detail: (call: CallExpression) => string,
 ): Finding[] {
   return calls.flatMap((call) => {
-    const found = optionOf(app, call.getArguments()[index], option);
+    const found = onEveryPath(optionOf(app, call.getArguments()[index], option));
     return found.state === "there"
       ? []
       : [app.at(call, found.state === "hidden" ? unseen(option) : detail(call))];
