@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **An app that also has `@fitzzero/quickdraw-ui`, or another package named
+  `@fitzzero/quickdraw-…` that core doesn't release, gets its daily upgrades
+  again.** The upgrade workflow took that package's version for a second one of
+  quickdraw, and stopped.
+
 ## [5.3.0] - 2026-12-26
 
 ### Behavior changes
