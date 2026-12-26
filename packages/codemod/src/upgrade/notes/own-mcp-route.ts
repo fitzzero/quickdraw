@@ -12,6 +12,7 @@ import {
   resultOf,
   textOf,
   valueOf,
+  withOneValue,
 } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -84,7 +85,7 @@ function usersOf(app: UpgradeApp, call: CallExpression): CallExpression[] {
 
 function routersOf(app: UpgradeApp): Router[] {
   return callsOf(app, "createMcpHttpRouter").flatMap((call) => {
-    const option = onEveryPath(optionOf(app, call.getArguments()[0], "path"));
+    const option = withOneValue(onEveryPath(optionOf(app, call.getArguments()[0], "path")));
     const own =
       option.state === "missing"
         ? { text: "/mcp", isShown: true }

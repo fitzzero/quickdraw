@@ -30,6 +30,7 @@ import {
   textsOf,
   valueOf,
   within,
+  withOneValue,
 } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -47,7 +48,7 @@ function isRowless(app: UpgradeApp, optOut: Option): Answer {
   if (optOut.state !== "there") {
     return optOut.state === "missing" ? "no" : "hidden";
   }
-  const value = valueOf(app, optOut.value);
+  const value = valueOf(app, setTo(optOut));
   return Node.isTrueLiteral(value) ? "yes" : Node.isFalseLiteral(value) ? "no" : "hidden";
 }
 
@@ -88,7 +89,7 @@ function made(
   names: readonly string[],
 ): Look[] {
   const [, options] = call.getArguments();
-  const access = optionOf(app, options, "access");
+  const access = withOneValue(optionOf(app, options, "access"));
   const optOut = onEveryPath(optionOf(app, options, "rowless"));
   // `undefined` when there may be a list that the code doesn't show
   const rowless = optOut.state === "missing" ? [] : textsOf(app, setTo(optOut));
@@ -115,7 +116,7 @@ function named(app: UpgradeApp, service: Service, method: Member): Look[] {
   if (rowless === "yes") {
     return [];
   }
-  const access = optionIn(app, method, "access");
+  const access = withOneValue(optionIn(app, method, "access"));
   if (access.state === "there") {
     const other = checksOther(app, access, service);
     return other === undefined
@@ -169,7 +170,7 @@ function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
   if (!Node.isCallExpression(value)) {
     return "hidden";
   }
-  const input = optionOf(app, value.getArguments()[0], "input", from);
+  const input = withOneValue(optionOf(app, value.getArguments()[0], "input", from));
   if (input.state === "there") {
     return hasKey(app, input.value, "id");
   }

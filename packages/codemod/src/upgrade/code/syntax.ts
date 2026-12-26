@@ -133,3 +133,10 @@ export function returnOf(fn: Node | undefined): Node | undefined {
   const [returned, another] = isFunction(fn) ? returnedBy(fn) : [];
   return another === undefined ? returned : undefined;
 }
+
+/** The same, unless the `return` stands in an `if` or the like, so that a call can give nothing. */
+export function onlyReturnOf(fn: Written): Node | undefined {
+  const returned = returnOf(fn);
+  const holder = returned?.getParent();
+  return holder === fn || holder?.getParent() === fn.getBody() ? returned : undefined;
+}

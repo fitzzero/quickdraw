@@ -11,7 +11,7 @@ import {
   propertiesCalled,
   unseen,
 } from "../code/quickdraw";
-import { optionOf, placeOf, valueOf, writtenValue } from "../code/values";
+import { optionOf, placeOf, valueOf, withOneValue, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 const NAME = "socketOptions";
@@ -51,7 +51,7 @@ export const socketRetries: UpgradeNote = {
   todo: "Take `retries` out of `socketOptions`: a connection with it is a `TypeError`. quickdraw sends a call again by itself where that is safe.",
   detect: (app) => {
     const found = handedOver(app).flatMap(({ place, options }): Finding[] => {
-      const retries = optionOf(app, options, "retries");
+      const retries = withOneValue(optionOf(app, options, "retries"));
       if (retries.state === "hidden") {
         return [app.at(place, "built somewhere else: look for `retries` in it")];
       }

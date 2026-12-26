@@ -247,19 +247,28 @@ function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefi
   return isFunction(fn) && fn.getBody() !== undefined ? fn : undefined;
 }
 
-/** Whether what `callee` names changes nothing of what it gets. */
-function isHarmless(app: UpgradeApp, callee: Node | undefined): boolean {
-  let root = callee;
+/** What a chain of members and calls starts with: `admin` for `admin.handlers(contract).adminList`. */
+function rootOf(node: Node | undefined): Node | undefined {
+  let root = plain(node);
   while (Node.isPropertyAccessExpression(root) || Node.isCallExpression(root)) {
     root = plain(root.getExpression());
   }
+  return root;
+}
+
+/** Whether `callee` is one of quickdraw's own functions. */
+export function isOfCore(app: UpgradeApp, callee: Node | undefined): boolean {
+  const root = rootOf(callee);
   const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
   const from = importedBy(declaration)?.module ?? wholeModule(declaration);
+  return from !== undefined && isCore(from);
+}
+
+/** Whether what `callee` names changes nothing of what it gets. */
+function isHarmless(app: UpgradeApp, callee: Node | undefined): boolean {
   const name = Node.isPropertyAccessExpression(callee) ? callee.getName() : callee?.getText();
   return (
-    (from !== undefined && isCore(from)) ||
-    KEEPS.has(name ?? "") ||
-    LOOKS.has(root?.getText() ?? "")
+    isOfCore(app, callee) || KEEPS.has(name ?? "") || LOOKS.has(rootOf(callee)?.getText() ?? "")
   );
 }
 

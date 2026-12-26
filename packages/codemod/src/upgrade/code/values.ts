@@ -9,20 +9,22 @@ import {
   type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type ParameterDeclaration,
+  SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { laterOn, laterSet } from "./changes";
+import { isOfCore, laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
   anyOf,
   type Entered,
   hidden,
+  isSet,
   isWhole,
   MISSING,
   oneOf,
   type Option,
-  PARTLY_UNDEFINED,
   type Setting,
+  setTo,
   UNDEFINED,
 } from "./option";
 import {
@@ -31,6 +33,7 @@ import {
   isFunction,
   keyOf,
   type Named,
+  onlyReturnOf,
   plain,
   propertyName,
   returnedBy,
@@ -47,6 +50,7 @@ export {
   placeOf,
   type Setting,
   setTo,
+  withOneValue,
 } from "./option";
 export {
   isAnyFunction,
@@ -104,8 +108,7 @@ function valueOfMember(
   if (target !== undefined && from !== undefined) {
     return valueOfDeclaration(app, exportedFrom(app, target.getSourceFile(), from, name), depth);
   }
-  const option = optionOf(app, object, name, undefined, depth);
-  return option.state === "there" ? valueOf(app, option.value, depth - 1) : undefined;
+  return valueOf(app, setTo(optionOf(app, object, name, undefined, depth)), depth - 1);
 }
 
 /**
@@ -160,21 +163,25 @@ function partOf(
     : undefined;
 }
 
+/** The kinds of what `valueOf` gives that can hold `undefined`. A name that is left there is `undefined` itself. */
+const UNSHOWN: ReadonlySet<SyntaxKind> = new Set([
+  SyntaxKind.Identifier,
+  SyntaxKind.VoidExpression,
+  SyntaxKind.ElementAccessExpression,
+  SyntaxKind.AwaitExpression,
+  SyntaxKind.GetAccessor,
+]);
+
 /**
- * Whether a condition can leave nothing in `node`: `isSet ? name : undefined`, a function that
- * gives this, or a `let` that gets its value under one.
+ * Whether `node` can hold `undefined` as far as the code shows: `isSet ? name : undefined`, a
+ * function that gives this, and anything that the code doesn't show, `env.NAME` for example.
  */
 function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): boolean {
   const any = (nodes: readonly (Node | undefined)[]): boolean =>
-    depth > 0 && nodes.some((it) => canBeNothing(app, it, depth - 1));
+    nodes.some((it) => canBeNothing(app, it, depth - 1));
   const part = partOf(app, node, undefined, depth);
   if (part !== undefined) {
-    return part.state === "missing" || (part.state === "there" && !isWhole(part));
-  }
-  const name = plain(node);
-  const holder = Node.isIdentifier(name) && depth > 0 ? declarationOf(app, name) : undefined;
-  if (Node.isVariableDeclaration(holder) && !isConst(holder)) {
-    return holder.getInitializer() === undefined || any([holder.getInitializer()]);
+    return !isWhole(part);
   }
   const value = valueOf(app, node, depth);
   if (Node.isConditionalExpression(value)) {
@@ -185,10 +192,11 @@ function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): b
     return operator === "&&" || (/^(?:\|\||\?\?)$/u.test(operator) && any([value.getRight()]));
   }
   if (Node.isCallExpression(value)) {
-    const fn = valueOf(app, value.getExpression(), depth);
-    return isFunction(fn) && any(returnedBy(fn));
+    const callee = value.getExpression();
+    const fn = valueOf(app, callee, depth);
+    return isFunction(fn) ? any([onlyReturnOf(fn)]) : !isOfCore(app, callee);
   }
-  return Node.isIdentifier(value) && value.getText() === "undefined";
+  return value === undefined || UNSHOWN.has(value.getKind());
 }
 
 /** The parameter that `node` hands on, whole or a part of it: `options`, `options.reads`, or a `const` that holds one. */
@@ -232,8 +240,8 @@ function handedOn(
     return MISSING;
   }
   const held = given(app, node, from, depth);
-  const isPartly = held === undefined && canBeNothing(app, node, depth);
-  return held ?? { state: "there", node, value: node, from, isPartly };
+  const isEmptied = held === undefined && canBeNothing(app, node, depth);
+  return held ?? { state: "there", node, value: node, from, isEmptied };
 }
 
 /** What a variable, a parameter or a part of a pattern holds: what it's given, or its default. */
@@ -333,7 +341,7 @@ function setBy(
     ? handedOn(app, value, from, depth)
     : { state: "there" as const, node: property, value, from };
   return set.state === "there"
-    ? { ...set, node: property }
+    ? { ...set, node: property, isPartly: false, isEmptied: !isWhole(set) }
     : set.state === "missing"
       ? UNDEFINED
       : set;
@@ -379,18 +387,12 @@ function inLiteral(
     const option = inProperty(app, property, name, from, depth);
     options.push(option);
     const isItself = !Node.isSpreadAssignment(property) && nameIn(app, property) === name;
-    if (isItself || option === UNDEFINED || isWhole(option)) {
+    if (isItself || isSet(option)) {
       // What stands before it doesn't count any more.
       break;
     }
   }
-  const end = options.at(-1) ?? MISSING;
-  const isTaken = options.includes(PARTLY_UNDEFINED);
-  return oneOf(
-    options,
-    isTaken || !isWhole(end),
-    end === UNDEFINED ? UNDEFINED : isTaken ? PARTLY_UNDEFINED : MISSING,
-  );
+  return oneOf(options, !isSet(options.at(-1) ?? MISSING));
 }
 
 /** What a call of the app's own function gives, when that is one expression in the function. */
@@ -535,7 +537,7 @@ export function optionOf(
   }
   const later = laterSet(app, object, name);
   if (later?.isMaybe === false) {
-    return hidden(later.node);
+    return { ...hidden(later.node), isSetLater: true };
   }
   const option = shownOption(app, object, name, from, depth);
   return option.state === "missing" && later !== undefined ? hidden(later.node) : option;
@@ -563,7 +565,8 @@ export function within(app: UpgradeApp, outer: Option, name: string, depth = DEP
   return option.state === "there"
     ? {
         ...option,
-        isPartly: isOther || !isWhole(outer) || !isWhole(option),
+        isPartly: isOther || !isWhole(outer) || !isSet(option),
+        isVarying: isOther || option.isVarying === true,
         isIndirect: outer.isIndirect === true || option.isIndirect === true,
       }
     : option;

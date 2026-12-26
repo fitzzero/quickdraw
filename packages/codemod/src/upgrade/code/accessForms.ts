@@ -7,13 +7,25 @@ import type { UpgradeApp } from "../app";
 import { firstOf } from "./names";
 import { coreName } from "./quickdraw";
 import { contractOf, type Service } from "./services";
-import { isFunction, optionIn, resultOf, type Setting, setTo, shownAs, textOf } from "./values";
+import {
+  isFunction,
+  optionIn,
+  resultOf,
+  type Setting,
+  setTo,
+  shownAs,
+  textOf,
+  withOneValue,
+} from "./values";
 
 const UNCLEAR = "may check another row: a part of it is built somewhere else";
 
 /** What `{ scope, of, id }` checks, `undefined` for the row that `id` names. */
 function scoped(app: UpgradeApp, form: Setting, service: Service): string | undefined {
-  const [of, id] = [optionIn(app, form, "of"), optionIn(app, form, "id")];
+  const [of, id] = [
+    withOneValue(optionIn(app, form, "of")),
+    withOneValue(optionIn(app, form, "id")),
+  ];
   if (of.state === "hidden" || id.state === "hidden") {
     return UNCLEAR;
   }
@@ -31,7 +43,7 @@ function scoped(app: UpgradeApp, form: Setting, service: Service): string | unde
 
 /** What `{ entry, id }` checks, `undefined` for the row that `id` names. */
 function keyed(app: UpgradeApp, form: Setting): string | undefined {
-  const key = optionIn(app, form, "id");
+  const key = withOneValue(optionIn(app, form, "id"));
   if (key.state === "hidden") {
     return UNCLEAR;
   }

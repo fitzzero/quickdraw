@@ -17,6 +17,7 @@ import {
   shownAs,
   textOf,
   valueOf,
+  withOneValue,
   writtenValue,
 } from "./values";
 
@@ -208,7 +209,7 @@ export function aboutPolicy(app: UpgradeApp, { call }: Service): string | undefi
 
 /** What the definition has under `name`: `methods`, `channels`. */
 export function definedIn(app: UpgradeApp, call: CallExpression, name: string): Members {
-  const option = definitionOf(app, call, name);
+  const option = withOneValue(definitionOf(app, call, name));
   if (option.state === "there" && option.value !== undefined) {
     return membersOf(app, option.value, option.from);
   }

@@ -693,6 +693,10 @@ const withDefault = (url, keyPrefix = "app") => ({ url, keyPrefix });`;
         "optionsOf()",
       ],
       [
+        'function nameOf() { if (isProd) { return "app"; } }\nconst optionsOf = () => ({ url, keyPrefix: nameOf() });',
+        "optionsOf()",
+      ],
+      [
         `const all = { ${some} };\nconst optionsOf = () => ({ url, keyPrefix: all.keyPrefix });`,
         "optionsOf()",
       ],
@@ -736,6 +740,35 @@ const all = () => ({ ...config(), port });`,
         "all().redis",
       ],
       [`const { port, ...config } = { port, redis: { url, ${some} } };`, "config.redis"],
+      // A value that the code doesn't show can be `undefined`
+      ["const optionsOf = () => ({ url, keyPrefix: env.NAME });", "optionsOf()"],
+      ["const optionsOf = (name) => ({ url, keyPrefix: name ?? env.NAME });", "optionsOf()"],
+      ["const optionsOf = (name) => ({ url, keyPrefix: name });", "optionsOf(outside(env))"],
+      ["const optionsOf = (name) => ({ url, keyPrefix: name });", "optionsOf(await name)"],
+      ["const optionsOf = (name) => ({ url, keyPrefix: name });", 'optionsOf(names["app"])'],
+      ["const optionsOf = (name) => ({ url, keyPrefix: name });", "optionsOf(void 0)"],
+      ["const optionsOf = () => ({ url, get keyPrefix() { return env.NAME; } });", "optionsOf()"],
+      // One that is written as `undefined` takes the earlier one away
+      [
+        `const optionsOf = (given) => ({ ...${full}, ...given });`,
+        'optionsOf({ keyPrefix: isProd ? "b" : undefined })',
+      ],
+      [
+        `const optionsOf = (given) => ({ ...${full}, ...given });`,
+        'optionsOf(isProd ? { keyPrefix: "b" } : { keyPrefix: undefined })',
+      ],
+      [
+        `const optionsOf = (given) => ({ ...${full}, ...given });`,
+        "optionsOf({ url, ...(isProd ? { keyPrefix: undefined } : {}) })",
+      ],
+      [
+        `const own = { url };\nown.keyPrefix = env.NAME;\nconst optionsOf = () => ({ ...${full}, ...own });`,
+        "optionsOf()",
+      ],
+      [
+        `const optionsOf = ({ name, ...given }) => ({ ...${full}, ...given, keyPrefix: name });`,
+        'optionsOf({ url, ...(isProd ? { name: "b" } : {}) })',
+      ],
     ] as const) {
       expectPlaces(redisKeyPrefix, redis(helper, use, HIDDEN));
     }
@@ -746,10 +779,17 @@ const all = () => ({ ...config(), port });`,
       [`const optionsOf = () => ({ url, keyPrefix: "b", ${some} });`, "optionsOf()"],
       ['const optionsOf = () => ({ url, keyPrefix: isProd ? "a" : "b" });', "optionsOf()"],
       ['const optionsOf = (name) => ({ url, keyPrefix: name ?? "app" });', "optionsOf()"],
+      ["const optionsOf = (name) => ({ url, keyPrefix: `${name}-app` });", "optionsOf()"],
+      [
+        'function nameOf() { log(); return isProd ? "a" : "b"; }\nconst optionsOf = () => ({ url, keyPrefix: nameOf() });',
+        "optionsOf()",
+      ],
+      [`const optionsOf = (given) => ({ ...${full}, ...given });`, `optionsOf({ ${some} })`],
       // A condition in the call itself, or in a `const`
       ["", `isProd ? ${full} : ${bare}`],
       ["", `{ url, ${some} }`],
       ["", '{ url, keyPrefix: isProd ? "app" : undefined }'],
+      ["const options = { url, keyPrefix: env.NAME };", "options"],
       [`const options = isProd ? ${full} : ${bare};`, "options"],
       [`const config = isProd ? { redis: ${full} } : { redis: ${bare} };`, "config.redis"],
       [`const good = () => (${full});`, `isProd ? ${full} : isOpen ? good() : ${bare}`],
@@ -762,6 +802,17 @@ const all = () => ({ ...config(), port });`,
       [API]: redis('import * as config from "./config";', "config.redis"),
       "apps/api/src/config.ts": `export const redis = ${full};\n`,
     });
+  });
+
+  it("is answered soon when functions lead to many others", () => {
+    const names = [0, 1, 2, 3, 4, 5].map((level) => {
+      const ways = [..."0123456789"].map((digit) => `case ${digit}: return name${level + 1}(x);`);
+      return `function name${level}(x) { switch (x) { ${ways.join(" ")} } }`;
+    });
+    const helper = `${names.join("\n")}
+const name6 = () => "app";
+const optionsOf = () => ({ url, keyPrefix: name0(1) });`;
+    expectPlaces(redisKeyPrefix, redis(helper, "optionsOf()", HIDDEN));
   });
 
   it("is a doubt then for each note that asks for something missing", () => {
@@ -1653,6 +1704,35 @@ qd.defineService(messageContract, { methods: { post: { access: ${other}, handler
     });
   });
 
+  it("says so when a function gives one of two values, whichever stands first", () => {
+    const before = "const either = (a, b) => (isOpen ? a : b);";
+    const [own, other] = ['{ entry: "Read" }', "custom(isMember)"];
+    const unless = "unless a `rowless` that the code doesn't show";
+    const unclear = "may check another row: a part of it is built somewhere else";
+    for (const methods of [
+      `post: { access: ${other}, ...either({ rowless: true }, { rowless: false }), handler }, // here: ${unless}`,
+      `post: { access: ${other}, rowless: either({ rowless: true }, { rowless: false }).rowless, handler }, // here: ${unless}`,
+      `post: { ...either({ access: ${own} }, { access: ${other} }), handler }, // here: the code doesn't show it`,
+      `post: { access: { entry: "Read", ...either({ id: "id" }, { id: "chatId" }) }, handler }, // here: ${unclear}`,
+      `post: { access: { scope: "Read", id: "id", ...either({ of: messageContract }, { of: chatContract }) }, handler }, // here: ${unclear}`,
+      `post: { access: { scope: "Read", of: messageContract, ...either({ id: "id" }, { id: "replyTo" }) }, handler }, // here: ${unclear}`,
+      `...crud.handlers(messageContract, either({ access: { get: ${own} } }, { access: { get: ${other} } })), // here: the code doesn't show it`,
+      // In the call itself the first one counts
+      `post: { access: ${other}, ...(isOpen ? { rowless: true } : { rowless: false }), handler },`,
+    ]) {
+      expectPlaces(rowlessMethods, service(methods, { before }));
+    }
+    expectPlaces(rowlessMethods, {
+      ...(service("") as Record<string, string>),
+      [API]: `import { custom } from "@fitzzero/quickdraw-core/server";
+import { messageContract } from "@project/shared";
+${before}
+const settings = (more) => ({ access: policy, ...more });
+qd.defineService(messageContract, settings(either({ methods: { post: { access: ${own} } } }, { methods: { post: { access: ${other} } } }))); // here
+`,
+    });
+  });
+
   it("finds a kit's methods by the forms in its `access`", () => {
     const kit = (more: string): string => `...crud.handlers(messageContract, {
       access: {
@@ -2098,6 +2178,9 @@ export const messageContract = defineContract("messageService", {
     const contract = (method: string): string => `import { outside } from "@acme/shared";
 const byId = (more) => mutation({ input: base, ...more });
 const byKeys = ({ keys, output }) => mutation({ input: z.object(keys), output });
+const either = (a, b) => (isOpen ? a : b);
+const only = ({ input }) => ({ input });
+const byBase = () => ({ input: base });
 export const messageContract = defineContract("messageService", { methods: { post: ${method} } });`;
     const post = `post: { access: ${form}, handler },`;
     for (const [method, words] of [
@@ -2112,6 +2195,7 @@ export const messageContract = defineContract("messageService", { methods: { pos
       ['byId({ output: "entity" })', "takes an `id`"],
       ["byId({ input: outside })", "may take an `id`"],
       ["byKeys({ keys: { id: z.string() } })", "may take an `id`"],
+      ["mutation(either({ input: z.object({}) }, { input: base }))", "may take an `id`"],
     ] as const) {
       const found = service(`${post} // here: ${words}`, { contract: contract(method) });
       expectPlaces(rowlessMethods, found);
@@ -2119,6 +2203,8 @@ export const messageContract = defineContract("messageService", { methods: { pos
     for (const method of [
       "mutation({ output: base })",
       "byId({ input: z.object({ chatId: z.string() }) })",
+      // On the other side it's written too, as `undefined`: `base` counts on none
+      "mutation({ ...byBase(), ...only(isOpen ? { input: z.object({}) } : {}) })",
     ]) {
       expectPlaces(rowlessMethods, service(post, { contract: contract(method) }));
     }
@@ -3102,6 +3188,19 @@ qd.defineService(chatContract, { methods, channels });
 `,
       });
     }
+    for (const [name, access] of [
+      ["{ custom }", "custom(isMember)"],
+      ["* as core", "core.custom(isMember)"],
+    ] as const) {
+      expectPlaces(channelRequires, {
+        [SHARED]: contract("typing: { payload },"),
+        [API]: `import ${name} from "@fitzzero/quickdraw-core/server";
+import { chatContract } from "@project/shared";
+const relay = (handler) => ({ access: ${access}, handler });
+qd.defineService(chatContract, { methods, channels: { typing: relay(onTyping) } });
+`,
+      });
+    }
   });
 
   it("asks every service that has the contract", () => {
@@ -3304,6 +3403,36 @@ export const connect = (options: Options) => createQuickdrawConnection(options);
 `,
     });
   });
+
+  it("says so when a function gives one of two values, whichever stands first", () => {
+    expectPlaces(socketRetries, {
+      [WEB]: `import { outside } from "@acme/shared";
+const either = (a, b) => (isDev ? a : b);
+const none = () => ({ retries: 0 });
+createQuickdrawConnection({ url, socketOptions: either({ retries: 0 }, { retries: 3 }) }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: isDev ? none() : outside }); // here: look for \`retries\` in it
+createQuickdrawConnection({
+  url,
+  socketOptions: isDev ? none() : {
+    retries: 3, // here
+  },
+});
+createQuickdrawConnection({ url, socketOptions: isDev ? none() : none() }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: isDev ? none() : { ackTimeout } });
+const config = () => (isDev ? { socket: { retries: 0 } } : { socket: { retries: 3 } });
+createQuickdrawConnection({ url, socketOptions: config().socket }); // here: look for \`retries\` in it
+// What the code sets later counts more than what it writes out before
+const own = { ackTimeout };
+own.retries = 3;
+createQuickdrawConnection({ url, socketOptions: { retries: 0, ...own } }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : own }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: { ...{ retries: 0, ...own } } }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: { retries: 0, ...{ ...own, url } } }); // here: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: { ...own, retries: 0 } });
+createQuickdrawConnection({ url, socketOptions: { retries: 0, ...outside } });
+`,
+    });
+  });
 });
 
 describe("own-mcp-route", () => {
@@ -3326,6 +3455,16 @@ app.use("/api", createMcpHttpRouter({ registry, path }));
 app.post("/api/agents", handle); // here
 app.post("/agents", handle);
 app.post("/mcp", handle);
+`,
+    );
+  });
+
+  it("says so when a function gives the router one of two paths", () => {
+    expectPlaces(
+      ownMcpRoute,
+      `${router}const either = (a, b) => (isOpen ? a : b);
+app.use(createMcpHttpRouter({ registry, ...either({ path: "/own" }, { path: "/mcp" }) }));
+app.post("/mcp", handle); // here: if the router has this \`path\`, which isn't shown
 `,
     );
   });
