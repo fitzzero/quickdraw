@@ -1276,7 +1276,7 @@ assert.equal(replies[0].result.protocolVersion, mcp.MCP_PROTOCOL_VERSION);
 assert.deepEqual(replies[1], {
   jsonrpc: "2.0",
   id: 2,
-  result: { content: [{ type: "text", text: '"hello smoke from agent via mcp"' }] },
+  result: { content: [{ type: "text", text: "hello smoke from agent via mcp" }] },
 });
 console.log("ok the built MCP bridge lists a contract's tools and serves a call over stdio");
 
