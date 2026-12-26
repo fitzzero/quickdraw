@@ -144,8 +144,8 @@ function resultResponse(id: RequestId, result: unknown): JsonRpcResponse {
 }
 
 /**
- * The response to a `tools/call`: the tool's value as JSON text, or a
- * failure as a tool error carrying its code. A value JSON cannot write is
+ * The response to a `tools/call`: the tool's value as JSON text (a
+ * string as it is), or a failure as a tool error carrying its code. A value JSON cannot write is
  * logged and answered `INTERNAL`.
  */
 export function toolResponse(

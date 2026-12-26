@@ -101,8 +101,8 @@ export interface McpTextContent {
 }
 
 /**
- * The result of `tools/call`: the tool's value as JSON text, or with
- * `isError` the error's `{ code, message, data? }` as JSON text.
+ * The result of `tools/call`: the tool's value as JSON text (a string as it
+ * is), or with `isError` the error's `{ code, message, data? }` as JSON text.
  */
 export interface McpToolResult {
   readonly content: readonly McpTextContent[];

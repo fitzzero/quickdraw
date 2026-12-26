@@ -18,6 +18,7 @@ import { hookReturnsQuery } from "./notes/hook-returns-query";
 import { kitShareAll } from "./notes/kit-share-all";
 import { loaderReadsPrimary } from "./notes/loader-reads-primary";
 import { mcpOrigins } from "./notes/mcp-origins";
+import { mcpTextAnswers } from "./notes/mcp-text-answers";
 import { mockSession } from "./notes/mock-session";
 import { ownMcpRoute } from "./notes/own-mcp-route";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
@@ -75,6 +76,7 @@ export const NOTES: readonly UpgradeNote[] = [
   mcpOrigins,
   trackedType,
   ownMcpRoute,
+  mcpTextAnswers,
   mockSession,
   adminEditable,
   webSizeBudgets,

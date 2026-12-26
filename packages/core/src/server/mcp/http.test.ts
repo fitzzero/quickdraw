@@ -22,7 +22,7 @@ import { issueSession } from "../auth/routes/tokens";
 import type { PipelineOptions } from "../index";
 import type { HttpRouter } from "../transports/http";
 import { QUICKDRAW_VERSION } from "../../version";
-import { agentAuth, bindSetup, setup } from "./__tests__/fixtures";
+import { agentAuth, bindSetup, REPORT, setup } from "./__tests__/fixtures";
 import { createMcpHttpRouter, type McpHttpRouterOptions } from "./index";
 
 /** Express 5, installed as the `express5` alias; its API matches Express 4's types here. */
@@ -809,6 +809,24 @@ describe.each(HOSTS)("the Streamable HTTP endpoint on %s", (_host, host) => {
     expect(records[0]?.bytes).toBeGreaterThan(0);
   });
 
+  it("sends a string that a tool answers with as its text, and any other value as JSON", async () => {
+    const { url, services } = await serve();
+    const waiting = rpc(url, toolCall(1, "noteService_wait", { key: "k" }));
+    await vi.waitFor(() => expect(services.gates.has("k")).toBe(true));
+    services.gates.get("k")?.resolve(REPORT);
+    expect((await waiting).body).toEqual({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { content: [{ type: "text", text: REPORT }] },
+    });
+    const search = await rpc(url, toolCall(2, "noteService_search", { input: "rfc" }));
+    expect(search.body).toEqual({
+      jsonrpc: "2.0",
+      id: 2,
+      result: { content: [{ type: "text", text: '[\n  "a note about rfc"\n]' }] },
+    });
+  });
+
   it("answers a refused call as a tool error with its code, as stdio does", async () => {
     const { url, logger } = await serve();
     const outcome = async (call: unknown, token?: string) =>
@@ -1175,7 +1193,7 @@ describe.each(HOSTS)("the Streamable HTTP endpoint on %s", (_host, host) => {
       await invoke(url, { name: "noteService_search", arguments: { input: "x" } }),
     ).toMatchObject({ status: 429, body: { code: "RATE_LIMITED" } });
     services.gates.get("lane")?.resolve("A");
-    expect(outcomeOf((await held).body)).toEqual({ isError: false, value: "A" });
+    expect((await held).body).toMatchObject({ result: { content: [{ type: "text", text: "A" }] } });
     expect(outcomeOf((await rpc(url, search)).body)).toEqual({
       isError: false,
       value: ["a note about x"],

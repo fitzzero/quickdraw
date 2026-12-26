@@ -9,7 +9,7 @@ import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { tick } from "../__tests__/fixtures";
-import { agentAuth, setup } from "./__tests__/fixtures";
+import { agentAuth, REPORT, reportTool, setup } from "./__tests__/fixtures";
 import { createMcpStdioServer, MCP_PROTOCOL_VERSION } from "./index";
 
 type Message = Record<string, unknown> & { readonly id?: unknown };
@@ -245,7 +245,9 @@ describe("the stdio server", () => {
     expect(services.signals.get("end")?.aborted).toBe(false);
     services.gates.get("end")?.resolve("finished");
     await server.closed;
-    expect(textOf(messages.find((message) => message.id === 13) ?? {})).toBe("finished");
+    expect(messages.find((message) => message.id === 13)?.result).toEqual({
+      content: [{ type: "text", text: "finished" }],
+    });
     await expect(server.close()).resolves.toBeUndefined();
   });
 
@@ -343,6 +345,24 @@ function spawnServer(token: string) {
     ...client((line) => child.stdin.write(line), messages, SPAWN_TIMEOUT_MS),
   };
 }
+
+describe("a tool that answers with a string", () => {
+  it("sends that string as its text, a method's and a custom tool's alike", async () => {
+    const { request, reply, send, services } = open({ customTools: [reportTool] });
+    expect((await request(1, "tools/call", { name: "report" })).result).toEqual({
+      content: [{ type: "text", text: REPORT }],
+    });
+    send({
+      jsonrpc: "2.0",
+      id: 2,
+      method: "tools/call",
+      params: { name: "noteService_wait", arguments: { key: "k" } },
+    });
+    await vi.waitFor(() => expect(services.gates.has("k")).toBe(true));
+    services.gates.get("k")?.resolve(REPORT);
+    expect((await reply(2)).result).toEqual({ content: [{ type: "text", text: REPORT }] });
+  });
+});
 
 describe("a spawned stdio server", () => {
   it("lists its tools and calls one over real pipes, as the mapped principal over transport mcp", async () => {

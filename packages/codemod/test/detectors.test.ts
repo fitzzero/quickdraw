@@ -14,6 +14,7 @@ import { hookReturnsQuery } from "../src/upgrade/notes/hook-returns-query";
 import { kitShareAll } from "../src/upgrade/notes/kit-share-all";
 import { loaderReadsPrimary } from "../src/upgrade/notes/loader-reads-primary";
 import { mcpOrigins } from "../src/upgrade/notes/mcp-origins";
+import { mcpTextAnswers } from "../src/upgrade/notes/mcp-text-answers";
 import { mockSession } from "../src/upgrade/notes/mock-session";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
@@ -1573,6 +1574,37 @@ const node = qd.createServer({ services, socket: { adapter }, auth: { loadServic
 other.io.adapter(createAdapter(pub, sub));
 `,
     });
+  });
+});
+
+describe("mcp-text-answers", () => {
+  const server = `import { createMcpRegistry } from "@fitzzero/quickdraw-core/server/mcp";
+export const registry = createMcpRegistry({ services, dispatcher });
+`;
+
+  it("finds what parses an answer's text, and no other JSON", () => {
+    expectPlaces(mcpTextAnswers, {
+      [API]: server,
+      "apps/api/src/agent.ts": `const result = await client.callTool({ name: "report" });
+JSON.parse(result.content[0].text); // here
+JSON.parse(result.content[0]?.text ?? "null"); // here
+const first = result.content[0].text;
+JSON.parse(first); // here
+const plainText = (text: string) => JSON.parse(text); // here
+JSON.parse(line);
+JSON.parse(await response.text());
+const text = await response.text();
+JSON.parse(text);
+`,
+      "apps/api/src/config.ts": "export const config = (text: string) => JSON.parse(text);\n",
+    });
+  });
+
+  it("leaves an app alone that serves no tools with quickdraw", () => {
+    expectPlaces(
+      mcpTextAnswers,
+      "const result = await client.callTool({ name });\nJSON.parse(result.content[0].text);\n",
+    );
   });
 });
 

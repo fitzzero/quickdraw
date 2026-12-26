@@ -193,6 +193,17 @@ type Options = Partial<
   McpRegistryOptions<readonly [Services["taskService"], Services["noteService"]]>
 >;
 
+/** A text with what JSON would escape: line breaks, quotes and a backslash. */
+export const REPORT = 'Done:\n  new "Save": button\n\tin C:\\app';
+
+/** A custom tool that answers with the text `REPORT`. */
+export const reportTool = {
+  name: "report",
+  description: "Says what was done.",
+  inputSchema: { type: "object" },
+  handler: () => REPORT,
+} as const;
+
 /** A registry over a dispatcher serving both services, with a recording logger and completion records. */
 export function setup(options: Options = {}, pipeline: PipelineOptions = {}) {
   const logger = captureLogger();
