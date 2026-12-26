@@ -12,6 +12,7 @@ import type { UpgradeApp } from "../app";
 import { usesOf } from "../code/changes";
 import {
   assignmentsTo,
+  isFromOutside,
   isOutside,
   isSetBy,
   packageOf,
@@ -26,12 +27,22 @@ const NAME = "connectionStateRecovery";
 
 type Property = PropertyAssignment | ShorthandPropertyAssignment;
 
-/** The option in the `socket` of each server. */
-function inServers(app: UpgradeApp): { call: CallExpression; option: Option }[] {
+/** A server, and the option in its `socket`. */
+interface Server {
+  readonly call: CallExpression;
+  readonly option: Option;
+}
+
+function serversOf(app: UpgradeApp): Server[] {
   return serverCalls(app).map((call) => {
     const socket = optionOf(app, call.getArguments()[0], "socket");
     return { call, option: within(app, socket, NAME) };
   });
+}
+
+/** Those that are quickdraw's as far as the code shows. What another package makes can be any server. */
+function ownOf(app: UpgradeApp, servers: readonly Server[]): Server[] {
+  return servers.filter(({ call }) => !isFromOutside(app, call));
 }
 
 /** Whether the object goes right into something of another package: Socket.IO's own `new Server(...)`. */
@@ -65,8 +76,9 @@ export const connectionRecovery: UpgradeNote = {
   title: "`createServer` refuses Socket.IO's connection state recovery",
   todo: `Take \`${NAME}\` out: the server doesn't start with it. quickdraw's clients resume what they missed by themselves.`,
   detect: (app) => {
-    const servers = inServers(app);
-    const isSure = (setter: Node): boolean => servers.some(({ option }) => isSetBy(option, setter));
+    const servers = serversOf(app);
+    const own = ownOf(app, servers);
+    const isSure = (setter: Node): boolean => own.some(({ option }) => isSetBy(option, setter));
     const written = [
       ...propertiesCalled(app, NAME).filter((it) => isSure(it) || !isOthers(app, it)),
       ...assignmentsTo(app, NAME),
@@ -77,7 +89,7 @@ export const connectionRecovery: UpgradeNote = {
     return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
   },
   fix: (app) => {
-    const servers = inServers(app);
+    const servers = ownOf(app, serversOf(app));
     const calls = servers.map(({ call }) => call);
     propertiesCalled(app, NAME)
       .filter((it) => servers.some(({ option }) => isSetBy(option, it)))

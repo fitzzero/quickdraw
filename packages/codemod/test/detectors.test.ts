@@ -998,7 +998,11 @@ ${call}({ services, ${option} }); // here
         expect(hookReturnsQuery.detect(noteApp(app(hook)))[0]?.detail).toContain(
           "the code can't show",
         );
-        expect(connectionRecovery.detect(noteApp(app(recovery)))[0]).not.toHaveProperty("detail");
+        // The code doesn't show whose server that is, so nothing is taken out
+        expect(connectionRecovery.detect(noteApp(app(recovery)))[0]?.detail).toContain(
+          "doesn't show which server gets this",
+        );
+        expect(edited(connectionRecovery, app(recovery))).toContain(recovery);
       }
     }
   });
@@ -1184,14 +1188,15 @@ export async function bump(prisma: PrismaClient) { // here: gets the tracked cli
 await bump(db);
 `),
       );
-      // `socket` alone can be for another kind of server, so nothing is taken out of it
-      const code = `${head}
-platform.createServer({ modules, socket: { connectionStateRecovery: {} } }); // here: doesn't show
-`;
-      expectPlaces(connectionRecovery, files(code));
-      expect(edited(connectionRecovery, files(code))).toBe(code);
-      const [sure] = connectionRecovery.detect(noteApp(files(code.replace("modules", "services"))));
-      expect(sure).not.toHaveProperty("detail");
+      // The package can put its services in, or make another server of its own
+      expectPlaces(
+        connectionRecovery,
+        files(`import { presets } from "@acme/shared";
+${head}
+platform.createServer({ services, socket: presets.socket }); // here: look inside
+platform.createServer({ modules, socket: presets.socket });
+`),
+      );
     }
   });
 
@@ -2881,6 +2886,48 @@ qd.createServer({ services, socket });
     expect(edited(connectionRecovery, files, "apps/api/src/socket.ts")).toContain(
       "export const socket = { cors };",
     );
+  });
+
+  it("is sure of it, and takes it out, only where no other package has the server", () => {
+    const socket = "socket: { pingInterval: 1, connectionStateRecovery: {} }";
+    const start = `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+export const qd = initQuickdraw();
+export const { createServer: makeServer } = qd;
+`;
+    for (const [head, call, isOwn] of [
+      ['import { qd } from "./qd";', "qd.createServer", true],
+      ['import { makeServer } from "./qd";', "makeServer", true],
+      ['import * as own from "./qd";', "own.qd.createServer", true],
+      ['import { createServer } from "@fitzzero/quickdraw-core/server";', "createServer", true],
+      ['import { realtime } from "@acme/shared";', "realtime.createServer", false],
+      ['import realtime from "@acme/shared";', "realtime.createServer", false],
+      ['import * as realtime from "@acme/shared";', "realtime.createServer", false],
+      ['const realtime = await import("@acme/shared");', "realtime.createServer", false],
+      ['import { createServer } from "@acme/shared";', "createServer", false],
+      ['import { createServer as start } from "@acme/shared";', "start", false],
+      [
+        'import { realtime } from "@acme/shared";\nconst { createServer } = realtime;',
+        "createServer",
+        false,
+      ],
+      ['import { platform } from "@acme/shared";', "platform.qd.createServer", false],
+      [
+        'import { makeRealtime } from "@acme/shared";\nconst realtime = makeRealtime();',
+        "realtime.createServer",
+        false,
+      ],
+      ['import { qd } from "@server/quickdraw";', "qd.createServer", false],
+    ] as const) {
+      for (const given of ["services: []", "port", "...options"]) {
+        const code = `${head}\n${call}({ ${given}, ${socket} });\n`;
+        const files = { [API]: code, "apps/api/src/qd.ts": start };
+        const [found] = connectionRecovery.detect(noteApp(files));
+        expect(found?.detail).toBe(
+          isOwn ? undefined : "the code doesn't show which server gets this",
+        );
+        expect(edited(connectionRecovery, files) === code).toBe(!isOwn);
+      }
+    }
   });
 
   it("leaves it where the app's own Socket.IO server gets it too", () => {

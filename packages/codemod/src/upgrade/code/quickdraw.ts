@@ -150,6 +150,8 @@ interface Origin {
   readonly name: string;
   /** The import that brings it, or the whole module that it's a member of, when that leads out of the app. */
   readonly source?: { readonly module: string; readonly at: Node };
+  /** The module that brings the object which has it, `realtime` for `realtime.createServer`, when that leads out of the app. */
+  readonly owner?: string;
 }
 
 /** The member `name` of `owner`: the app's own object or module can have another function under that name. */
@@ -170,7 +172,8 @@ function originOfMember(
     const there = { name, source: { module: whole, at: declaration } };
     return originOfDeclaration(app, own, depth - 1) ?? there;
   }
-  return originOf(app, setTo(optionOf(app, target, name)), depth - 1) ?? { name };
+  const own = originOf(app, setTo(optionOf(app, target, name)), depth - 1);
+  return own ?? (source === undefined ? { name } : { name, owner: source.module });
 }
 
 function originOfDeclaration(
@@ -277,6 +280,17 @@ export function serverCalls(
       return from === undefined || (!isStranger(from) && ["services", ...asked].some(isGiven));
     })
     .map(({ call }) => call);
+}
+
+/**
+ * Whether the function that `call` calls, or the object that has it, comes from another
+ * package, or through a path of the app's that this can't follow. Whose it is stays open then.
+ */
+export function isFromOutside(app: UpgradeApp, call: CallExpression): boolean {
+  const callee = call.getExpression();
+  const origin = originOf(app, callee);
+  const from = origin?.source?.module ?? origin?.owner ?? packageOf(app, callee);
+  return from !== undefined && !isCore(from);
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */
