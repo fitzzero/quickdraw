@@ -11,7 +11,16 @@ import type { UpgradeApp } from "../app";
 import { kitMethodIn, kitMethodOf } from "../code/kits";
 import { coreName, propertiesCalled } from "../code/quickdraw";
 import { definedIn, membersOf, servicesOf } from "../code/services";
-import { optionIn, plain, setTo, textOf, valueOf, writtenValue } from "../code/values";
+import {
+  isWhole,
+  type Option,
+  optionIn,
+  plain,
+  setTo,
+  textOf,
+  valueOf,
+  writtenValue,
+} from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The methods that answer each caller with what that caller may see. */
@@ -76,6 +85,11 @@ function sharedMethods(app: UpgradeApp): Shared[] {
     });
 }
 
+/** Whether an option of a kit's method is as the kit made it: the code shows nobody else who may set it. */
+function isAsMade(app: UpgradeApp, option: Option): boolean {
+  return option.state === "hidden" && option.by.every((it) => kitMethodOf(app, it) !== undefined);
+}
+
 /** The kits' methods in services whose `share` isn't written beside them, or can't be read there. */
 function sharedElsewhere(app: UpgradeApp): Finding[] {
   return servicesOf(app)
@@ -85,18 +99,22 @@ function sharedElsewhere(app: UpgradeApp): Finding[] {
       const method = kitMethodIn(app, member)?.name;
       const detail = method === undefined ? undefined : refusalOf(method);
       const share = optionIn(app, member, "share");
-      const mode = textOf(app, setTo(share));
+      const isVarying = share.state === "there" && share.isVarying === true;
+      const mode = isVarying ? undefined : textOf(app, setTo(share));
       if (detail === undefined || mode === "caller" || share.state === "missing") {
         return [];
       }
-      if (share.state === "there" && mode === "all") {
+      if (share.state === "there" && mode === "all" && isWhole(share)) {
         const isBeside = share.node.getParent() === valueOf(app, value);
-        return isBeside ? [] : [app.at(node, `${detail}; it comes from what is spread here`)];
+        // It's the kit's handler that the server refuses.
+        const why = isAsMade(app, optionIn(app, member, "handler"))
+          ? "; it comes from what is spread here"
+          : ", if its `handler` is still the kit's";
+        return isBeside ? [] : [app.at(node, `${detail}${why}`)];
       }
       // What a kit makes has no `share` that it would refuse.
-      const isKits = share.state === "hidden" && share.by.every((it) => kitMethodOf(app, it));
       const doubt = `${detail}, if its \`share\` is \`"all"\`: the code doesn't show that`;
-      return isKits ? [] : [app.at(node, doubt)];
+      return isAsMade(app, share) ? [] : [app.at(node, doubt)];
     });
 }
 

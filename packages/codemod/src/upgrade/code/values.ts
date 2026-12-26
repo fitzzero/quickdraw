@@ -39,7 +39,15 @@ import {
   writtenValue,
 } from "./syntax";
 
-export { type Entered, onEveryPath, type Option, placeOf, type Setting, setTo } from "./option";
+export {
+  type Entered,
+  isWhole,
+  onEveryPath,
+  type Option,
+  placeOf,
+  type Setting,
+  setTo,
+} from "./option";
 export {
   isAnyFunction,
   isFunction,

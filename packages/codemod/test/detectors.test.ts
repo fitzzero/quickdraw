@@ -2786,6 +2786,31 @@ qd.defineService(taskContract, {
     );
   });
 
+  it("isn't sure about a method with a handler of its own, or a `share` under a condition", () => {
+    expectPlaces(
+      kitShareAll,
+      `import { crud } from "@fitzzero/quickdraw-core/server";
+import { taskContract } from "@project/shared";
+const kit = crud.handlers(taskContract, { access });
+const lasting = { share: "all", ttlMs: 5_000 } as const;
+const handler = async () => ({ items: [], nextCursor: null });
+const logged = (method) => ({ ...method, ...lasting, handler: (args) => method.handler(args) });
+qd.defineService(taskContract, {
+  methods: {
+    list: { ...kit.list, ...lasting, handler }, // here: on \`list\`, if its \`handler\` is still the kit's
+    getMany: { ...kit.getMany, handler, ...lasting }, // here: on \`getMany\`, if its \`handler\`
+    search: logged(kit.list), // here: on \`list\`, if its \`handler\`
+    board: { handler, ...kit.list, ...lasting }, // here: on \`list\`, if its \`handler\`
+    cards: { ...kit.list, ...(isLive ? lasting : {}) }, // here: on \`list\`, if its \`share\` is
+    count: { ...kit.list, ...(isLive ? { share: "caller" } : lasting) }, // here: if its \`share\` is
+    recent: { ...kit.list, ...(isLive ? { share: "caller" } : {}) },
+    first: { ...kit.get, ...lasting, handler },
+  },
+});
+`,
+    );
+  });
+
   it("writes `caller` there and nowhere else", () => {
     const shares = [...edited(kitShareAll, methods).matchAll(/share: ("\w+")/gu)].map(
       (match) => match[1],
