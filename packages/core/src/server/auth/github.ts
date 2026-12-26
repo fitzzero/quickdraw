@@ -5,7 +5,7 @@
 // `user:email` (or `user`) scope may read. GitHub's REST API also asks every
 // request for its media type and a `User-Agent`.
 
-import type { OAuthProvider } from "./oauth";
+import { requestProvider, type OAuthProvider } from "./oauth";
 
 /**
  * GitHub user information: what `GET https://api.github.com/user` answers,
@@ -93,19 +93,23 @@ export const githubProvider: OAuthProvider<GitHubUser> = {
  * The user's email addresses, from `GET https://api.github.com/user/emails`,
  * read with an access token that has the `user:email` (or `user`) scope, or
  * a GitHub App's with its "Email addresses" permission. Throws when GitHub
- * refuses the request or answers something that is not a list; an entry
- * without an address is skipped, and only `verified: true` counts as
- * verified.
+ * refuses the request, answers something that is not a list, or does not
+ * answer within 10 seconds; an entry without an address is skipped, and only
+ * `verified: true` counts as verified.
  */
 export async function fetchGitHubEmails(accessToken: string): Promise<readonly GitHubEmail[]> {
-  const response = await fetch(GITHUB_EMAILS_URL, {
-    headers: { ...GITHUB_API_HEADERS, Authorization: `Bearer ${accessToken}` },
-  });
-  if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`GitHub's email list failed: HTTP ${response.status} ${error}`);
-  }
-  const data: unknown = await response.json();
+  const data = await requestProvider(
+    githubProvider.name,
+    GITHUB_EMAILS_URL,
+    { headers: { ...GITHUB_API_HEADERS, Authorization: `Bearer ${accessToken}` } },
+    async (response): Promise<unknown> => {
+      if (!response.ok) {
+        const error = await response.text();
+        throw new Error(`GitHub's email list failed: HTTP ${response.status} ${error}`);
+      }
+      return response.json();
+    },
+  );
   if (!Array.isArray(data)) {
     throw new Error("GitHub's email list is not a list");
   }

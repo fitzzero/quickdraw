@@ -1,0 +1,10 @@
+{
+  "version": 2,
+  "files": {
+    "apps/web/src/columns.ts": {
+      "eslint-plugin-import(max-dependencies)": {
+        "ad213f70c211a7b1": 1
+      }
+    }
+  }
+}

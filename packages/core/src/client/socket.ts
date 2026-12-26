@@ -34,7 +34,10 @@ import type { QuickdrawError } from "../protocol/errors";
 import { createJsonParser } from "../protocol/parser";
 import { PROTOCOL_VERSION, type HelloFrame } from "../protocol/version";
 import { QUICKDRAW_VERSION } from "../version";
+import { receiveInTurns } from "./received";
 import { notifyEach } from "./watch";
+
+export { receivedOf } from "./received";
 
 /** The client's Socket.IO socket, typed with the v5 frames. */
 export type QuickdrawSocket = Socket<ServerToClientEvents, ClientToServerEvents>;
@@ -84,7 +87,7 @@ export function createSocket(
   credentials: () => Readonly<Record<string, unknown>>,
 ): QuickdrawSocket {
   refuseRetries(settings.socketOptions);
-  return io(settings.url, {
+  const socket: QuickdrawSocket = io(settings.url, {
     forceNew: true,
     withCredentials: true,
     transports: ["websocket", "polling"],
@@ -96,6 +99,8 @@ export function createSocket(
       send({ ...credentials(), qd: { protocol: PROTOCOL_VERSION, client: QUICKDRAW_VERSION } });
     },
   });
+  receiveInTurns(socket);
+  return socket;
 }
 
 /** An acknowledgement as Socket.IO keeps it: `withError` when it takes an error first (`timeout`). */

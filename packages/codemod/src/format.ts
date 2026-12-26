@@ -4,9 +4,9 @@
 // formatter is the first of oxfmt, prettier and Biome the root package.json
 // depends on (or its `format` script calls) whose binary is installed.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { type Call, call } from "./call";
 
 /** What formatting the files a run wrote did. */
 export interface FormatResult {
@@ -138,7 +138,7 @@ export function findFormatter(root: string, options: FormatterOptions = {}): For
       continue;
     }
     const run = (args: readonly string[], files: readonly string[]): Call =>
-      spawn(bin, root, args, files);
+      call(bin, [...args, ...files], root);
     const different = (batch: readonly string[]): readonly string[] | Call =>
       listDifferent(known, run, batch);
     return {
@@ -151,15 +151,15 @@ export function findFormatter(root: string, options: FormatterOptions = {}): For
         const unformatted = new Set<string>();
         const output: string[] = [];
         let status = 0;
-        const leave = (batch: readonly string[], call?: Call): void => {
+        const leave = (batch: readonly string[], failed?: Call): void => {
           for (const file of batch) {
             unformatted.add(file);
           }
           if (status === 0) {
-            status = call?.status ?? 1;
+            status = failed?.status ?? 1;
           }
-          if (call !== undefined && call.output !== "") {
-            output.push(call.output);
+          if (failed !== undefined && failed.output !== "") {
+            output.push(failed.output);
           }
         };
         for (const batch of batches(wanted, options.batch)) {
@@ -195,28 +195,6 @@ export function findFormatter(root: string, options: FormatterOptions = {}): For
     };
   }
   return undefined;
-}
-
-interface Call {
-  readonly status: number;
-  readonly stdout: string;
-  readonly output: string;
-}
-
-function spawn(bin: string, root: string, args: readonly string[], files: readonly string[]): Call {
-  const result = spawnSync(bin, [...args, ...files], {
-    cwd: root,
-    encoding: "utf8",
-    maxBuffer: 1024 ** 3,
-  });
-  const stdout = typeof result.stdout === "string" ? result.stdout : "";
-  return {
-    status: result.error === undefined ? (result.status ?? 1) : 1,
-    stdout,
-    output: [stdout, result.stderr, result.error?.message]
-      .filter((text): text is string => typeof text === "string" && text.trim() !== "")
-      .join("\n"),
-  };
 }
 
 /** The files of `batch` the formatter would change, or the call that failed. */

@@ -1,0 +1,74 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "v5-app",
+      "devDependencies": {
+        "@fitzzero/quickdraw-lint": "^5.1.2",
+        "@fitzzero/quickdraw-skills": "^5.1.2",
+        "oxfmt": "^0.37.0",
+      },
+    },
+    "apps/api": {
+      "name": "@project/api",
+      "version": "5.1.2",
+      "dependencies": {
+        "@fitzzero/quickdraw-core": "5.1.2",
+        "@project/shared": "workspace:*",
+        "socket.io-parser": "^4.2.4",
+      },
+    },
+    "apps/web": {
+      "name": "@project/web",
+      "dependencies": {
+        "@fitzzero/quickdraw-core": "~5.1.2",
+        "@project/shared": "workspace:*",
+        "react": "^19.0.0",
+      },
+    },
+    "packages/shared": {
+      "name": "@project/shared",
+      "dependencies": {
+        "@fitzzero/quickdraw-core": "^5.1.2",
+        "zod": "^4.2.0",
+      },
+    },
+    "packages/ui": {
+      "name": "@project/ui",
+    },
+    "scripts/seed": {
+      "name": "@project/seed",
+      "devDependencies": {
+        "@fitzzero/quickdraw-core": "^5.1.2",
+      },
+    },
+  },
+  "packages": {
+    "@fitzzero/quickdraw-core": ["@fitzzero/quickdraw-core@5.1.2", "", { "dependencies": { "jose": "^6.0.0", "socket.io-parser": "^4.2.4" }, "peerDependencies": { "@electric-sql/pglite": "^0.3.16 || ^0.4.0 || ^0.5.0", "@opentelemetry/api": "^1.7.0", "@prisma/client": "^7.0.0", "@socket.io/redis-adapter": "^8.0.0", "@tanstack/react-query": "^5.20.0", "@testing-library/react": "^16.0.0", "express": "^4.18.0 || ^5.0.0", "express-rate-limit": "^8.0.0", "pg": "^8.13.0", "react": "^19.0.0", "redis": "^4.6.0 || ^5.0.0 || ^6.0.0", "socket.io": "^4.8.0", "socket.io-client": "^4.8.0", "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["@electric-sql/pglite", "@opentelemetry/api", "@prisma/client", "@socket.io/redis-adapter", "@tanstack/react-query", "@testing-library/react", "express", "express-rate-limit", "pg", "react", "redis", "socket.io", "socket.io-client", "zod"], "bin": { "quickdraw-docs": "dist/cli/quickdraw-docs.js" } }, "sha512-WHcGyWswQc//Bv297ba7TRnQ17gI+FMzJFJdBeYV2q+P0dFQ3e96nbubcmSEvJg5PlMsdIXXuWZVqk2jfzboLg=="],
+
+    "@fitzzero/quickdraw-lint": ["@fitzzero/quickdraw-lint@5.1.2", "", { "peerDependencies": { "oxlint": "^1.52.0" }, "bin": { "quickdraw-lint": "bin/quickdraw-lint.mjs" } }, "sha512-Az/GhFINZa+ab3zvMf/i41F28Aw8geijAns+gzr9zeV4mx42W3HLDW5/Enfrg5e6qoBd7VEQOyivTtF5qjlI/Q=="],
+
+    "@fitzzero/quickdraw-skills": ["@fitzzero/quickdraw-skills@5.1.2", "", { "bin": { "quickdraw-skills": "bin/cli.mjs" } }, "sha512-R1UOljuPfqM1FBMIxhL885ri+fX+D1I7xxVpnUCfgBhniVRVEnkmgvz2nFhx+FXFGYS2f7/n6WVPv9D/YoXtsw=="],
+
+    "@project/api": ["@project/api@workspace:apps/api"],
+
+    "@project/seed": ["@project/seed@workspace:scripts/seed"],
+
+    "@project/shared": ["@project/shared@workspace:packages/shared"],
+
+    "@project/ui": ["@project/ui@workspace:packages/ui"],
+
+    "@project/web": ["@project/web@workspace:apps/web"],
+
+    "jose": ["jose@6.3.1", "", {}, "sha512-mk93iX+xGxYGLrE4ClUZQ7ejfBIr6BO8ZZJ0/sFHlMAA1lJJRkVTN1eOOf+OWHvX6d0yEAixxyPOE7P6oZhOEg=="],
+
+    "oxfmt": ["oxfmt@0.37.0", "", { "bin": { "oxfmt": "bin/oxfmt" } }, "sha512-Kd47gakZAU/i9KkXv3F0EDRoMvSso9O5966kflf9zYto0oZ0NN+Fh5vKKrLwp2Mkt0efYBk5LjCAS0BNC0y0eQ=="],
+
+    "react": ["react@19.3.1", "", {}, "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw=="],
+
+    "socket.io-parser": ["socket.io-parser@4.2.8", "", { "dependencies": { "@socket.io/component-emitter": "~3.1.0", "debug": "~4.4.1" } }, "sha512-MaEK2iu9n/P98lbHyfUbP5nOHpHjH263/awehFrMBuWGFtyc9p+UkdNDZ0/lk+YAJQQC10832Kn3KG2DXyGvwg=="],
+
+    "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
+  }
+}

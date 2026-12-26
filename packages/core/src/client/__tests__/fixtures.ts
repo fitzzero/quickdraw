@@ -185,3 +185,55 @@ export function outgoing(connection: QuickdrawConnection): unknown[][] {
 export async function until(predicate: () => boolean, timeout = 5000): Promise<void> {
   await vi.waitFor(() => expect(predicate()).toBe(true), { timeout });
 }
+
+/** What the engine under a server's socket has that `holdOutput` works with. */
+interface ServerEngine {
+  readonly writeBuffer: readonly unknown[];
+  flush(): void;
+  readonly transport: {
+    /** The WebSocket transport's `ws` socket, over its TCP one. */
+    readonly socket?: { readonly _socket?: { cork(): void; uncork(): void } };
+  };
+}
+
+/**
+ * Holds everything the server sends socket `socketId` from now on. `queued`
+ * resolves once `count` packets wait, and `release` sends them together, so
+ * the client gets them in one read: over a WebSocket in one TCP chunk, over
+ * polling in one response.
+ */
+export function holdOutput(
+  app: Pick<TestApp, "server">,
+  socketId: string,
+): { queued(count: number): Promise<void>; release(): void } {
+  const socket = app.server.io.sockets.sockets.get(socketId);
+  if (socket === undefined) {
+    throw new Error(`the server has no socket ${socketId}`);
+  }
+  const engine = socket.conn as unknown as ServerEngine;
+  // In front of the engine's own `flush`, until `release` deletes it.
+  Object.defineProperty(engine, "flush", { configurable: true, value: () => undefined });
+  return {
+    queued: (count) => until(() => engine.writeBuffer.length >= count),
+    release() {
+      Reflect.deleteProperty(engine, "flush");
+      const tcp = engine.transport.socket?._socket;
+      tcp?.cork();
+      engine.flush();
+      tcp?.uncork();
+    },
+  };
+}
+
+/**
+ * Gives `connection` Socket.IO packets as one read of its socket does:
+ * several messages in one synchronous loop, as `ws` hands over one TCP chunk.
+ */
+export function feed(connection: QuickdrawConnection, ...packets: string[]): void {
+  const { transport } = connection.socket.io.engine as unknown as {
+    readonly transport: { onData(data: string): void };
+  };
+  for (const packet of packets) {
+    transport.onData(`4${packet}`);
+  }
+}

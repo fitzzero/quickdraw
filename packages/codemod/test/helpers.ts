@@ -19,8 +19,13 @@ import { fileURLToPath } from "node:url";
 import { Node, Project } from "ts-morph";
 import { MARKER } from "../src/markers";
 
-/** The 4.1 fixture app, its expected output, and where the copies go. */
+/**
+ * The 4.1 fixture app, its expected output, the 5.x one, what a person changes in that
+ * one after an upgrade, and where the copies go.
+ */
 export const FIXTURE = fileURLToPath(new URL("fixtures/v4-app", import.meta.url));
+export const FIXTURE_V5 = fileURLToPath(new URL("fixtures/v5-app", import.meta.url));
+export const DONE_V5 = fileURLToPath(new URL("fixtures/v5-app.done", import.meta.url));
 export const EXPECTED = fileURLToPath(new URL("fixtures/v4-app.expected", import.meta.url));
 export const PACKAGE = fileURLToPath(new URL("..", import.meta.url));
 export const REPO = join(PACKAGE, "..", "..");
@@ -28,13 +33,13 @@ const OUTPUT = join(PACKAGE, ".test-output");
 
 let copies = 0;
 
-/** A fresh copy of the fixture app; removed again by `removeCopies`. */
-export function copyFixture(label: string): string {
+/** A fresh copy of a fixture app (the 4.1 one); removed again by `removeCopies`. */
+export function copyFixture(label: string, fixture = FIXTURE): string {
   copies += 1;
   const target = join(OUTPUT, `${label}-${String(process.pid)}-${String(copies)}`);
   rmSync(target, { recursive: true, force: true });
   mkdirSync(OUTPUT, { recursive: true });
-  cpSync(FIXTURE, target, { recursive: true });
+  cpSync(fixture, target, { recursive: true });
   return target;
 }
 

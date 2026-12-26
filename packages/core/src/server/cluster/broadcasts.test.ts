@@ -2,11 +2,13 @@
 // behind the Redis adapter: they wait for every node's answer while every
 // node answers, never while the publishing client is not connected, and
 // after one broadcast went unanswered not until a probe is answered again
-// (one error, one info). Their run against a real Valkey is the cluster
-// project's (`test/cluster/broadcasts.test.ts`).
+// (one error, one info). One the adapter counted no node for goes out again,
+// unanswered, and the first ones wait for the node's own subscription. Their
+// run against a real Valkey is the cluster project's
+// (`test/cluster/broadcasts.test.ts`).
 
 import { afterEach, describe, expect, it } from "vitest";
-import { beforeAnyTimer, captureLogger, tick } from "../__tests__/fixtures";
+import { beforeAnyTimer, captureLogger, deferred, tick } from "../__tests__/fixtures";
 import type { QuickdrawIo } from "../transports/types";
 import { answerProbes, createClusterBroadcasts, PROBE_EVENT } from "./broadcasts";
 
@@ -18,8 +20,13 @@ function never(): Promise<never> {
 }
 
 /** A server whose publishing client and answering nodes the test sets. */
-function fakeServer() {
-  const state = { ready: true, answering: true };
+function fakeServer(subClient?: object) {
+  const state = {
+    ready: true,
+    answering: true,
+    /** What the nodes the adapter counted answered; none, when it counted no other node. */
+    answers: [true] as unknown[],
+  };
   const sent: { readonly event: unknown; readonly answered: boolean }[] = [];
   /** What each send carried: the event and its arguments. */
   const payloads: unknown[][] = [];
@@ -27,6 +34,7 @@ function fakeServer() {
   const io = {
     sockets: {
       adapter: {
+        subClient,
         pubClient: {
           sendCommand: () => Promise.resolve(null),
           get isReady() {
@@ -43,7 +51,7 @@ function fakeServer() {
     serverSideEmitWithAck(event: string, ...args: unknown[]) {
       sent.push({ event, answered: true });
       payloads.push([event, ...args]);
-      return state.answering ? Promise.resolve([]) : never();
+      return state.answering ? Promise.resolve(state.answers) : never();
     },
     on(event: string, listener: (...args: unknown[]) => void) {
       listeners.set(event, listener);
@@ -101,6 +109,59 @@ describe("a node's answered broadcasts", () => {
     expect(logger.entries).toEqual([]);
   });
 
+  it("go out again, unanswered, when the adapter counted no other node, without waiting", async () => {
+    const { io, state, sent, payloads } = fakeServer();
+    state.answers = [];
+    const { broadcasts, logger } = broadcastsOf(io);
+    expect(
+      await beforeAnyTimer(broadcasts.broadcast("quickdraw:access-changed", { id: "p1" })),
+    ).toBe(undefined);
+    expect(sent).toEqual([
+      { event: "quickdraw:access-changed", answered: true },
+      { event: "quickdraw:access-changed", answered: false },
+    ]);
+    expect(payloads[1]).toEqual(payloads[0]);
+    // A node that is alone is not one that failed to answer.
+    expect(broadcasts.degraded()).toBe(false);
+    expect(logger.entries).toEqual([]);
+  });
+
+  it("go out again also when the adapter says it counted no other node after the deadline", async () => {
+    const { io, sent } = fakeServer();
+    const late = deferred<unknown[]>();
+    (io as { serverSideEmitWithAck: unknown }).serverSideEmitWithAck = () => late.promise;
+    const { broadcasts } = broadcastsOf(io);
+    await broadcasts.broadcast("quickdraw:access-changed", {});
+    expect(broadcasts.degraded()).toBe(true);
+    expect(sent.filter(({ event }) => event !== PROBE_EVENT)).toEqual([]);
+    late.resolve([]);
+    await tick();
+    expect(sent.filter(({ event }) => event !== PROBE_EVENT)).toEqual([
+      { event: "quickdraw:access-changed", answered: false },
+    ]);
+  });
+
+  it("wait for the node's own subscription right after a start, then go out at once", async () => {
+    const pong = deferred<string>();
+    let pings = 0;
+    const { io, sent } = fakeServer({
+      ping: () => {
+        pings += 1;
+        return pong.promise;
+      },
+    });
+    const { broadcasts } = broadcastsOf(io);
+    const first = broadcasts.broadcast("quickdraw:access-changed", { n: 1 });
+    await tick();
+    expect(sent).toEqual([]);
+    pong.resolve("PONG");
+    await first;
+    expect(sent).toEqual([{ event: "quickdraw:access-changed", answered: true }]);
+    void broadcasts.broadcast("quickdraw:access-changed", { n: 2 });
+    expect(sent).toHaveLength(2);
+    expect(pings).toBe(1);
+  });
+
   it("do not wait while the publishing client is not connected", async () => {
     const { io, state, sent } = fakeServer();
     state.ready = false;
@@ -114,6 +175,23 @@ describe("a node's answered broadcasts", () => {
     // Not connected is not a node that failed to answer: nothing is degraded or logged.
     expect(broadcasts.degraded()).toBe(false);
     expect(logger.entries).toEqual([]);
+  });
+
+  it("do not wait for the node's own subscription either while the publishing client is not connected", async () => {
+    let pings = 0;
+    const { io, state, sent } = fakeServer({
+      ping: () => {
+        pings += 1;
+        return never();
+      },
+    });
+    state.ready = false;
+    const { broadcasts } = broadcastsOf(io);
+    expect(await beforeAnyTimer(broadcasts.broadcast("quickdraw:access-changed", {}))).toBe(
+      undefined,
+    );
+    expect(sent).toEqual([{ event: "quickdraw:access-changed", answered: false }]);
+    expect(pings).toBe(0);
   });
 
   it("stop waiting after one went unanswered, until every node answers a probe", async () => {

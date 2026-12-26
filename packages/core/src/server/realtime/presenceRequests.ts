@@ -13,6 +13,15 @@
 // trailing request every caller that arrives meanwhile shares, sent once the
 // one in flight settles, so no caller gets an answer read before it asked.
 //
+// The Redis adapter waits for as many answers as Valkey counts subscribers,
+// less one for this node. Right after a node's start its own subscription may
+// not be counted yet, and the one taken off would be another node, whose users
+// and sockets would be missing. So the first requests wait until it is there
+// (`../cluster/acks.ts`), at most `cluster.timeoutMs`; after that
+// a request goes out in the tick it is made in. A subscription that drops
+// later is not waited for: the other nodes' answers come over it too, so
+// until it is back a read counts this node alone.
+//
 // A stream's subscriber count (`StreamHandle.subscribers`) asks the same
 // way with `{ sockets }`, a stream room, answered with how many of that
 // node's sockets are in it: one number per node crosses Valkey, never a
@@ -32,14 +41,20 @@
 // nothing from the others. Either way it
 // warns how many nodes answered, at most once every 10 minutes for
 // presence and once for counts, and never throws: a job that counts to skip
-// work counts again on its next round. A node of a version before 5.1.1
+// work counts again on its next round. A node of a version before 5.1.2
 // does not know the event and never answers, so during a rolling deploy
-// from one its users are missing from presence until it is replaced (5.1.1
-// to 5.1.3 read every node's sockets for 30 s instead, which threw after
+// from one its users are missing from presence until it is replaced (5.1.2
+// and 5.1.3 read every node's sockets for 30 s instead, which threw after
 // the adapter's timeout while a node stayed frozen).
 
 import { STREAM_ROOM_PREFIX, userRoom } from "../../contract/names";
-import { answersOf, requestDeadlineOf, within } from "../cluster/acks";
+import {
+  answersOf,
+  DEFAULT_CLUSTER_TIMEOUT_MS,
+  ownSubscription,
+  requestDeadlineOf,
+  within,
+} from "../cluster/acks";
 import { onNodeEvent, tagged } from "../cluster/deployment";
 import type { Hub } from "../emit/hub";
 import type { QuickdrawIo } from "../transports/types";
@@ -170,8 +185,16 @@ interface Answered {
   readonly error?: unknown;
 }
 
-/** Asks the other nodes with `payload`, tagged with this server's deployment, and keeps what they answered. */
+/**
+ * Asks the other nodes with `payload`, tagged with this server's deployment,
+ * and keeps what they answered. Right after a start it first waits for this
+ * node's own subscription; from then on it asks in the same tick.
+ */
 async function askNodes(hub: Hub, io: QuickdrawIo, payload: object): Promise<Answered> {
+  const subscribing = ownSubscription(io, hub.cluster?.timeoutMs ?? DEFAULT_CLUSTER_TIMEOUT_MS);
+  if (subscribing !== undefined) {
+    await subscribing;
+  }
   try {
     const answers: unknown = await within(
       io.serverSideEmitWithAck(PRESENCE_EVENT, tagged(io, payload)),
@@ -202,7 +225,7 @@ function warnUnanswered(
     warnedAt = at;
     const count = Array.isArray(answers) ? answers.length : 0;
     hub.logger.warn(
-      `A node did not answer ${what} in time: ${count} other ${count === 1 ? "node" : "nodes"} answered, and ${holds} (a node that stopped answering, a node of a quickdraw version before 5.1.1 during a rolling deploy, or an adapter that does not answer server-side events)`,
+      `A node did not answer ${what} in time: ${count} other ${count === 1 ? "node" : "nodes"} answered, and ${holds} (a node that stopped answering, a node of a quickdraw version before 5.1.2 during a rolling deploy, or an adapter that does not answer server-side events)`,
       {
         category: "quickdraw.presence",
         answered: count,

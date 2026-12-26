@@ -874,7 +874,12 @@ export const taskService = qd.defineService(task, {
   an in-process caller (`qd.caller`) at its first call. With
   `auth.serviceAccessSource: { model: "user", column: "serviceAccess" }`, a
   tracked write to that column refreshes the user's open sockets
-  (`qd:access`), and in-process callers load the grants again.
+  (`qd:access`), and in-process callers load the grants again. A socket that
+  connects while its user's grants change can load them twice, and behind a
+  cluster adapter every node with a socket of the user loads them after a
+  change: pass `loadServiceAccess` on every node, and let it read the
+  database that takes the writes ([docs/deploying.md](docs/deploying.md),
+  "What holds across nodes").
 - Policies: `owner(field)`, `jsonAcl(field, { owner? })`,
   `members({ model, entry, user, level, levels? })`, `inherit({ from, via })`,
   `anyOf(...)`, `resolver({ levelsFor, where?, reads })` and `everyone(level)`
@@ -3342,7 +3347,10 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   a refusal stands until the next hello or `retry()` (which runs the call
   again at once on the current socket, and does nothing while there is
   none or `enabled` is false), `RATE_LIMITED` is tried again after its
-  backoff, and it never leaves the room itself.
+  backoff, and it never leaves the room itself. `onJoined` runs before the
+  handlers of the events that arrived after the join's answer, so a list
+  that `onJoined` sets and each event replaces stays at the newest. A list
+  that an effect copies from `data` has no such order.
   `connection.onHello(listener)` is the same hook without React.
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms
@@ -4031,6 +4039,15 @@ nothing is cached:
   refuses a bad or used code with HTTP 200 and an `error`, which
   `exchangeOAuthCode` takes for a failed exchange (it refuses any token
   response without an `access_token`).
+- Each request a sign-in makes to Google, Discord or GitHub ends after 10
+  seconds at the latest, its body included: the sign-in lands with
+  `?error=failed`, and the log says which provider did not answer. A sign-in
+  makes two requests, with GitHub three, so a person waits on the provider
+  for 20 seconds at most, 30 with GitHub. `exchangeOAuthCode` and
+  `fetchGitHubEmails` keep the same limit; an app's own provider whose
+  `profile` calls `fetch` itself sets its own. On Node 26, run 26.15 or
+  newer: earlier ones keep sending requests over an HTTP/2 connection that
+  died silently for as long as new ones keep coming, so sign-ins keep failing.
 - A guest's `createUser` may return `{ userId, name }` when the name it gave
   differs from the one asked (a numbered one after a collision), and the
   route answers it; `guest({ createUser, token: true })` also answers the
@@ -5188,6 +5205,27 @@ guidance:
   },
 }
 ```
+
+## Upgrading
+
+`quickdraw-codemod upgrade` moves an app from one 5.x version to another. It sets
+the version in every `package.json`, installs it, links the skills and generates
+the API docs again. Then it prints what an app may have to do for the versions in
+between, but only what touches this one, with file and line:
+
+```bash
+bunx @fitzzero/quickdraw-codemod@latest upgrade .
+```
+
+`--dry-run` shows all of it first and writes nothing. A patch release changes
+nothing for an app. What a minor changes stands under "Behavior changes" in the
+[changelog](CHANGELOG.md). The command's options and exit codes are in
+[its README](packages/codemod/README.md).
+
+An app can also get every release as a pull request, with the upgrade already done,
+from a workflow that runs once a day. The `quickdraw-upgrade` skill of
+[`@fitzzero/quickdraw-skills`](packages/skills) says how to install it, and what to do
+when such a pull request leaves something by hand.
 
 ## Migrating from 4.x
 

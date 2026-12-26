@@ -83,7 +83,7 @@ Give each deployment (production, staging, a preview) its own Valkey, or its
 own `cluster.keyPrefix` and adapter key. Valkey's pub/sub is shared across
 its databases, so `db` separates nothing: two deployments on one Valkey whose
 adapters share channels hear each other's server-to-server events.
-Up to 5.1.0 every node applied them, whoever sent them: another deployment's
+Up to 5.1.1 every node applied them, whoever sent them: another deployment's
 reloaded grants reached this deployment's sockets (a user made `Admin` on
 staging was `Admin` in production until their socket reconnected), and its
 disconnects, stream items, room removals and access changes acted here too.
@@ -115,7 +115,7 @@ everywhere, presence). Pass `keyPrefix: "socket.io"` to `setupRedisAdapter`
 for that deploy, and move to the new key in a deploy that replaces every
 node at once. The counter key `{keyPrefix}:rev` does not change, so
 revisions stay one order across the deploy. A node of a version before
-5.1.1 never answers a presence request: while one is up, a presence read
+5.1.2 never answers a presence request: while one is up, a presence read
 across nodes waits for its deadline and counts the other nodes' answers, so
 that node's users are missing from presence until it is replaced ("When a
 node stops answering"). Behind an adapter that has no request timeout to
@@ -172,6 +172,18 @@ until it is replaced.
   deleted row's subscribers on any node get its removal, and a row created
   again with a deleted row's id is authorized again before its first frame.
   The wait is bounded and fails open: see "When a node stops answering".
+- **Each node reads a user's grants itself.** When a node reloads a user's
+  grants (`access.refresh`, a tracked write to `auth.serviceAccessSource`),
+  every other node with a socket of that user takes away at once what the
+  reloaded grants lack, and calls `auth.loadServiceAccess` for the rest. So
+  each node ends with the newest stored grants, whatever order the messages
+  arrive in. Pass `auth.loadServiceAccess` on every node. It must read the
+  database that takes the writes: no copy of it that can lag (a read
+  replica), no cache, and no answer shared with a query that was already on
+  its way. On a single server, too, it mustn't answer from a cache, which can
+  give a grant back that was just taken away. When it fails on a node, that
+  node logs an error, and its sockets of the user get no new grant until the
+  grants are reloaded or the sockets reconnect.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a
@@ -281,6 +293,14 @@ statements and bytes) and the split end-to-end suite:
   round trips and the slowest node's re-resolution, at most
   `cluster.timeoutMs`. The wait is in line with the node's flushes, which run
   one after another: every flush behind it waits too;
+- reloaded grants cost one `auth.loadServiceAccess` more on each node that
+  has a socket of the user. A grant that is taken away is answered before
+  that read. One that is given is answered after it, so a slow read holds up
+  the writer too, up to `cluster.timeoutMs`; the writer then logs that a node
+  did not answer ("When a node stops answering"). One that is given also has
+  that node resolve the user's subscriptions twice, before the read and after
+  it, and the user's pages there hear of it twice (`qd:access`), so they can
+  refetch their queries twice;
 - a collection resume (`qd:col:sub` with `since`) always reads a page, and
   "not modified" comes from `versionColumn` only: a process's change log and
   delta buffer see its own flushes;
@@ -296,7 +316,18 @@ statements and bytes) and the split end-to-end suite:
 - a stream's subscriber count (`qd.stream(...).subscribers(scope)`) is one
   request on the same event, each node answering with how many of its
   sockets are in the feed's room: a number per node, never a socket.
-  Concurrent counts of one feed share it, as presence's reads do.
+  Concurrent counts of one feed share it, as presence's reads do;
+- the first presence read, count and access change after a node's start wait
+  until the node's own subscription reached Valkey, usually one round trip and
+  at most `cluster.timeoutMs`: the Redis adapter counts the nodes it waits for
+  there, and would miss one before that. With three nodes or more the first
+  access change can wait twice, for its own subscription and then for the
+  other nodes' answers, each at most `cluster.timeoutMs`. With a cluster
+  client (ioredis's
+  `Cluster`, node-redis's `createCluster`) or another adapter nothing is
+  waited for, so a count right after the start can miss a node;
+- a node that runs alone behind the adapter pays one more publish for each
+  access change, which no other node hears, and does not wait for it.
 
 ## When a node stops answering
 
@@ -351,10 +382,10 @@ that skips idle work counts again on its next round, and the sockets of a
 node that stopped answering get nothing on time anyway.
 
 Presence no longer reads every node's sockets (`fetchSockets`) after a
-request goes unanswered, as 5.1.1 to 5.1.3 did for 30 s at a time: that
+request goes unanswered, as 5.1.2 and 5.1.3 did for 30 s at a time: that
 read waited for every node too, so while a node stayed frozen every
 presence read threw after the adapter's timeout. During a rolling deploy
-from 5.1.0 or earlier, whose nodes never answer a presence request, the
+from 5.1.1 or earlier, whose nodes never answer a presence request, the
 users on those nodes are missing from presence until they are replaced.
 
 ## When Valkey stops answering
@@ -397,6 +428,21 @@ users on those nodes are missing from presence until they are replaced.
   Valkey down nothing comes back, and the read answers with this node's
   own users once its deadline passed. `lastSeen` answers from the node's
   own records.
+- **Only a node's own subscription is away.** The Redis adapter holds two
+  connections, and the one that listens can drop while the one that publishes
+  is up. The node's access changes, reloaded grants and removals from a room
+  still reach every other node. With two nodes they go out without waiting.
+  With three or more the first one waits `cluster.timeoutMs`, because the
+  answers come over the connection that is away. The node then logs "A node
+  did not answer a broadcast in time; ..." and stops waiting ("When a node
+  stops answering") until its subscription is back and every node answers.
+  If the subscription comes back meanwhile, the wait can end one answer
+  early, and a slower node passes updates on until it has applied the change.
+  Sent without waiting, a change does not keep back the updates sent with it:
+  an update written in the same call does reach a person that call removed,
+  and what is sent while Valkey hangs arrives together with the change. Later
+  updates do not reach them. Until the subscription is back, presence reads
+  and counts on that node hold its own users and sockets only.
 
 ## Cloud Run
 

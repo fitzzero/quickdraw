@@ -1,0 +1,7 @@
+{
+	"name": "@project/seed",
+	"private": true,
+	"devDependencies": {
+		"@fitzzero/quickdraw-core": "^5.1.2"
+	}
+}

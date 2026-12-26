@@ -176,6 +176,83 @@ cannot start a second release); it only moves version strings and a changelog
 heading, and the publish job's install and build are the only check it gets
 before npm.
 
+## An upgrade note
+
+`quickdraw-codemod upgrade` reads an app's code and lists every place that has to
+change, with file and line. What it looks for are the upgrade notes in
+`packages/codemod/src/upgrade/notes`. **Whoever changes something for apps writes the
+note too**, because nobody knows better what an app has to do.
+
+End the change's entry in `CHANGELOG.md` with the id of its note:
+
+```md
+- **A `resolver` policy without `reads` warns.** While `NODE_ENV` is ... (note: resolver-reads)
+```
+
+Or, when no code can show that the change is about an app, with the reason:
+
+```md
+- **A slow batch of live updates logs a warning.** A batch whose ... (note: none, only a
+  running server shows a slow batch)
+```
+
+An entry under `### Behavior changes` or `### Breaking changes` that has neither fails
+a test (`packages/codemod/test/notes.test.ts`). The heading that the entry stands
+under is also the only place that says what version the note came with, so the release
+that dates the heading dates the note.
+
+A note is a file with the name of its id, and an item in the list of `notes.ts`. This
+is a whole one:
+
+```ts
+// `resolver({ levelsFor })` without `reads`: no write tells the server to check what
+// it decided again.
+
+import { callsOf, withoutOption } from "../code/quickdraw";
+import type { UpgradeNote } from "../notes";
+
+export const resolverReads: UpgradeNote = {
+  id: "resolver-reads",
+  title: "A `resolver` policy says what its levels depend on",
+  todo: 'Give each one `reads`: the columns and the membership tables that its `levelsFor` reads, or `"none"` when no write changes a level. Without it, a user who loses access keeps the live rows they have open. The server warns about it, and a test app with `strictWarnings` doesn\'t start.',
+  detect: (app) =>
+    withoutOption(app, callsOf(app, "resolver"), 0, "reads", () => "`resolver` without `reads`"),
+};
+```
+
+- **`detect` returns the places.** It has the parsed TypeScript of every package that
+  depends on core (`app.sources`), and the names and the text of all files
+  (`app.files`, `app.read`), for an env file or a config. The app may not compile
+  before its upgrade and may have nothing installed, so there are no types: match on
+  syntax and imports.
+- **`packages/codemod/src/upgrade/code` has what the notes share.** `callsOf` finds the
+  calls of a function of quickdraw's, whatever the app named it. `optionOf` looks for
+  an option through constants, imports, spreads and the app's own functions. It reads
+  what this call gives such a function, and what the code sets on the object later. For
+  an option of an option take `within`, which remembers the call that led there.
+- **Name every place at once.** An error at start-up shows only the first one.
+- **When the code doesn't show enough, name the place and say so in `detail`.** Silence
+  would tell the app that nothing is left. So `optionOf` answers `there`, `missing` or
+  `hidden`. Neither `hidden` nor the `undefined` that `valueOf` gives for what it can't
+  follow means that something isn't there. But a place that needs nothing teaches
+  people to skip the list, so leave out what the code shows to be right.
+- **`fix` makes the edit**, when it's right for every app. A note never writes what
+  decides who may do what: `rowless`, `requires`, `reads` and `editable` are for a
+  person.
+
+It needs three tests: a place in the app `packages/codemod/test/fixtures/v5-app`, the
+same place as it should be in `v5-app.done`, and what is special about it in
+`test/detectors.test.ts`. `bunx vitest run test/notes.test.ts --update` in
+`packages/codemod` writes the report that the first app gets. Read it as the person
+who upgrades. After a change to `code/`, `node scripts/try-history.mjs` (it needs the
+build) runs all notes on the template as it was at 5.0.0, and compares the places with
+those that its upgrade took. With a repository and a commit it tries any other app,
+and prints how often each note came up.
+
+An app's own patch of a quickdraw package (`bun patch`) needs no note.
+`upgrade` lists each one that is bound to another version than the new one, whatever the
+release has in it.
+
 ## Trying a change on the template
 
 CI tries every change to shipped source on an app before it merges. The
@@ -185,24 +262,36 @@ would, installs them in a clone of the template (the public
 `knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
 change that reaches no package, to documents or tests for example, skips it.
 
+The install is what an app runs to try packages that aren't released: the packed
+`quickdraw-codemod upgrade --from <folder>`
+([its README](../packages/codemod/README.md)). The job's log has what it did and
+which upgrade notes it leaves to a person. Such a note doesn't make the job red.
+
 A step is red when it fails twice in a row, so a test that fails by chance does
 not count. A red step then runs in a second clone, with the packages of the
 commit the change goes on. That tells whether this change did it:
 
-| With the change | With its base | An entry for apps | The job                                                                                     |
-| --------------- | ------------- | ----------------- | ------------------------------------------------------------------------------------------- |
-| Red             | Red           | –                 | Passes with a warning: it was red before                                                    |
-| Red             | Green         | Yes               | Passes with a warning that has the entry: the template needs work when it takes the release |
-| Red             | Green         | No                | **Fails**: the change breaks an app and doesn't say so                                      |
+| With the change | With its base | An entry for apps | `upgrade` lists it | The job                                                                                                    |
+| --------------- | ------------- | ----------------- | ------------------ | ---------------------------------------------------------------------------------------------------------- |
+| Red             | Red           | –                 | –                  | Passes with a warning: it was red before                                                                   |
+| Red             | Green         | Yes               | Yes                | Passes with a warning that has the entry and the places: the template needs work when it takes the release |
+| Red             | Green         | Yes               | No                 | **Fails**: an app that upgrades hears that nothing is left, and is broken                                  |
+| Red             | Green         | No                | –                  | **Fails**: the change breaks an app and doesn't say so                                                     |
 
 An entry for apps is one that the change adds, or adds to, under
 `### Behavior changes` or `### Breaking changes`. The size of the next version
 wouldn't do: as soon as one behaviour change waits for its release, the next
 version is a minor, and nothing would ever fail.
 
-**When it fails, the change needs work in an app.** Change it so it doesn't, or
-put it under `### Behavior changes` in `CHANGELOG.md`. What the red steps printed
-is in the job's log. The job's artifact `template-logs` has what every step
+`upgrade` lists it when [an upgrade note](#an-upgrade-note) names a file of the
+template that it doesn't name with the packages of the base, or one more place in the
+same file. A place that only moved isn't new. Neither is a command that failed, which
+stands in the same list.
+
+**When it fails, the change needs work in an app.** Change it so it doesn't. Or put
+it under `### Behavior changes` in `CHANGELOG.md`, with an upgrade note that finds the
+place. A note can name any file of the app, so also one that isn't code. What the red
+steps printed is in the job's log. The job's artifact `template-logs` has what every step
 printed, with the base too.
 
 Two things pass it:
@@ -212,7 +301,7 @@ Two things pass it:
 - **What the template doesn't use or doesn't test.** It is one app.
 
 To run it by hand, use a scratch clone, because the script rewrites the clone's
-manifests, lockfile and generated files:
+manifests, lockfile and generated files, and commits there:
 
 ```bash
 work="$(mktemp -d)"
@@ -223,9 +312,121 @@ bash scripts/try-template.sh "$work/template" "$work/tarballs"
 
 It prints a line for each step, such as `check ok 63` (seconds), and what the steps
 print goes to `$work/tarballs/logs`. After another change, run the last two lines
-again. `bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
+again. What the clone has changed by then becomes a commit there, so an edit of the
+template that you try stays in effect.
+`bash scripts/try-template.sh "$work/template" "$work/tarballs" check` runs
 that step alone. A run takes some minutes and up to 7 GB of memory, so don't start
 two at once.
+
+## From a release to the apps
+
+Nothing here knows the apps. Each one asks for releases itself, once a day, with a
+small workflow of its own that calls
+[`.github/workflows/upgrade-app.yml`](../.github/workflows/upgrade-app.yml). This
+repository is public, so a private app can call it too. The path of a change:
+
+1. It merges into `main`, and the workflow above publishes it to npm.
+2. Within a day an app's workflow runs `quickdraw-codemod upgrade`. When there is a new
+   version, it opens a pull request from `quickdraw/<version>`. The text is what the
+   command did and what it leaves by hand.
+3. It starts the app's CI on that pull request.
+4. When the app asked for it, a patch release merges by itself on a later run, and the
+   app's CI starts on the base branch. Everything else waits for a person.
+
+The caller, `.github/workflows/quickdraw-upgrade.yml` in the app:
+
+```yaml
+name: Quickdraw upgrade
+on:
+  schedule: [{ cron: "17 9 * * *" }]
+  workflow_dispatch:
+    inputs:
+      to: { description: "latest or a version", default: latest }
+jobs:
+  upgrade:
+    permissions: { contents: write, pull-requests: write, actions: write }
+    uses: fitzzero/quickdraw/.github/workflows/upgrade-app.yml@main
+    with:
+      to: ${{ inputs.to || 'latest' }}
+      merge-patches: true
+```
+
+The [`quickdraw-upgrade` skill](../packages/skills/skills/quickdraw-upgrade/SKILL.md)
+goes through the installation and lists all inputs. An app has to know this first:
+
+- **The caller only works from the app's default branch.** GitHub runs a schedule, and
+  shows the "Run workflow" button, only for a file that is there. Where `main` is the
+  default and pull requests go into `dev`, it begins with the app's own next release.
+- **In a public repository GitHub switches a schedule off** after 60 days without
+  activity.
+- **A repository setting has to be on**, and it's off by default: Settings, Actions,
+  General, "Workflow permissions", "Allow GitHub Actions to create and approve pull
+  requests". Without it the job `open` fails, and says so.
+- **The app's CI needs `workflow_dispatch:`.** GitHub holds back the runs of a pull
+  request that a workflow opened until a person approves them. A run that is started
+  with `workflow_dispatch` starts at once, so `open` starts the CI that way. **What
+  the CI binds to `pull_request` is skipped there**, the template's check for new
+  security advisories for example, and what it keeps from pull requests runs.
+- **GitHub doesn't show that run on the pull request, and doesn't count it for required
+  checks.** The text of the pull request links to it and shows how it went. **So in an
+  app whose base branch requires checks nothing merges by itself**: a person has to
+  approve the waiting runs first. Where it has a merge queue, only a person can merge.
+- **A merge by the workflow starts no `on: push` workflow** of the app. `merge` starts
+  the CI on the base branch, because nothing else tests that state.
+
+What the jobs do is in `scripts/upgrade-app*.sh`, and
+`bash scripts/upgrade-app.test.sh` tests them. Four rules hold them together:
+
+- **The job that runs code of packages can only read, and the jobs that can write run
+  none.** `upgrade` hands over a patch. `open` and `merge` use it with git alone, and
+  refuse one that touches `.github/`.
+- **A merge goes by what the run finds itself**: the versions in the lockfiles, the
+  commit that `open` made and nobody changed, that a merge gives exactly what the
+  upgrade gives today and nothing but an upgrade, the runs of the CI, and what people did.
+  The title, the text and labels decide nothing. In every doubt it waits for a person,
+  and the notice of the job `merge` says why.
+- **A person's no stays until a person says yes.** Closing an upgrade pull request, a
+  draft, a review that asks for changes, a push to the branch and a revert are a no.
+  After one, a newer version still gets its pull request, but nothing merges by itself
+  until a person brought the base branch the refused version or a newer one, or took the
+  no back. The base branch has a version when all of its quickdraw packages do, because
+  somebody can take back core alone. GitHub, `bun.lock` and its history have all of it, so
+  the workflow keeps no list. What the workflow closed itself is nobody's no.
+- **`merge-patches` trusts the code that runs in `upgrade`.** Whether something is left
+  to do by hand comes from that job, and so does `bun.lock`. `merge` can't check either.
+  Any other file than those of an upgrade it leaves to a person.
+
+Apps call the workflow at `@main` on purpose: it's as trusted as the packages that it
+installs, and a fix to it reaches every app with the next release.
+
+**npm needs some minutes after a release.** A run in that gap ends red, says so, and
+opens nothing. The next day's run picks the release up. When npm answers with an older
+version than the open pull request has, the run changes nothing.
+
+### How an app tries `dev`
+
+A second caller, with `candidate: true`, packs this repository's `dev` and runs the
+app's own checks with it, as CI does with the template (`scripts/try-template.sh`). It
+opens nothing, and its run is red when a check fails:
+
+```yaml
+name: Quickdraw candidate
+on:
+  schedule: [{ cron: "47 9 * * *" }]
+  workflow_dispatch:
+jobs:
+  try:
+    # The job only reads. GitHub wants the rights of all jobs of the called file.
+    permissions: { contents: write, pull-requests: write, actions: write }
+    uses: fitzzero/quickdraw/.github/workflows/upgrade-app.yml@main
+    with:
+      candidate: true
+      steps: check knip build test
+```
+
+`steps` names those of the four scripts that the app has. A run skips the try when no
+shipped source changed on `dev` since the last one, unless a person started it. A try
+takes some minutes and up to 7 GB of memory.
 
 ## Bringing the release back to `dev`
 

@@ -3,8 +3,9 @@
 // `apps/api` and their web app in `apps/web`, with the Prisma client in
 // `packages/db`; each of these can be moved with an option.
 
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { manifestFiles, manifestOf } from "./workspaces";
 
 /** Where one package of the app lives. */
 export interface PackageDir {
@@ -40,18 +41,6 @@ export interface LayoutOptions {
   readonly dbPackage?: string;
 }
 
-/** A directory's `package.json`, parsed, or `undefined` without one. */
-function manifestOf(dir: string): Record<string, unknown> | undefined {
-  const manifest = join(dir, "package.json");
-  if (!existsSync(manifest)) {
-    return undefined;
-  }
-  const parsed: unknown = JSON.parse(readFileSync(manifest, "utf8"));
-  return typeof parsed === "object" && parsed !== null
-    ? (parsed as Record<string, unknown>)
-    : undefined;
-}
-
 function packageName(dir: string, fallback: string): string {
   const name = manifestOf(dir)?.name;
   return typeof name === "string" ? name : fallback;
@@ -76,39 +65,11 @@ function dependsOnCore(dir: string): boolean {
   });
 }
 
-/** The workspace patterns of the root `package.json` (`workspaces`, or `workspaces.packages`). */
-function workspacePatterns(root: string): string[] {
-  const workspaces = manifestOf(root)?.workspaces;
-  const patterns =
-    typeof workspaces === "object" && workspaces !== null && "packages" in workspaces
-      ? workspaces.packages
-      : workspaces;
-  return Array.isArray(patterns)
-    ? patterns.filter((pattern): pattern is string => typeof pattern === "string")
-    : [];
-}
-
-/** The package directories `patterns` name: `dir/*` (one level) or a directory. */
-function workspaceDirs(root: string, patterns: readonly string[]): string[] {
-  return patterns.flatMap((pattern) => {
-    if (pattern.startsWith("!")) {
-      return [];
-    }
-    if (!pattern.endsWith("/*")) {
-      return [resolve(root, pattern)];
-    }
-    const parent = resolve(root, pattern.slice(0, -2));
-    return existsSync(parent)
-      ? readdirSync(parent, { withFileTypes: true })
-          .filter((entry) => entry.isDirectory())
-          .map((entry) => join(parent, entry.name))
-      : [];
-  });
-}
-
 /** The sources of the workspace packages other than `known` that depend on quickdraw. */
 function otherSources(root: string, known: readonly string[]): string[] {
-  return workspaceDirs(root, workspacePatterns(root))
+  return manifestFiles(root)
+    .filter((file) => file !== "package.json")
+    .map((file) => join(root, dirname(file)))
     .filter((dir) => !known.includes(dir) && dependsOnCore(dir))
     .map((dir) => (existsSync(join(dir, "src")) ? join(dir, "src") : dir))
     .toSorted();

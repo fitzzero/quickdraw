@@ -45,6 +45,8 @@ export interface ClusterSettings {
   readonly prefix: string;
   /** The Valkey the nodes connect to; default the cluster projects'. */
   readonly url?: string;
+  /** Where the node's subscribing connection connects, when not to `url` too. */
+  readonly subscribeUrl?: string;
   /**
    * The adapter's `requestsTimeout`. Default 1,000 ms, the default
    * `cluster.timeoutMs`, as `setupRedisAdapter` builds its adapter (the Redis
@@ -69,7 +71,8 @@ export async function startNode<const S extends readonly AnyService[]>(
   settings: ClusterSettings,
 ): Promise<ClusterNode> {
   const pub = valkeyClient(settings.url);
-  const sub = pub.duplicate();
+  const sub =
+    settings.subscribeUrl === undefined ? pub.duplicate() : valkeyClient(settings.subscribeUrl);
   sub.on("error", () => undefined);
   await Promise.all([pub.connect(), sub.connect()]);
   // A test app that fails to start (a strict app's startup warning) leaves no connection open.

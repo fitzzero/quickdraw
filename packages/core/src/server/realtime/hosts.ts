@@ -42,7 +42,13 @@
 import { SERVER_EVENTS } from "../../contract/names";
 import { QuickdrawError } from "../../protocol/errors";
 import { isRoomName, isSocketId } from "../../protocol/peer";
-import { answersOf, DEFAULT_CLUSTER_TIMEOUT_MS, requestDeadlineOf, within } from "../cluster/acks";
+import {
+  answersOf,
+  DEFAULT_CLUSTER_TIMEOUT_MS,
+  ownSubscriptionAnswered,
+  requestDeadlineOf,
+  within,
+} from "../cluster/acks";
 import { emitToNodes, onNodeEvent, tagged } from "../cluster/deployment";
 import { track, type Hub } from "../emit/hub";
 import { describeError } from "../pipeline/metrics";
@@ -288,32 +294,6 @@ function merge(state: State, answers: unknown): void {
 /** The room hosts of each server, by its Socket.IO server, for `seedRoomHosts`. */
 const HOSTS_BY_IO = new WeakMap<object, State>();
 
-/** A client that answers PING. */
-interface Pinging {
-  ping(): unknown;
-}
-
-/**
- * The subscribing client of `io`'s Socket.IO Redis adapter, when its PING
- * goes on the connection that holds the adapter's subscriptions, after them.
- * None for another adapter, or a cluster client (ioredis's `Cluster`,
- * node-redis's `createCluster`), which may send it to another node.
- */
-function subscriberOf(io: QuickdrawIo): Pinging | undefined {
-  const adapter = io.sockets.adapter as unknown as { readonly subClient?: unknown } | undefined;
-  const client = adapter?.subClient;
-  if (typeof client !== "object" || client === null) {
-    return undefined;
-  }
-  const { ping, isCluster, masters } = client as {
-    readonly ping?: unknown;
-    readonly isCluster?: unknown;
-    readonly masters?: unknown;
-  };
-  const cluster = isCluster === true || Array.isArray(masters);
-  return typeof ping === "function" && !cluster ? (client as Pinging) : undefined;
-}
-
 /**
  * Asks the other nodes for the hosts their own sockets are, and their
  * clocks, and takes whatever came: every answer, or, when a node did not
@@ -360,17 +340,12 @@ function seed(state: State): void {
     await pause(timeoutMs);
     await ask(state, io);
   };
-  const subscriber = subscriberOf(io);
-  if (subscriber === undefined) {
+  const subscribed = ownSubscriptionAnswered(io, timeoutMs);
+  if (subscribed === undefined) {
     void twice();
     return;
   }
-  void within(
-    Promise.resolve().then(() => subscriber.ping()),
-    timeoutMs,
-  ).then(async () => {
-    await ask(state, io);
-  }, twice);
+  void subscribed.then((answered) => (answered ? ask(state, io) : twice()));
 }
 
 function listen(state: State): void {

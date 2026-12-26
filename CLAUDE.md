@@ -37,10 +37,15 @@ packages/
 ├── skills/      # @fitzzero/quickdraw-skills — agent rules (rules/*.md), skills
 │                #   (skills/*/SKILL.md), hooks (hooks/*.mjs) and the
 │                #   `quickdraw-skills link` bin (bin/cli.mjs)
-└── codemod/     # @fitzzero/quickdraw-codemod — the 4.x→5.0 codemod (ts-morph, src/ built by
-                 #   tsup → dist/, the `quickdraw-codemod` bin); its tests run it on a 4.1
-                 #   fixture app (test/fixtures/v4-app, snapshot in v4-app.expected) and
-                 #   typecheck the guide's 4.x examples (test/guide-v4) against 4.1.0
+└── codemod/     # @fitzzero/quickdraw-codemod — the `quickdraw-codemod` bin (ts-morph, src/
+                 #   built by tsup → dist/): `upgrade` moves an app between 5.x versions
+                 #   (src/upgrade, with one file for each upgrade note in src/upgrade/notes;
+                 #   its tests run it on test/fixtures/v5-app, and on the same app with the
+                 #   work done, v5-app.done, with the fake npm and bun of test/fakes;
+                 #   scripts/try-history.mjs runs the notes on the template's past)
+                 #   and `v5` a 4.x app to 5.0; that one's tests run it
+                 #   on a 4.1 fixture app (test/fixtures/v4-app, snapshot in v4-app.expected)
+                 #   and typecheck the guide's 4.x examples (test/guide-v4) against 4.1.0
 examples/godot/  # the GDScript reference client for protocol v5 (private workspace, never
                  #   published): addons/quickdraw/quickdraw_client.gd, its Node wire test
                  #   (`test`) and its Godot check (`check:godot`, CI's godot job)
@@ -149,10 +154,19 @@ root `package.json` or `tsconfig.base.json`, or the workflow.
 
 A third one, the `template` job, tries a change to shipped source on an app, on
 pull requests and on pushes to `dev`: it installs the packed packages in a clone
-of `fitzzero/quickdraw-chat` (its `dev`) and runs the template's own checks. It
+of `fitzzero/quickdraw-chat` (its `dev`), with the packed `quickdraw-codemod
+upgrade`, and runs the template's own checks. It
 fails when one of them passes with the base commit and not with the change,
 unless the change adds an entry under `### Behavior changes` or
-`### Breaking changes` (`docs/releasing.md`, "Trying a change on the template").
+`### Breaking changes`, and `upgrade` lists a place in the template that it doesn't
+list with the base (`docs/releasing.md`, "Trying a change on the template").
+
+`.github/workflows/upgrade-app.yml` is no part of this CI: apps call it once a day at
+`@main` to get a release as a pull request. Its jobs are `scripts/upgrade-app*.sh`
+(tested by `scripts/upgrade-app.test.sh`, in the `test` job), and
+`packages/skills/test/upgrade-app.test.mjs` holds the file to its rule: a job that runs
+code of packages can't write, and one that writes runs none
+(`docs/releasing.md`, "From a release to the apps").
 
 ## Linting
 
@@ -220,7 +234,10 @@ version instead), and the heading decides the version: an entry under
 `### Behavior changes` makes the release a minor, anything else a patch. A patch
 changes nothing for an app: when the same app with the same input gets another
 reply, refusal, type error, lint report or default, the entry goes under
-`### Behavior changes`, a security fix's too. The words "behavior change" and
+`### Behavior changes`, a security fix's too. Such an entry ends with
+`(note: <id>)`, an upgrade note that finds the places in an app's code
+(`packages/codemod/src/upgrade/notes`; `docs/releasing.md`, "An upgrade note"), or
+with `(note: none, <reason>)`: a test fails without one. The words "behavior change" and
 "breaking" anywhere else stop the release (`scripts/changelog.mjs`), and so do
 the headings `### Changed`, `### Removed`, `### Deprecated`, `### Migration`
 and `### Upgrading`. An entry under `### Breaking changes` needs a major, which

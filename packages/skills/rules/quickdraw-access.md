@@ -223,7 +223,10 @@ in-process caller (`qd.caller(principal)`, `server.dispatcher.caller`) at
 its first call. With
 `auth.serviceAccessSource: { model: "user", column: "serviceAccess" }`, a
 tracked write to that column refreshes the user's open sockets, and an
-in-process caller loads the grants again at its next call.
+in-process caller loads the grants again at its next call. Behind a cluster
+adapter every node with a socket of the user calls `loadServiceAccess` then, so
+it must read the database that takes the writes: no copy that can lag, no cache,
+and no answer shared with a query that was already on its way.
 
 - A service-wide `Admin` grant passes every access form on its service
   (`adminBypass: false` on the service turns that off), though not `kinds`

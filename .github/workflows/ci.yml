@@ -209,6 +209,9 @@ jobs:
       - name: Test the scripts of the template job
         run: bash scripts/try-template.test.sh
 
+      - name: Test the scripts of upgrade-app.yml
+        run: bash scripts/upgrade-app.test.sh
+
       # What a merge to main would release now, with the bump it would write
       # (last, because it changes this checkout). It fails on a changelog the
       # release would refuse, while the card that wrote it is still open.
@@ -238,13 +241,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           paths='^(examples/godot/|packages/core/src/(protocol|server/realtime|server/transports|testing|client/peer|client/host)/|packages/core/package\.json|docs/protocol-v5\.md|bun\.lock|package\.json|\.github/workflows/ci\.yml)'
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD | grep -qE "$paths"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # The whole list first. In a pipe `grep -q` stops at its first match, git
+            # fails on what it can't write any more, and the job would be skipped.
+            changed="$(git diff --name-only "$BASE" HEAD)"
+            grep -qE "$paths" <<< "$changed" || run=false
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # The GDScript reference client (examples/godot), run by Godot itself against
   # a real server: the session of examples/godot/test/smoke.gd, whose frames
@@ -313,13 +317,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           paths='^(packages/core/(src|test)/|packages/core/(vitest\.config\.ts|package\.json)|bun\.lock|package\.json|tsconfig\.base\.json|\.github/workflows/ci\.yml)'
-          if [ "$EVENT" != "pull_request" ]; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "$BASE" HEAD | grep -qE "$paths"; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          run=true
+          if [ "$EVENT" = "pull_request" ]; then
+            # The whole list first. In a pipe `grep -q` stops at its first match, git
+            # fails on what it can't write any more, and the job would be skipped.
+            changed="$(git diff --name-only "$BASE" HEAD)"
+            grep -qE "$paths" <<< "$changed" || run=false
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   # The multi-node proof (pack H): the end-to-end suite and the realtime,
   # collection and revocation tests with every test app booted as two servers
@@ -393,7 +398,7 @@ jobs:
         run: |
           base="${BEFORE:-$(git rev-parse HEAD^1)}"
           built_with='bun\.lock|package\.json|tsconfig\.base\.json|packages/[a-z]+/(tsup\.config\.ts|tsconfig\.json)'
-          own='scripts/(try-template|template-verdict|pack-packages|shipped-source)\.sh|scripts/changelog\.mjs|\.github/workflows/ci\.yml'
+          own='scripts/(try-template|template-verdict|pack-packages|shipped-source)\.sh|scripts/(read-)?changelog\.mjs|\.github/workflows/ci\.yml'
           shipped="$(bash scripts/shipped-source.sh "$base" HEAD)"
           other="$(git diff --name-only "$base" HEAD | { grep -E "^($built_with|$own)$" || true; })"
           run=false
@@ -406,11 +411,13 @@ jobs:
             echo "base=$base"
           } >> "$GITHUB_OUTPUT"
 
-  # The packages of this change, installed in the template (the public reference
-  # app, fitzzero/quickdraw-chat at `dev`) as npm would hand them out, and the
-  # template's own checks on them: a change that breaks an app shows here, and
-  # not in an app after the release. A check that is red runs once more with the
-  # packages of the base commit, which tells whether this change did it.
+  # The packages of this change, as npm would hand them out, installed in the
+  # template (the public reference app, fitzzero/quickdraw-chat at `dev`) by the
+  # packed `quickdraw-codemod upgrade`, and the template's own checks on them: a
+  # change that breaks an app shows here, and not in an app after the release. The
+  # log has what `upgrade` said. A check that is red runs once more with the
+  # packages of the base commit, which tells whether this change did it, and whether
+  # `upgrade` lists the work that it makes.
   # scripts/template-verdict.sh has the table, and docs/releasing.md says what to
   # do about a red one.
   template:
@@ -501,4 +508,6 @@ jobs:
           version="$(jq -r .version packages/core/package.json)"
           node scripts/changelog.mjs declares "$version" "$BASE" > "$RUNNER_TEMP/entries"
           touch "$RUNNER_TEMP/base/lines"
-          bash scripts/template-verdict.sh "$RUNNER_TEMP/change/lines" "$RUNNER_TEMP/base/lines" "$RUNNER_TEMP/entries"
+          bash scripts/template-verdict.sh \
+            "$RUNNER_TEMP/change/lines" "$RUNNER_TEMP/base/lines" "$RUNNER_TEMP/entries" \
+            "$RUNNER_TEMP"/{change,base}/tarballs/logs/upgrade.md
