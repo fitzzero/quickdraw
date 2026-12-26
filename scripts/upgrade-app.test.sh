@@ -17,7 +17,7 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp="$(cd "$(mktemp -d)" && pwd -P)"
 trap 'rm -rf "$tmp"' EXIT
 
-parts=(upgrade open open-people open-ci text merge merge-ci merge-commit no-closed no-open no-review extras functions try)
+parts=(upgrade open open-people open-ci text merge merge-ci merge-commit no-closed no-open no-review extras ui functions try)
 if [ "$#" -ne 1 ]; then
   [ "$#" -eq 0 ] || parts=("$@")
   running=()
@@ -98,7 +98,7 @@ case "${FAKE_CODEMOD:-}" in
   refuses) echo "quickdraw-codemod: the working tree has changes" >&2; exit 1 ;;
   usage) echo "quickdraw-codemod: unknown option" >&2; exit 2 ;;
 esac
-had="$(sed -nE 's/.*"@fitzzero\/quickdraw-[a-z]+@([^"]*)".*/\1/p' bun.lock | sort -Vu)"
+had="$(sed -nE 's/.*"@fitzzero\/quickdraw-(core|lint|skills|codemod)@([^"]*)".*/\2/p' bun.lock | sort -Vu)"
 if [ "$(printf '%s\n' "$to" "$had" | sort -V | sed -n 1p)" = "$to" ]; then
   echo "The app has quickdraw $to already. Nothing to do."
   exit 0
@@ -1245,6 +1245,66 @@ set -e
 
 fi
 
+if [ "$part" = ui ]; then
+
+# --- An app that has quickdraw-ui too, which core doesn't release ------------------
+
+# ui_app <name> <version>: with quickdraw-ui from GitHub, as bun writes it.
+ui_line='    "@fitzzero/quickdraw-ui": ["@fitzzero/quickdraw-ui@github:fitzzero/quickdraw-ui#21a812a", {}, "fitzzero-quickdraw-ui-21a812a", "sha512-three"],'
+ui_range='"@fitzzero/quickdraw-ui": "github:fitzzero/quickdraw-ui#21a812a"'
+ui_app() {
+  app "$1" "$2"
+  on_dev package.json "$(manifest app "$2" | sed "s|{ \"@fitz|{ $ui_range, \"@fitz|")"
+  on_dev bun.lock "$(lockfile "$2" | sed "/quickdraw-skills/a\\$ui_line")"
+}
+# ui_of <branch>: what its lockfile and its package.json say of quickdraw-ui.
+ui_of() {
+  git -C "$REMOTE" show "$1:bun.lock" | grep quickdraw-ui
+  git -C "$REMOTE" show "$1:package.json" | grep -oF "$ui_range"
+}
+
+ui_app ui-patch 5.1.5
+check "the app has quickdraw-ui" equals "$(ui_of dev)" "$ui_line"$'\n'"$ui_range"
+upgrade
+check "an app with quickdraw-ui gets its patch" equals "$out" $'changed=true\nversion=5.1.6\nsize=patch\nleft=false'
+daily
+check "and its pull request" equals "$status $(pulls_open) $(has_version quickdraw/5.1.6)" "0 1 5.1.6"
+check "which leaves quickdraw-ui as it was" equals "$(ui_of quickdraw/5.1.6)" "$(ui_of dev)"
+green
+daily
+check "and it merges" equals "$merged $(has_version dev)" "merged=true 5.1.6"
+check "with quickdraw-ui as it was" equals "$(ui_of dev)" "$ui_line"$'\n'"$ui_range"
+
+ui_app ui-minor 5.1.5
+export LATEST=5.2.0
+daily
+check "a minor is a minor" equals "$(output size) $(pulls_open) $(has_version quickdraw/5.2.0)" "minor 1 5.2.0"
+green
+upgrade
+unmerged "a minor beside quickdraw-ui" "which has 5.1.5 (size: minor)"
+
+ui_app ui-twice 5.1.5
+ALSO='sed -i "s/skills@5.1.6/skills@5.1.5/" bun.lock' upgrade
+check "two versions of core's packages still make the run red" exits 1
+check "and only theirs are named" notices "bun.lock should have one version of quickdraw now. It has: 5.1.5 5.1.6"
+
+ui_app ui-raised 5.1.5
+export ALSO='sed -i s/21a812a/9999999/ package.json bun.lock'
+daily
+green
+upgrade
+unmerged "a patch that raises quickdraw-ui" "It changes more than an upgrade does: package.json."
+
+# From npm, with a version that is newer than core's.
+app ui-npm 5.1.5
+on_dev bun.lock "$(lockfile 5.1.5 | sed "/quickdraw-skills/a\\$(sed 's/github:[^"]*/9.0.0/' <<< "$ui_line")")"
+daily
+green
+daily
+check "a newer version of quickdraw-ui isn't one of quickdraw that somebody took back" equals "$merged $(has_version dev)" "merged=true 5.1.6"
+
+fi
+
 if [ "$part" = functions ]; then
 
 # --- What the scripts are made of --------------------------------------------------
@@ -1315,7 +1375,7 @@ check "for that reason" notices "the upgrade's lockfile has no single version"
 # sized <version>...: how far it is to 5.1.6 for an app that has these versions.
 sized() {
   local entries=""
-  [ "$#" -eq 0 ] || entries="$(printf '"x": ["@fitzzero/quickdraw-x@%s"],\n' "$@")"
+  [ "$#" -eq 0 ] || entries="$(printf '"x": ["@fitzzero/quickdraw-core@%s"],\n' "$@")"
   (cd "$person" && size_from "$(printf '100644 blob %s\tbun.lock\n' "$(git hash-object -w --stdin <<< "$entries")" | git mktree)" 5.1.6)
 }
 check "how far it is to 5.1.6: a patch, a minor, a major" equals "$(sized 5.1.5) $(sized 5.0.9) $(sized 4.1.1)" "patch minor major"
