@@ -860,6 +860,24 @@ ${imports}${code}`,
     }
   });
 
+  it("is found beside something else of that name, and under a name that is no identifier", () => {
+    expectPlaces(
+      hookReturnsQuery,
+      `const { createServer: { port = (1 + 2) }, createDispatcher: [first] } = settings;
+const makers = { [names[0]]: qd.createServer, "make(server": qd.createServer, "*": qd.createServer };
+makers["make(server"]({ services, ${hook} }); // here: the code can't show
+makers["*"]({ services, ${hook} }); // here: the code can't show
+`,
+    );
+    expectPlaces(
+      redisKeyPrefix,
+      `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+export const { setupRedisAdapter: { url } } = settings;
+setupRedisAdapter(io, { url }); // here
+`,
+    );
+  });
+
   it("gives its tracked client away under any name too", () => {
     expectPlaces(trackedType, {
       "apps/api/src/quickdraw.ts": `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";

@@ -68,10 +68,9 @@ export function memberIn(
 
 /** Where `file` has the name `name`, whatever it stands for there. */
 export function mentionsOf(file: SourceFile, name: string): Identifier[] {
-  const word = new RegExp(
-    String.raw`(?<![\p{ID_Continue}$])${name.replaceAll("$", String.raw`\$`)}(?![\p{ID_Continue}$])`,
-    "gu",
-  );
+  // The app can have any text for one: { "make(server": qd.createServer }
+  const text = name.replaceAll(/[$()*+./?[\\\]^{|}]/gu, String.raw`\$&`);
+  const word = new RegExp(String.raw`(?<![\p{ID_Continue}$])${text}(?![\p{ID_Continue}$])`, "gu");
   return [...file.getFullText().matchAll(word)]
     .map(({ index }) => file.getDescendantAtPos(index))
     .filter((it) => Node.isIdentifier(it));
