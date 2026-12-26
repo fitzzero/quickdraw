@@ -1,6 +1,6 @@
 {
   "name": "@fitzzero/quickdraw-codemod",
-  "version": "5.2.0",
+  "version": "5.3.0",
   "description": "Upgrades a quickdraw app: from one 5.x version to another, or from 4.x to 5.0, with a list of what is left to do by hand",
   "keywords": [
     "codemod",
