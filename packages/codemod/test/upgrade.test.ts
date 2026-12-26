@@ -534,7 +534,7 @@ describe("the heap", () => {
     const root = upgradeApp("heap");
     expect(relaunchHeap(["upgrade", root])).toBeUndefined();
     // Without packages/ui, which has no quickdraw entry, declarations and generated code.
-    expect(relaunchHeap(["upgrade", root, "--heap", "4096"])).toEqual({ heap: 4096, files: 19 });
+    expect(relaunchHeap(["upgrade", root, "--heap", "4096"])).toEqual({ heap: 4096, files: 20 });
     expect(relaunchHeap(["upgrade", join(root, "nowhere"), "--heap", "4096"])).toBeUndefined();
   });
 });

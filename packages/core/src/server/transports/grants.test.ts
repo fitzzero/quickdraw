@@ -4,7 +4,9 @@
 // lacks is gone at once, whether the node reads the grants slowly or not at
 // all. The messages are handed to the node as another one's would be, and
 // the test decides when each read finishes. The ways a message comes late
-// behind a real Valkey are `test/cluster/grants.test.ts`'s.
+// behind a real Valkey are `test/cluster/grants.test.ts`'s. The passes that a
+// change makes over the user's subscriptions have their own tests, without a
+// server.
 
 import { EventEmitter } from "node:events";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +21,7 @@ import { resolver, type Principal, type ServiceGrants } from "../index";
 import { entityRoom } from "../../contract/names";
 import { frames, settle } from "../realtime/__tests__/fixture";
 import { createGrantReads, lowerGrants, sameGrants } from "./grantReads";
-import { createHandshakes } from "./grantState";
+import { createHandshakes, createPasses } from "./grantState";
 import { GRANTS_EVENT } from "./pushes";
 
 let h: Harness;
@@ -46,6 +48,23 @@ afterEach(async () => {
 const NONE: ServiceGrants = {};
 const ADMIN: ServiceGrants = { taskService: "Admin" };
 
+/** Has `app` hear from another node that it reloaded di's grants and found `serviceAccess`; its answer. */
+function hear(
+  { server }: { readonly server: Pick<TestApp["server"], "io"> },
+  serviceAccess: ServiceGrants,
+): Promise<unknown> {
+  const sockets = server.io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
+  return new Promise((resolve) => {
+    const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
+    sockets._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
+  });
+}
+
+/** An in-process caller, as far as these tests call it. */
+interface TaskCaller {
+  readonly taskService: { get(input: { readonly id: string }): Promise<unknown> };
+}
+
 /** A node with a socket of di's that holds `held`, whose reads of the grants the test finishes. */
 async function node(held: ServiceGrants, options: { readonly loads?: false } = {}) {
   /** The reads that are out, in the order they began. */
@@ -65,7 +84,6 @@ async function node(held: ServiceGrants, options: { readonly loads?: false } = {
   apps.push(app as unknown as TestApp);
   const di = await app.connect(as(board.di, held));
   const { io } = app.server;
-  const other = io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
   return {
     app,
     di,
@@ -74,13 +92,7 @@ async function node(held: ServiceGrants, options: { readonly loads?: false } = {
     told: frames<{ serviceAccess: ServiceGrants }>(di, "qd:access"),
     revoked: frames(di, "qd:revoked"),
     holds: () => io.sockets.sockets.get(di.socket.id ?? "")?.data.principal?.serviceAccess,
-    /** Another node's message that it reloaded di's grants and found `serviceAccess`; its answer. */
-    hears(serviceAccess: ServiceGrants): Promise<unknown> {
-      return new Promise((resolve) => {
-        const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
-        other._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
-      });
-    },
+    hears: (serviceAccess: ServiceGrants) => hear(app, serviceAccess),
   };
 }
 
@@ -168,6 +180,22 @@ describe("another node's message about a user's grants", () => {
     expect(without.holds()).toEqual(NONE);
     expect(await without.hears(ADMIN)).toBe(false);
     expect(without.holds()).toEqual(NONE);
+  });
+
+  it("has the in-process callers of this node load their grants again", async () => {
+    const { app, hears, reads } = await node(ADMIN);
+    const caller = app.server.dispatcher.caller({ userId: board.di }) as unknown as TaskCaller;
+    const before = caller.taskService.get({ id: board.t2 });
+    reads[0]?.resolve(ADMIN);
+    // Only the service-wide grant lets di read T2.
+    expect(await before).toMatchObject({ id: board.t2 });
+    const removal = hears(NONE);
+    const after = caller.taskService.get({ id: board.t2 });
+    for (const read of reads) {
+      read.resolve(NONE);
+    }
+    await expect(after).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await removal).toBe(true);
   });
 
   it("reads nothing for a user without a socket on this node", async () => {
@@ -271,6 +299,17 @@ describe("reads of a user's grants that overlap", () => {
     expect(holds()).toEqual(NONE);
     reads[1]?.reject(new Error("the database is down"));
     await heard;
+    expect(holds()).toEqual(NONE);
+  });
+
+  it("two refreshes give nothing from the older one while the newer is out", async () => {
+    const { app, holds, reads } = await node(NONE);
+    const both = [app.server.access.refresh(board.di), app.server.access.refresh(board.di)];
+    reads[0]?.resolve(ADMIN);
+    await both[0];
+    expect(holds()).toEqual(NONE);
+    reads[1]?.resolve(NONE);
+    expect(await both[1]).toEqual(NONE);
     expect(holds()).toEqual(NONE);
   });
 
@@ -398,10 +437,11 @@ describe("a socket that connects while grants change", () => {
     await vi.waitFor(() => {
       expect(holds(one)).toEqual(NONE);
     });
-    found[1]?.resolve(NONE);
-    await refreshed;
+    // The refresh counts from its beginning: the second socket connects before its read is back.
     second.signIn();
     const two = await second.connecting;
+    found[1]?.resolve(NONE);
+    await refreshed;
     await vi.waitFor(() => {
       expect(found).toHaveLength(4);
     });
@@ -411,11 +451,74 @@ describe("a socket that connects while grants change", () => {
     });
   });
 
+  it("ends with the stored grants when another node's message came during its handshake", async () => {
+    const { app, reads, begins, holds } = await handshaking(() => NONE);
+    const { connecting, signIn } = await begins(as(board.di, ADMIN));
+    expect(await hear(app, NONE)).toBe(true);
+    // No socket of di's is here yet, so the node read nothing for the message itself.
+    expect(reads).toEqual([]);
+    signIn();
+    const connection = await connecting;
+    await vi.waitFor(() => {
+      expect(holds(connection)).toEqual(NONE);
+    });
+    expect(reads).toEqual([board.di]);
+  });
+
+  it.each([
+    ["given, while its own read is still out", ADMIN, false],
+    ["given, when its own read failed", ADMIN, true],
+    ["taken away, while its own read is still out", NONE, false],
+    ["taken away, when its own read failed", NONE, true],
+  ] as const)("holds up nothing that a reload finds: %s", async (_name, now, fails) => {
+    const before = now === ADMIN ? NONE : ADMIN;
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const first = await begins(as(board.di, before));
+    first.signIn();
+    const open = await first.connecting;
+    const second = await begins(as(board.di, before));
+    const refreshed = app.server.access.refresh(board.di);
+    second.signIn();
+    const connecting = await second.connecting;
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(2);
+    });
+    if (fails) {
+      found[1]?.reject(new Error("the database is down"));
+      await tick();
+    }
+    found[0]?.resolve(now);
+    expect(await refreshed).toEqual(now);
+    expect(holds(open)).toEqual(now);
+    expect(holds(connecting)).toEqual(now);
+    found[1]?.resolve(now);
+    await tick();
+    expect(holds(open)).toEqual(now);
+  });
+
+  it("reads them again for itself alone: its second read counts for no other handshake", async () => {
+    const { app, reads, begins } = await handshaking(() => NONE);
+    const first = await begins(as(board.di, NONE));
+    await app.server.access.refresh(board.di);
+    // This handshake began after the change, so what it brings is not older.
+    const second = await begins(as(board.di, NONE));
+    first.signIn();
+    await settle(await first.connecting);
+    // The refresh's read, and the second one of the socket whose handshake it met.
+    expect(reads).toEqual([board.di, board.di]);
+    second.signIn();
+    await settle(await second.connecting);
+    expect(reads).toHaveLength(2);
+  });
+
   it("does not make an in-process caller read its grants again", async () => {
     const { app, reads, begins } = await handshaking(() => NONE);
-    const caller = app.server.dispatcher.caller({ userId: board.ada }) as unknown as {
-      readonly taskService: { get(input: { id: string }): Promise<unknown> };
-    };
+    const caller = app.server.dispatcher.caller({ userId: board.ada }) as unknown as TaskCaller;
     const { connecting, signIn } = await begins(as(board.di, NONE));
     await app.server.access.refresh(board.di);
     await caller.taskService.get({ id: board.t1 });
@@ -470,7 +573,6 @@ describe("an open row's level", () => {
     });
     apps.push(app as unknown as TestApp);
     const { io } = app.server;
-    const other = io.sockets as unknown as { _onServerSideEmit(args: unknown[]): void };
     return {
       app,
       passes,
@@ -485,11 +587,7 @@ describe("an open row's level", () => {
           gate.resolve();
         }
       },
-      hears: (serviceAccess: ServiceGrants): Promise<unknown> =>
-        new Promise((resolve) => {
-          const payload = { userId: board.di, serviceAccess, deployment: "quickdraw" };
-          other._onServerSideEmit([GRANTS_EVENT, payload, resolve]);
-        }),
+      hears: (serviceAccess: ServiceGrants) => hear(app, serviceAccess),
       levels: () =>
         (["Read", "Admin"] as const).filter(
           (level) =>
@@ -534,6 +632,51 @@ describe("an open row's level", () => {
     expect(levels()).toEqual(["Admin"]);
   });
 
+  it("is down before a message that takes a grant away is answered", async () => {
+    const { app, passes, hold, release, hears, levels } = await withPolicy();
+    const di = await app.connect(as(board.di, MODERATE));
+    await sub(di, "notesService", [board.t1]);
+    expect(levels()).toEqual(["Admin"]);
+    hold();
+    // The other node sends what the same write changed once it has the answer.
+    let answeredAt: readonly string[] | undefined;
+    const heard = hears(NONE).then((answer) => {
+      answeredAt = levels();
+      return answer;
+    });
+    await vi.waitFor(() => {
+      expect(passes).toHaveLength(1);
+    });
+    await settle(di);
+    expect(answeredAt).toBeUndefined();
+    release();
+    expect(await heard).toBe(true);
+    expect(answeredAt).toEqual(["Read"]);
+  });
+
+  it("goes down at once with a message, also while an older pass still runs", async () => {
+    const { app, passes, reads, hold, release, hears, levels } = await withPolicy();
+    const di = await app.connect(as(board.di, MODERATE));
+    await sub(di, "notesService", [board.t1]);
+    hold();
+    const older = app.server.access.refresh(board.di);
+    reads[0]?.resolve(MODERATE);
+    await vi.waitFor(() => {
+      expect(passes).toHaveLength(1);
+    });
+    const removal = hears(NONE);
+    await vi.waitFor(() => {
+      expect(passes.map(({ level }) => level)).toEqual(["Admin", "Read"]);
+    });
+    passes[1]?.gate.resolve();
+    await vi.waitFor(() => {
+      expect(levels()).toEqual(["Read"]);
+    });
+    release();
+    await Promise.all([older, removal]);
+    expect(levels()).toEqual(["Read"]);
+  });
+
   it("follows the newer of two refreshes whose passes overlap, the newer one's begun at once", async () => {
     const { app, passes, reads, hold, release, levels } = await withPolicy();
     const di = await app.connect(as(board.di, MODERATE));
@@ -553,6 +696,129 @@ describe("an open row's level", () => {
     release();
     await Promise.all([older, newer]);
     expect(levels()).toEqual(["Read"]);
+  });
+});
+
+describe("the passes over a user's subscriptions", () => {
+  // Waiting for a pass that is over would go on in promise callbacks alone, where no test's
+  // timeout ever fires. This ends it, with an error.
+  beforeEach(() => {
+    const settled = Promise.allSettled.bind(Promise);
+    let waits = 0;
+    vi.spyOn(Promise, "allSettled").mockImplementation((running: Iterable<unknown>) => {
+      waits += 1;
+      if (waits > 20) {
+        throw new Error("waits without an end for a pass that is over");
+      }
+      return settled(running);
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const DOWN = new Error("the database is down");
+
+  /**
+   * A user's open row, and the passes that set its level, as `../emit/revocation.ts` does: to
+   * what the user held when the pass began, unless another one set it meanwhile. The changes of
+   * the user's grants are counted, and `level` says which one the row is on.
+   */
+  function openRow() {
+    let held = 0;
+    let row = { level: held };
+    const runs: Deferred<void>[] = [];
+    const passes = createPasses(async () => {
+      const [level, before] = [held, row];
+      const run = deferred();
+      runs.push(run);
+      await run.promise;
+      if (row === before) {
+        row = { level };
+      }
+    });
+    return {
+      /** The passes that began, which the test ends. */
+      runs,
+      level: () => row.level,
+      /** Changes the grants, with a pass at once (`now`) or once none runs (`after`). */
+      change: (pass: "now" | "after"): Promise<void> => {
+        held += 1;
+        return passes[pass]("u1");
+      },
+    };
+  }
+
+  it("are followed by one more when two overlap, each time they do", async () => {
+    const { runs, level, change } = openRow();
+    for (const round of [0, 1]) {
+      const both = [change("now"), change("now")];
+      // The older one ends first, so what the newer one found is dropped.
+      runs[round * 3]?.resolve();
+      await tick();
+      runs[round * 3 + 1]?.resolve();
+      await tick();
+      expect(runs).toHaveLength(round * 3 + 3);
+      runs[round * 3 + 2]?.resolve();
+      await Promise.all(both);
+      expect(level()).toBe(round * 2 + 2);
+    }
+  });
+
+  it("are followed by one more also when one of the two failed", async () => {
+    const { runs, level, change } = openRow();
+    const [older, newer] = [change("now"), change("now")];
+    runs[0]?.resolve();
+    await older;
+    runs[1]?.reject(DOWN);
+    await expect(newer).rejects.toBe(DOWN);
+    await tick();
+    expect(runs).toHaveLength(3);
+    runs[2]?.resolve();
+    await tick();
+    expect(level()).toBe(2);
+  });
+
+  it("are over when they failed, so the next one waits for nothing", async () => {
+    const { runs, level, change } = openRow();
+    const failed = change("now");
+    runs[0]?.reject(DOWN);
+    await expect(failed).rejects.toBe(DOWN);
+    const next = change("now");
+    runs[1]?.resolve();
+    await next;
+    expect(runs).toHaveLength(2);
+    expect(level()).toBe(2);
+  });
+
+  it("begin anew with each change once the ones before are over", async () => {
+    const { runs, level, change } = openRow();
+    for (const n of [1, 2, 3]) {
+      const pass = change("after");
+      expect(runs).toHaveLength(n);
+      runs[n - 1]?.resolve();
+      await pass;
+      expect(level()).toBe(n);
+    }
+  });
+
+  it("are all over before the one that follows them begins, one that began meanwhile too", async () => {
+    const { runs, level, change } = openRow();
+    const all = [change("now"), change("now")];
+    runs[0]?.resolve();
+    await tick();
+    // One more at once, and a last change whose pass is the one that waits.
+    all.push(change("now"), change("after"));
+    runs[1]?.resolve();
+    await tick();
+    expect(runs).toHaveLength(3);
+    runs[2]?.resolve();
+    await tick();
+    expect(runs).toHaveLength(4);
+    runs[3]?.resolve();
+    await Promise.all(all);
+    expect(level()).toBe(4);
   });
 });
 
@@ -583,6 +849,18 @@ describe("a node's record of handshakes", () => {
     expect(handshakes.connected(socket)).toBe(false);
     expect(conn.listenerCount("close")).toBe(0);
   });
+
+  it("keeps nothing of a connection that ended while it was set up", async () => {
+    const handshakes = createHandshakes();
+    const conn = Object.assign(new EventEmitter(), { readyState: "closed" });
+    const socket = { conn };
+    const request = { transport: "socket", auth: {}, headers: {}, socket } as never;
+    const following = handshakes.following(() => Promise.resolve({ userId: "u1" }));
+    expect(await following(request)).toEqual({ userId: "u1" });
+    handshakes.applied("u1");
+    expect(handshakes.connected(socket)).toBe(false);
+    expect(conn.listenerCount("close")).toBe(0);
+  });
 });
 
 describe("the order of a user's reads", () => {
@@ -595,6 +873,22 @@ describe("the order of a user's reads", () => {
     b.failed();
     expect(reads.reading("u1")).toBe(false);
     expect(reads.begin("u1").overlapped()).toBe(false);
+  });
+
+  it("lets the read of a change give, whatever a connecting socket's read after it does", () => {
+    const reads = createGrantReads();
+    const [change, again] = [reads.begin("u1"), reads.beginAgain("u1")];
+    expect(change.done(ADMIN)).toEqual({ may: "set", grants: ADMIN });
+    // It began later, so what it finds is no older.
+    expect(again.done(NONE)).toEqual({ may: "set", grants: NONE });
+    const [older, newer] = [reads.begin("u1"), reads.beginAgain("u1")];
+    expect(newer.done(NONE)).toEqual({ may: "set", grants: NONE });
+    expect(older.done(ADMIN)).toEqual({ may: "nothing", grants: NONE });
+    // One that a change came after may be out of date itself.
+    const [socket, later] = [reads.beginAgain("u1"), reads.begin("u1")];
+    expect(socket.done(ADMIN)).toEqual({ may: "lower", grants: ADMIN });
+    later.failed();
+    expect(reads.reading("u1")).toBe(false);
   });
 
   it("takes grants down to the lower of two, and never up", () => {
