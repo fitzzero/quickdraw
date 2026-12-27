@@ -356,6 +356,41 @@ describe("a refused create without React, kept", () => {
     expect(await written("First")).toHaveLength(1);
   });
 
+  it("is sent once by two retry() at once, which no id its sender made tells apart", async () => {
+    const { app } = await e2e.start();
+    const { p1, create, board, seen, shows } = await loadedAs(app, e2e.board().di);
+    create.mutate({ projectId: p1, title: "First", ordinal: 99 });
+    await shows(["card T1", "failed First FORBIDDEN"]);
+    await letDiCreate();
+    const [first] = board.current().refused;
+    await Promise.all([first?.retry(), first?.retry()]);
+    await shows(["card T1", "card First"]);
+    await vi.waitFor(() => {
+      expect(board.current().totalCount).toBe(2);
+    });
+    expect(await written("First")).toHaveLength(1);
+    expect(steps(seen).slice(3)).toEqual([
+      ["card T1", "sending First"],
+      ["card T1", "card First"],
+    ]);
+  });
+
+  it("is sent once more by a retry() still in hand when its last one was refused too", async () => {
+    const { app } = await e2e.start();
+    const { p1, create, board, shows } = await loadedAs(app, e2e.board().di);
+    create.mutate({ id: "made-1", projectId: p1, title: "First", ordinal: 99 });
+    await shows(["card T1", "failed First FORBIDDEN"]);
+    const [first] = board.current().refused;
+    await first?.retry();
+    // Refused again: shown as another item, with the new error.
+    await shows(["card T1", "failed First FORBIDDEN"]);
+    expect(board.current().refused[0]).not.toBe(first);
+    await letDiCreate();
+    await first?.retry();
+    await shows(["card T1", "card First"]);
+    expect(await written("First")).toHaveLength(1);
+  });
+
   it("is refused again, CANCELLED, when its retry() starts while its sender's new credentials await their hello", async () => {
     const { app } = await e2e.start();
     const { di } = e2e.board();
@@ -484,6 +519,32 @@ describe("a create without React whose line breaks before the answer", () => {
       ["card T1", "failed conflict CONFLICT"],
     ]);
     expect(await written("conflict")).toEqual([]);
+  });
+
+  it("is the server's one card, and nothing to retry, when its first call wrote it during the retry()", async () => {
+    const { app, gate, board, seen, shows, release } = await sendingAtGate("First");
+    breakLines(app);
+    await shows(["card T1", "failed First INTERNAL"]);
+    // The first call still waits at its gate; the second one waits at the next.
+    const releaseRetry = gate.hold();
+    const retried = board.current().refused[0]?.retry();
+    await shows(["card T1", "sending First"]);
+    await tick(50);
+    release();
+    // The first call's row is in the list, while the second call is on its way.
+    await vi.waitFor(() => {
+      expect(board.current().totalCount).toBe(2);
+    });
+    // The second one finds that row: CONFLICT.
+    releaseRetry();
+    await retried;
+    await shows(["card T1", "card First"]);
+    expect(steps(seen).slice(3)).toEqual([
+      ["card T1", "failed First INTERNAL"],
+      ["card T1", "sending First"],
+      ["card T1", "card First"],
+    ]);
+    expect(await written("First")).toHaveLength(1);
   });
 
   it("is a card again, once a load brings nothing new, when only its answer was lost (finding F11.1)", async () => {

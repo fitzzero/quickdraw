@@ -35,9 +35,10 @@ export interface RefusedItem<Item> {
    * rejects: a refusal shows in `refused` again, one that stopped the call
    * before it was sent included (`CANCELLED`: its user changed, or new
    * credentials await their hello), unless the cache was emptied for another
-   * user meanwhile. Send it only when the call is idempotent (an id the
-   * client made, which the server keeps) if its error left the outcome
-   * unknown (`isUnknownOutcome`).
+   * user meanwhile. Called again before that call settled (a double click),
+   * it waits for the same call and sends no second one. Send it only when
+   * the call is idempotent (an id the client made, which the server keeps)
+   * if its error left the outcome unknown (`isUnknownOutcome`).
    */
   retry(): Promise<void>;
 }
@@ -79,13 +80,19 @@ function itemOf(
   store: StoreInternals,
   { item, error, addition }: RefusedAddition,
 ): RefusedItem<unknown> {
+  let sending: Promise<void> | undefined;
   return {
     item,
     error,
     dismiss: () => {
       store.dismiss(addition);
     },
-    retry: async () => await sendAgain(store, addition),
+    retry: () => {
+      sending ??= sendAgain(store, addition).finally(() => {
+        sending = undefined;
+      });
+      return sending;
+    },
   };
 }
 

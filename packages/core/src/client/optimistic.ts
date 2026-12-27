@@ -247,7 +247,8 @@ export interface StoreInternals extends OverlayStore {
   discard(opened: Opened): void;
   /**
    * The call was refused: drops its layers and the additions it opened,
-   * except those added with `onRefused: "keep"`, which stay refused.
+   * except those added with `onRefused: "keep"`, which stay refused unless
+   * their scope holds them already.
    */
   refuse(opened: Opened, refusal: Refusal): void;
   /**

@@ -44,6 +44,14 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **A message is no longer in its list and failed at the same time.** When the
+  answer to a create got lost, `retry()` sent it again with the same id, and the
+  first call's row arrived before the server answered `CONFLICT`, the item stood
+  in `items` and stayed in `useCollection().refused` too. It now leaves
+  `refused` as soon as its scope holds its id, as the README says.
+- **Two clicks on "Retry" send once.** A second `retry()` of a refused item,
+  before the first had ended, sent the same call again: two rows, when the
+  server makes the ids. It now waits for the first one.
 - **An app that also has `@fitzzero/quickdraw-ui`, or another package named
   `@fitzzero/quickdraw-…` that core doesn't release, gets its daily upgrades
   again.** The upgrade workflow took that package's version for a second one of

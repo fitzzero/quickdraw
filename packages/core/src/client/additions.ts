@@ -28,8 +28,10 @@
 //   together), a delta named it, or a load of the scope sent after the
 //   call's reply answered without it, so it is not a member. A refused or
 //   unknown addition ends too once the scope holds its id, or a delta names
-//   it: the server has that row. A finished addition nothing ends goes with
-//   the store's expiry, as a layer does.
+//   it: the server has that row. So does one whose scope holds its id when
+//   the refusal comes: sent again after a lost answer, it fails `CONFLICT`,
+//   and the first call's row is there. A finished addition nothing ends goes
+//   with the store's expiry, as a layer does.
 //
 // React-free, and TanStack-free: the cache whose scopes it reads is a
 // `QueryClient`'s or a live store's (`ReadScope`).
@@ -150,8 +152,8 @@ export interface Additions {
   add(service: string, collection: string, scope: string, item: AddedRow, keep?: boolean): Addition;
   /**
    * The call of `additions` was refused: those added with `onRefused:
-   * "keep"` stay, refused with `refusal`; returns the others, for the
-   * caller to drop (`remove`).
+   * "keep"` stay, refused with `refusal`, unless their scope holds them
+   * already; returns the others, for the caller to drop (`remove`).
    */
   refuse(additions: readonly Addition[], refusal: Refusal): Addition[];
   /**
@@ -312,11 +314,15 @@ function verdict(addition: Addition, evidence: ScopeEvidence): "end" | "refuse" 
   return undefined;
 }
 
-/** Keeps the additions made with `onRefused: "keep"` as refused with `refusal`; returns the others. */
-function refuseAdditions(additions: readonly Addition[], refusal: Refusal): Addition[] {
+/** Keeps the additions made with `onRefused: "keep"` whose scope lacks them as refused with `refusal`; returns the others. */
+function refuseAdditions(
+  additions: readonly Addition[],
+  refusal: Refusal,
+  read: ReadScope,
+): Addition[] {
   const dropped: Addition[] = [];
   for (const addition of additions) {
-    if (addition.keep) {
+    if (addition.keep && !scopeHolds(read, addition, addition.item.id)) {
       addition.refusal = refusal;
     } else {
       dropped.push(addition);
@@ -452,7 +458,7 @@ export function createAdditions(read: ReadScope): Additions {
       return ended;
     },
     remove,
-    refuse: refuseAdditions,
+    refuse: (additions, refusal) => refuseAdditions(additions, refusal, read),
     unknown(additions, refusal, clock) {
       for (const addition of additions) {
         addition.unknown = { refusal, at: clock, asked: false };

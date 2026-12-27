@@ -787,6 +787,26 @@ describe("an added item", () => {
         1,
       ],
       [
+        "its call is refused, and its scope holds its id already: a call sent before wrote it",
+        async (client) => {
+          const reply = deferred<unknown>();
+          const done = mutateOptimistically(
+            storeOf(client),
+            board,
+            (_input, cache) =>
+              cache.addItem("board", "p1", { id: "m1", title: "Again" }, { onRefused: "keep" }),
+            {},
+            () => reply.promise,
+          );
+          hold(client, ["m1"]);
+          return async () => {
+            reply.reject(conflict());
+            await expect(done).rejects.toThrow("Taken");
+          };
+        },
+        0,
+      ],
+      [
         "it was refused and kept, and its scope holds its id",
         async (client) => {
           await failed(client, conflict());
