@@ -20,8 +20,8 @@ import type { QuickdrawConnection } from "./connection";
 import type { InvalidationCoordinator } from "./coordinator";
 import type { MethodQueryKey } from "./keys";
 import type { MethodTarget } from "./members";
-import { NO_OVERLAYS, overlaysOf, type OverlayView } from "./optimistic";
 import { rowShapeOf, showRows } from "./overlayRows";
+import { NO_OVERLAYS, overlaysOf, type OverlayView } from "./queryOverlays";
 import { readAtOf } from "./versions";
 
 /**

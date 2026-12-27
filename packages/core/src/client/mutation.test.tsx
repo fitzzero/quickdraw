@@ -28,9 +28,10 @@ import { renderWithQuickdraw } from "../testing/client";
 import { createTestApp, type TestApp } from "../testing/index";
 import { createQuickdrawClient } from "./createClient";
 import { methodKeyPrefix } from "./keys";
-import { useOverlayView, useRefusedItems, type RefusedItem } from "./live/liveHooks";
+import { useOverlayView, useRefusedItems } from "./live/liveHooks";
 import type { OptimisticCache } from "./optimistic";
 import { QuickdrawProvider, useQuickdraw } from "./provider";
+import type { RefusedItem } from "./refused";
 
 const server = initQuickdraw<{ principal: Principal }>();
 

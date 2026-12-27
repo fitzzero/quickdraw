@@ -19,8 +19,10 @@ import { useEffect, useMemo } from "react";
 import type { QuickdrawError } from "../../protocol/errors";
 import { entityKey } from "../keys";
 import type { OverlayView } from "../optimistic";
-import { EMPTY_ENTITY, type EntityEntry } from "./entities";
+import type { EntityEntry } from "./entities";
+import type { EntitySnapshot } from "./holding";
 import { entryQuery, useLiveData, useOverlayView } from "./liveHooks";
+import { shownRow } from "./shown";
 
 /** Options of `useEntity` and `useEntities`. */
 export interface UseEntityOptions {
@@ -31,21 +33,8 @@ export interface UseEntityOptions {
   readonly enabled?: boolean;
 }
 
-/** What `qd.<service>.useEntity(id)` returns. */
-export interface UseEntityResult<Row> {
-  /**
-   * The row as the subscriber's access tier sees it (fields above that tier
-   * are absent), with optimistic edits laid over it; `undefined` while
-   * loading, once removed, or after an error.
-   */
-  readonly data: Row | undefined;
-  /** True until the first answer for the row. */
-  readonly isLoading: boolean;
-  /** True when the server says the row does not exist (deleted, or never there), or an optimistic removal hides it. */
-  readonly isRemoved: boolean;
-  /** Why the subscription failed or ended: `FORBIDDEN` when access is refused or revoked. */
-  readonly error: QuickdrawError | null;
-}
+/** What `qd.<service>.useEntity(id)` returns: what is shown of the row. */
+export type UseEntityResult<Row> = EntitySnapshot<Row>;
 
 /** What `qd.<service>.useEntities(ids)` returns. */
 export interface UseEntitiesResult<Row> {
@@ -59,22 +48,6 @@ export interface UseEntitiesResult<Row> {
   readonly error: QuickdrawError | null;
   /** Each failed row's error, by id. */
   readonly errors: ReadonlyMap<string, QuickdrawError>;
-}
-
-/** What the hooks show of an entry. */
-function shown<Row>(
-  entry: EntityEntry<Row> | null | undefined,
-  view: OverlayView,
-  active: boolean,
-): UseEntityResult<Row> {
-  const held = entry ?? (EMPTY_ENTITY as EntityEntry<Row>);
-  const data = held.data === undefined ? undefined : view.apply(held.data, { readAt: held.readAt });
-  return {
-    data,
-    isLoading: active && held.data === undefined && !held.removed && held.error === null,
-    isRemoved: held.removed || (held.data !== undefined && data === undefined),
-    error: held.error,
-  };
 }
 
 /** `qd.<service>.useEntity(id, options)`: row `id` of `service`, live. A `null` or empty id holds nothing. */
@@ -94,7 +67,7 @@ export function useEntity<Row>(
   const { data: entry } = useQuery(entryQuery<EntityEntry<Row>>(entityKey(service, rowId)));
   // Disabled, or awaiting new credentials' hello, it shows nothing of what is cached.
   const held = active && !awaiting ? entry : undefined;
-  return useMemo(() => shown(held, view, active), [held, view, active]);
+  return useMemo(() => shownRow(held, view, active), [held, view, active]);
 }
 
 const NO_ENTRIES: readonly undefined[] = Object.freeze([]);
@@ -118,7 +91,7 @@ function combined<Row>(
   const errors = new Map<string, QuickdrawError>();
   let isLoading = false;
   for (const [position, id] of ids.entries()) {
-    const row = shown(entries[position], view, active && id !== "");
+    const row = shownRow(entries[position], view, active && id !== "");
     data.push(row.data);
     if (row.data !== undefined) {
       byId.set(id, row.data);

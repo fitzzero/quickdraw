@@ -8,12 +8,14 @@
 // `react-dom` and every `@tanstack/` package for the whole process, to
 // `import` and `require` alike, as if they were not installed: `./client/core`,
 // or anything it loads at any time, importing one of them fails this script.
-// With the hook on, it serves a method and a stream with the built server
-// (`./server`, which needs neither), then reaches both through
-// `./client/core`: the method over a v5 socket with `createQuickdrawConnection`
-// and `callData`, and over HTTP with the `createServerCaller` it re-exports
-// from `./utils`; the stream's seed through a live store (`liveStoreOf` and
-// `holdStream`).
+// With the hook on, it serves two methods and a stream with the built server
+// (`./server`, which needs neither), then reaches them through
+// `./client/core`: a query over a v5 socket with `createQuickdrawConnection`,
+// `callData` and `callMethod`, and over HTTP with the `createServerCaller` it
+// re-exports from `./utils`; the stream's seed through a live store
+// (`liveStoreOf` and `holdStream`); and a mutation through that store
+// (`mutationOf`). Its connection closed, the script must end by itself: the
+// edit the mutation showed at once would wait 10 s for the server's own copy.
 
 import "./refuse-react.mjs";
 import assert from "node:assert/strict";
@@ -43,11 +45,25 @@ const echo = root.defineContract("echoService", {
   methods: { say: root.query({ input: text, output: text }) },
   streams: { news: { item: text, seed: 2, access: "public" } },
 });
-const echoService = server.initQuickdraw().defineService(echo, {
+const anything = {
+  "~standard": { version: 1, vendor: "smoke", validate: (value) => ({ value }) },
+};
+const notes = root.defineContract("noteService", {
+  entity: anything,
+  methods: { rename: root.mutation({ input: anything, output: "entity" }) },
+});
+const qd = server.initQuickdraw();
+const echoService = qd.defineService(echo, {
   methods: { say: { access: "public", handler: ({ input }) => input.toUpperCase() } },
 });
+const noteService = qd.defineService(notes, {
+  project: { entity: { keys: ["id", "title"] } },
+  methods: {
+    rename: { access: "public", handler: ({ input }) => ({ ...input, body: "not projected" }) },
+  },
+});
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, child: () => quiet };
-const app = server.createServer({ services: [echoService], logger: quiet });
+const app = server.createServer({ services: [echoService, noteService], logger: quiet });
 await new Promise((listening) => {
   app.httpServer.listen(0, "127.0.0.1", listening);
 });
@@ -64,6 +80,10 @@ try {
       await core.callData(connection, { service: "echoService", method: "say", input: "core" }),
       "CORE",
     );
+    assert.equal(
+      await core.callMethod(connection, { contract: echo, method: "say", input: "typed" }),
+      "TYPED",
+    );
     const seed = await new Promise((resolve, reject) => {
       const news = core.holdStream(live, { contract: echo, stream: "news" }, (feed) => {
         if (feed.error !== null) {
@@ -76,6 +96,11 @@ try {
       });
     });
     assert.deepEqual(seed, ["second", "third"]);
+    const rename = core.mutationOf(live, { contract: notes, method: "rename" });
+    assert.deepEqual(await rename.mutateAsync({ id: "n1", title: "Renamed" }), {
+      id: "n1",
+      title: "Renamed",
+    });
   } finally {
     connection.close();
   }
@@ -84,6 +109,10 @@ try {
 } finally {
   await app.close();
 }
+const closedAt = performance.now();
+process.once("exit", () => {
+  assert.ok(performance.now() - closedAt < 5000, "the script ran on after its connection closed");
+});
 console.log(
-  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, and holds its stream in a live store, with React and TanStack Query refused`,
+  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, and holds its stream and sends a mutation in a live store, with React and TanStack Query refused`,
 );

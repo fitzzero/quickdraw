@@ -29,7 +29,7 @@ import { QuickdrawError } from "../protocol/errors";
 import { call, isNotModified, type CallRequest } from "./call";
 import { mayConnect, type QuickdrawConnection } from "./connection";
 import type { MethodQueryKey } from "./keys";
-import { overlaysOf } from "./optimistic";
+import { overlaysOf } from "./queryOverlays";
 import { rowShapeOf } from "./overlayRows";
 import { rememberReadAt, rememberVersion, versionOf } from "./versions";
 

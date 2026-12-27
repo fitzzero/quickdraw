@@ -49,8 +49,7 @@ export interface LiveCache {
 
 /**
  * What the live stores tell the overlays of optimistic mutations, and ask of
- * them: the overlay store of a `QueryClient` (`../optimistic.ts`), or
- * `NO_LIVE_OVERLAYS` where no optimistic mutation opens a layer.
+ * them: the overlay store (`../optimistic.ts`) of their cache.
  */
 export interface LiveOverlays {
   /**
@@ -67,15 +66,6 @@ export interface LiveOverlays {
   /** Calls `listener` whenever a layer or an addition changes; returns the unsubscribe function. */
   subscribe(listener: () => void): () => void;
 }
-
-/** No overlays: nothing is told, and no scope ever needs a load to settle an addition. */
-export const NO_LIVE_OVERLAYS: LiveOverlays = Object.freeze({
-  observe: () => undefined,
-  now: () => 0,
-  settle: () => undefined,
-  unchecked: () => [],
-  subscribe: () => () => undefined,
-});
 
 /** The connection, cache and overlays one set of live stores works with. */
 export interface LiveHost {

@@ -19,17 +19,12 @@
 import type { UseMutationResult } from "@tanstack/react-query";
 import { useRef } from "react";
 import type { QuickdrawError } from "../protocol/errors";
-import { callData, isNotModified } from "./call";
 import { useQuickdrawContext } from "./context";
 import { methodKeyPrefix } from "./keys";
 import { createMutationTrace, loopGuardOf, type MutationTrace } from "./loopGuard";
 import type { MethodTarget } from "./members";
-import {
-  applyWhenMutationFails,
-  mutateOptimistically,
-  type OptimisticCache,
-  type OptimisticUpdate,
-} from "./optimisticCall";
+import { attemptMutation, type OptimisticCache, type OptimisticUpdate } from "./optimisticCall";
+import { applyWhenMutationFails, storeOf } from "./queryOverlays";
 import { useUserMutation, type UserMutation, type UserMutationOptions } from "./userMutation";
 
 /**
@@ -71,11 +66,6 @@ export function useMethodMutation<Output, Variables, Context = unknown, Cache = 
   traced.current ??= createMutationTrace();
   const trace = traced.current;
   const { optimistic, ...rest } = options;
-  const optimisticTarget = {
-    service: target.service,
-    entityOutput: target.output === "entity",
-    collections: target.collections,
-  };
   // The hook's own mutate, so a refused item's retry() goes through it (finding F8.3).
   const resend = useRef<UserMutation<Output, Variables, Context>["sendAs"]>(undefined);
   const { result, sendAs } = useUserMutation<Output, Variables, Context>(
@@ -84,30 +74,14 @@ export function useMethodMutation<Output, Variables, Context = unknown, Cache = 
     { mutationKey: methodKeyPrefix(target.service, target.method), ...rest },
     (input, ticket) => {
       loopGuardOf(queryClient).mutated(trace, target.service, target.method);
-      return mutateOptimistically<Output>(
-        queryClient,
-        optimisticTarget,
-        optimistic as false | OptimisticUpdate<unknown> | undefined,
+      return attemptMutation<Output>(storeOf(queryClient), connection, target, {
         input,
-        (replied) =>
-          callData<Output>(connection, {
-            service: target.service,
-            method: target.method,
-            input,
-            kind: "mutation",
-            onReply: (reply) => {
-              if (!isNotModified(reply)) {
-                replied(reply.d as Output);
-              }
-            },
-          }),
-        {
-          resend: async () => await resend.current?.(input, ticket),
-          onFailed: (apply) => {
-            applyWhenMutationFails(queryClient, input, apply);
-          },
+        optimistic: optimistic as false | OptimisticUpdate<unknown> | undefined,
+        resend: async () => await resend.current?.(input, ticket),
+        onFailed: (apply) => {
+          applyWhenMutationFails(queryClient, input, apply);
         },
-      );
+      });
     },
   );
   resend.current = sendAs;

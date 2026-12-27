@@ -16,8 +16,42 @@ places of that change in an app, or makes the edit.
   value is indented JSON as before, and so is an error. `POST /mcp/invoke`
   answers as before. (note: mcp-text-answers)
 
+### Client
+
+- **What somebody sends is there at once, also without React: `mutationOf` on
+  `./client/core`.** `mutationOf(live, { contract, method, optimistic })` is a
+  mutation of a live store, and sends through the same code as `useMutation`.
+  `mutate(input)` returns nothing; `mutateAsync(input)` resolves with the
+  output, or rejects with the `QuickdrawError`. An edit shows at once in
+  `holdEntity` and in every held scope with that row, and so does what an
+  `optimistic` function adds or removes; it goes back when the server refuses
+  it. A `holdCollection` snapshot has three more fields, which mean what they
+  mean in `useCollection`: `pending` (on its way), `checking` (the line broke
+  before the answer; the next load decides) and `refused`, whose items wait for
+  `retry()` or `dismiss()`, also while nobody holds the scope. So a chat
+  without React needs no list of unsent messages of its own. The types of an
+  update (`OptimisticCacheOf`, `RefusedItem` and the others) are on
+  `./client/core` too.
+- **`callMethod(connection, { contract, method, input })` on `./client/core`**:
+  one call without React, typed by the contract as `.call(input)` is in the
+  typed client. A misspelled method, a wrong or missing input, or a `signal`
+  for a mutation doesn't compile. `callData` stays for code that has only
+  names. Lint's `quickdraw/no-untyped-client` knows `callMethod` too.
+- **A holding doesn't call its listener for rows that come again unchanged.** A
+  load that brought a scope's rows once more, with the same values, called it
+  again. A field that holds an object or a list still counts as changed when it
+  is loaded again.
+
 ### Fixed
 
+- **A message is no longer in its list and failed at the same time.** When the
+  answer to a create got lost, `retry()` sent it again with the same id, and the
+  first call's row arrived before the server answered `CONFLICT`, the item stood
+  in `items` and stayed in `useCollection().refused` too. It now leaves
+  `refused` as soon as its scope holds its id, as the README says.
+- **Two clicks on "Retry" send once.** A second `retry()` of a refused item,
+  before the first had ended, sent the same call again: two rows, when the
+  server makes the ids. It now waits for the first one.
 - **An app that also has `@fitzzero/quickdraw-ui`, or another package named
   `@fitzzero/quickdraw-…` that core doesn't release, gets its daily upgrades
   again.** The upgrade workflow took that package's version for a second one of

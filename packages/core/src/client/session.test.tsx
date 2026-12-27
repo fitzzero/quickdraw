@@ -22,9 +22,9 @@ import { createQuickdrawClient } from "./createClient";
 import { collectionKey, entityKey, methodKey } from "./keys";
 import { fakeConnection, fakeHello } from "./live/__tests__/fakeSocket";
 import { as, freshClient, liveDataHarness, taskContract } from "./live/__tests__/server";
-import { overlaysOf } from "./optimistic";
 import { mutateOptimistically } from "./optimisticCall";
 import { QuickdrawProvider, useQuickdraw } from "./provider";
+import { overlaysOf, storeOf } from "./queryOverlays";
 import { renderWithQuickdraw } from "../testing/client";
 import { cacheSessionOf } from "./cacheSession";
 import { placeholderFromSession } from "./index";
@@ -74,7 +74,7 @@ describe("the session of a connection and a QueryClient", () => {
       fill();
       const overlays = overlaysOf(queryClient);
       void mutateOptimistically(
-        queryClient,
+        storeOf(queryClient),
         { service: "taskService", entityOutput: true },
         undefined,
         { id: "t1", title: "Pending" },
@@ -140,7 +140,7 @@ describe("the session of a connection and a QueryClient", () => {
     queryClient.setQueryData(["app", "own"], "kept");
     const overlays = overlaysOf(queryClient);
     void mutateOptimistically(
-      queryClient,
+      storeOf(queryClient),
       { service: "taskService", entityOutput: true },
       undefined,
       { id: "t1", title: "Pending" },

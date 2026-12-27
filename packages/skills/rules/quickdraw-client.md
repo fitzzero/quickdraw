@@ -277,12 +277,15 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   `caller.task.get.prefetch(queryClient, input)` fills the keys the hooks
   read, for `dehydrate` and `HydrationBoundary`.
 - React Native uses the same client and provider (no DOM is needed).
-  React-free code (a Node script, a CLI, a worker) imports
-  `@fitzzero/quickdraw-core/client/core`, which needs neither React nor
-  TanStack Query installed: it makes a connection with
+  React-free code (a Node script, a CLI, a worker, a page without React)
+  imports `@fitzzero/quickdraw-core/client/core`, which needs neither React
+  nor TanStack Query installed: it makes a connection with
   `createQuickdrawConnection({ url, auth })`, calls `open()`, and calls
-  `callData(connection, { service: "taskService", method: "get", input })`.
-  `./client` re-exports the same functions. Its live data is a live store:
+  `callMethod(connection, { contract: task, method: "get", input })`, typed
+  by the contract. `callData(connection, { service, method, input })` takes
+  names, and nothing checks them: only for code without a contract.
+  `./client` re-exports the same functions.
+- React-free live data is a live store:
   `const live = liveStoreOf(connection)` (before `open()`, one per
   connection), then
   `holdCollection(live, { contract, collection, scope }, listener)` (also
@@ -290,12 +293,22 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   `holdEntity(live, { contract, id }, listener)` and
   `holdStream(live, { contract, stream, scope }, listener)` (`scope` for a
   scoped stream only; also `max`), typed by the contract. The listener gets
-  what the hook would return (without optimistic overlays), first once
-  `hold*` has returned (so it may call the holding's `release()`), then at
-  most once a microtask as it changes; check `error` as well as the data.
-  Call `release()` when done: the entry goes a tick after its last holding
-  ends. Never call `liveStoreOf` on a connection a `QuickdrawProvider` or
-  `liveDataOf` uses (it throws): give the script its own connection.
+  what the hook would return, first once `hold*` has returned (so it may
+  call the holding's `release()`), then at most once a microtask as it
+  changes; check `error` as well as the data. Call `release()` when done:
+  the entry goes a tick after its last holding ends. Never call
+  `liveStoreOf` on a connection a `QuickdrawProvider` or `liveDataOf` uses
+  (it throws): give the script its own connection.
+- React-free mutations go through
+  `mutationOf(live, { contract, method, optimistic })`, not `callMethod`,
+  wherever something held should show them at once: `mutate(input)`, or
+  `mutateAsync(input)` for the output. Write `optimistic` as for
+  `useMutation`. Draw a scope's `pending` ids as sending, its `checking` ids
+  as unknown, and its `refused` items (added with `{ onRefused: "keep" }`)
+  with their `retry()` and `dismiss()`; keep no list of unsent items of your
+  own. Give a created row its id with `newId()`: a lost answer is then found
+  out, and a `retry()` writes nothing twice. There is no `isPending`,
+  `onSuccess` or `onError`: read the snapshot, or await `mutateAsync`.
 - Code that keeps a TanStack `QueryClient` without hooks (a React Native
   module) holds live rows in it: `liveDataOf(connection, queryClient)` from
   `./client`. A row or scope it holds keeps its entry past `gcTime` until it

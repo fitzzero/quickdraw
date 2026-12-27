@@ -1,8 +1,9 @@
 // What a script holds of its live store (RFC 0003 sections 7, 11.5 and
-// 12.5): a row, a collection scope or a stream feed, read as the hooks show
-// it (without the optimistic overlays, which never open on a live store),
-// and told to a listener as it changes (`holdCollection.ts`,
-// `holdEntity.ts`, `holdStream.ts`). A holding holds its row, scope or feed
+// 12.5): a row, a collection scope or a stream feed, shown as the hooks show
+// it, with the overlays of the store's own optimistic mutations
+// (`../mutationOf.ts`), and told to a listener as it changes
+// (`holdCollection.ts`, `holdEntity.ts`, `holdStream.ts`). The types of what
+// is shown are here for both. A holding holds its row, scope or feed
 // in the store until `release`, which lets go of it (the store
 // unsubscribes a tick after its last holding ends) and calls the listener
 // no more.
@@ -20,6 +21,7 @@
 
 import type { QuickdrawError } from "../../protocol/errors";
 import type { QuickdrawConnection } from "../connection";
+import type { RefusedItem } from "../refused";
 import { notifyEach } from "../watch";
 
 /** A row, scope or feed a script holds (`holdCollection`, `holdEntity`, `holdStream`). */
@@ -34,10 +36,40 @@ export interface Holding<Snapshot> {
   release(): void;
 }
 
-/** What `holdCollection` shows of a scope: `useCollection`'s result, without the optimistic overlays. */
+/** What is shown of a scope, by `holdCollection` and `useCollection` alike. */
 export interface CollectionSnapshot<Item, Row> {
-  /** The items loaded among the members shown, in order. */
+  /**
+   * The items loaded among the members shown, in order, with the items
+   * optimistic updates added (`cache.addItem`) in their place until the
+   * scope's own copies arrive.
+   */
   readonly items: readonly Item[];
+  /**
+   * The ids of the items shown that an optimistic update added and whose
+   * call is in flight: style them as sending. Empty when there are none.
+   */
+  readonly pending: ReadonlySet<string>;
+  /**
+   * The ids among `pending` whose call's outcome is unknown: its connection
+   * dropped after it was sent, or it timed out, so the server may have made
+   * the write. Show them as checking. Each ends with the scope's next load:
+   * its own copy shows when the scope holds its id, and a load that answers
+   * without it refuses it (into `refused` with `onRefused: "keep"`). Only an
+   * id the client made, which the server keeps, can be found: give an item
+   * one (`newId()`) when the app may send its call again. Empty when there
+   * are none.
+   */
+  readonly checking: ReadonlySet<string>;
+  /**
+   * The items an optimistic update added with `onRefused: "keep"` whose call
+   * was refused, oldest first, each with its error, `dismiss()` and
+   * `retry()`: not among `items`, so show them where the app shows a failed
+   * send. `retry()` sends the same call again; send it only when the call is
+   * idempotent (an id the client made, which the server keeps), since a
+   * refusal after an unknown outcome may follow a write the server made.
+   * Empty when there are none.
+   */
+  readonly refused: readonly RefusedItem<Item>[];
   /**
    * The members shown, in order: one row each, `id` and the index fields.
    * `undefined` for a collection without an index, and for a scope too large
@@ -62,8 +94,8 @@ export interface CollectionSnapshot<Item, Row> {
   readonly error: QuickdrawError | null;
 }
 
-/** A collection scope a script holds. */
-export interface CollectionHolding<Item, Row> extends Holding<CollectionSnapshot<Item, Row>> {
+/** What loads more of a scope: a holding's, and a hook's. */
+export interface ScopeActions {
   /** Loads the next page; a load of the whole scope that starts meanwhile cancels it. */
   loadMore(): Promise<void>;
   /** Loads the items of members `ids` (at most 200 per request). Rejects with the server's refusal. */
@@ -72,16 +104,21 @@ export interface CollectionHolding<Item, Row> extends Holding<CollectionSnapshot
   refresh(): Promise<void>;
 }
 
-/** What `holdEntity` shows of a row: `useEntity`'s result, without the optimistic overlays. */
+/** A collection scope a script holds. */
+export interface CollectionHolding<Item, Row>
+  extends Holding<CollectionSnapshot<Item, Row>>, ScopeActions {}
+
+/** What is shown of a row, by `holdEntity` and `useEntity` alike. */
 export interface EntitySnapshot<Row> {
   /**
    * The row as the subscriber's access tier sees it (fields above that tier
-   * are absent); `undefined` while loading, once removed, or after an error.
+   * are absent), with optimistic edits laid over it; `undefined` while
+   * loading, once removed, or after an error.
    */
   readonly data: Row | undefined;
   /** True until the first answer for the row. */
   readonly isLoading: boolean;
-  /** True when the server says the row does not exist (deleted, or never there). */
+  /** True when the server says the row does not exist (deleted, or never there), or an optimistic removal hides it. */
   readonly isRemoved: boolean;
   /** Why the subscription failed or ended: `FORBIDDEN` when access is refused or revoked. */
   readonly error: QuickdrawError | null;

@@ -1,19 +1,21 @@
 // `holdEntity(store, target, listener)` (RFC 0003 sections 6 and 11.5): one
 // row of a contract's entity, held in a script's live store
-// (`liveStore.ts`) and shown as `useEntity` shows it, with no optimistic
-// overlays: loaded with `qd:sub`, kept current by the server's frames,
-// resumed by revision after a reconnect. See `holding.ts` for when the
-// listener is called.
+// (`liveStore.ts`) and shown as `useEntity` shows it (`shown.ts`): loaded
+// with `qd:sub`, kept current by the server's frames, resumed by revision
+// after a reconnect, with the edits of the store's mutations
+// (`../mutationOf.ts`) laid over it. See `holding.ts` for when the listener
+// is called.
 //
 // React-free, and TanStack-free.
 
 import type { AnyContract, RowSchema } from "../../contract/defineContract";
 import type { EntityOf } from "../../contract/infer";
-import { awaitingHelloOf } from "../cacheSession";
 import { entityKey } from "../keys";
-import { EMPTY_ENTITY, type EntityEntry } from "./entities";
+import type { EntityEntry } from "./entities";
+import { entrySource } from "./entryHolding";
 import { holdingOf, type EntitySnapshot, type Holding } from "./holding";
-import { liveCacheOf, type LiveStore } from "./liveStore";
+import type { LiveStore } from "./liveStore";
+import { shownRow } from "./shown";
 
 /** A contract that declares an entity: what `holdEntity` takes. */
 export type EntityContract = AnyContract & { readonly entity: RowSchema };
@@ -23,16 +25,6 @@ export interface HoldEntityTarget<C extends EntityContract> {
   readonly contract: C;
   /** The row's id: a non-empty string. */
   readonly id: string;
-}
-
-function snapshotOf(entry: EntityEntry | undefined): EntitySnapshot<unknown> {
-  const held = entry ?? EMPTY_ENTITY;
-  return Object.freeze({
-    data: held.data,
-    isLoading: held.data === undefined && !held.removed && held.error === null,
-    isRemoved: held.removed,
-    error: held.error,
-  });
 }
 
 /**
@@ -59,27 +51,14 @@ export function holdEntity<C extends EntityContract>(
   if (typeof id !== "string" || id === "") {
     throw new TypeError("holdEntity: id must be a non-empty string");
   }
-  const cache = liveCacheOf(store);
-  const { connection } = store;
-  const key = entityKey(contract.name, id);
-  let last:
-    | { readonly entry: EntityEntry | undefined; readonly snapshot: EntitySnapshot<unknown> }
-    | undefined;
-  const read = (): EntitySnapshot<unknown> => {
-    // Awaiting new credentials' hello, it shows nothing of what is cached.
-    const entry = awaitingHelloOf(connection, cache)
-      ? undefined
-      : (cache.get(key) as EntityEntry | undefined);
-    if (last !== undefined && last.entry === entry) {
-      return last.snapshot;
-    }
-    const snapshot = snapshotOf(entry);
-    last = { entry, snapshot };
-    return snapshot;
-  };
+  const source = entrySource<EntityEntry, EntitySnapshot<unknown>>(
+    store,
+    entityKey(contract.name, id),
+    ({ entry, overlays }) => shownRow(entry, overlays),
+  );
   const release = store.entities.subscribe(contract.name, [id]);
   return holdingOf(
-    { connection, read, listen: (changed) => cache.listen(key, changed), letGo: release },
+    { ...source, letGo: release },
     listener as (snapshot: EntitySnapshot<unknown>) => void,
   ) as Holding<EntitySnapshot<EntityOf<C>>>;
 }

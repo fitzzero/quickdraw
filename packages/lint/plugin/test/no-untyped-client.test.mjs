@@ -116,6 +116,22 @@ run("no-untyped-client", {
       ],
     },
     {
+      name: "a contract's method called without the typed client",
+      filename: "apps/web/src/hooks/useTask.ts",
+      code: `
+        import { useMutation, useSuspenseQuery } from "@tanstack/react-query";
+        import { callMethod } from "@fitzzero/quickdraw-core/client";
+        export const useTask = (connection, id) =>
+          useSuspenseQuery({ queryKey: ["task", id], queryFn: () => callMethod(connection, { contract: task, method: "get", input: { id } }) });
+        export const useRename = (connection) =>
+          useMutation({ mutationFn: (input) => callMethod(connection, { contract: task, method: "rename", input }) });
+      `,
+      errors: [
+        { messageId: "untypedClient", data: { hook: "useSuspenseQuery" } },
+        { messageId: "untypedClient", data: { hook: "useMutation" } },
+      ],
+    },
+    {
       // The review's bad2 U4 and U5.
       name: "a fetch of the HTTP transport through a template, a concatenation or new URL",
       filename: COMPONENT,

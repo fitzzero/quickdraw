@@ -79,9 +79,15 @@ export function fakeConnection() {
     backoff: {},
   };
   const stateListeners = new Set<() => void>();
+  let calls = 0;
   const connection = {
     socket,
     subscriptionLane,
+    timeoutMs: 10_000,
+    nextCallId: () => {
+      calls += 1;
+      return calls;
+    },
     getState: () => state,
     subscribe: (listener: () => void) => {
       stateListeners.add(listener);
