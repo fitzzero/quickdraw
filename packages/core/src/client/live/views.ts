@@ -1,6 +1,7 @@
-// What `useCollection` shows of a scope's state (RFC 0003 sections 7.5 and
-// 11.4): the members a view selects, the items loaded among them in order,
-// with the overlays of optimistic mutations laid over both.
+// The rows `useCollection` and `holdCollection` show of a scope's state (RFC
+// 0003 sections 7.5 and 11.4): the members a view selects, the items loaded
+// among them in order, with the overlays of optimistic mutations laid over
+// both.
 //
 // A view is a named pure predicate of the contract, `(row, who) => boolean`,
 // run on the client over index rows, with `who` the connection's user from

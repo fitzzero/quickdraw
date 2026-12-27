@@ -7,7 +7,7 @@ same access checks; they differ in what the client side takes care of.
 | Way in                          | For                                            | Typed from the contracts |
 | ------------------------------- | ---------------------------------------------- | ------------------------ |
 | The typed client and its hooks  | React and React Native apps                    | yes                      |
-| The React-free connection       | Node scripts, workers, tests, non-React code   | by service and method    |
+| The React-free connection       | Node scripts, workers, tests, non-React code   | yes                      |
 | The wire, from `protocol-v5.md` | any other language: a Godot game, a native app | no                       |
 
 ## 1. The typed client
@@ -26,18 +26,27 @@ what to do and what not to.
 ## 2. The React-free connection
 
 `createQuickdrawConnection({ url, auth })` from
-`@fitzzero/quickdraw-core/client/core`, with `call` and `callData` for
-calls: the same handshake, backoff and reconnect as the hooks. That entry
-imports neither React nor TanStack Query, in its code or its types, so a
-Node script, a CLI or a worker installs only `socket.io-client`; it also
-holds peer links, host mode and the auth helpers, and `./client` re-exports
-all of it. Live rows, collection scopes and stream feeds need no
-`QueryClient` there either: `liveStoreOf(connection)` (made before
-`connection.open()`) holds them, and `holdEntity`, `holdCollection` and
-`holdStream` subscribe to one each, typed from its contract, and call a
-listener with what it shows until `release()`. Code that already owns a
-TanStack `QueryClient` keeps `liveDataOf(connection, queryClient)` from
-`./client`, still without React; one connection takes one or the other.
+`@fitzzero/quickdraw-core/client/core`: the same handshake, backoff and
+reconnect as the hooks.
+`callMethod(connection, { contract, method, input })` calls a method, typed
+from its contract; `call` and `callData` take the service's and the
+method's names, for code that has no contract. That entry imports neither
+React nor TanStack Query, in its code or its types, so a Node script, a CLI
+or a worker installs only `socket.io-client`; it also holds peer links,
+host mode and the auth helpers, and `./client` re-exports all of it.
+
+Live rows, collection scopes and stream feeds need no `QueryClient` there
+either: `liveStoreOf(connection)` (made before `connection.open()`) holds
+them, and `holdEntity`, `holdCollection` and `holdStream` subscribe to one
+each, typed from its contract, and call a listener with what it shows until
+`release()`. What somebody sends shows in them at once, as in the hooks:
+`mutationOf(live, { contract, method, optimistic })` sends a mutation
+through the code `useMutation` runs on. So a chat or a game without React
+shows a message before the server answers, and keeps it with "Retry" when
+the server refuses it. Code that already owns a TanStack `QueryClient`
+keeps `liveDataOf(connection, queryClient)` from `./client`, still without
+React; one connection takes one or the other.
+
 A React server component calls over HTTP instead, with
 `createServerCaller(contracts, { url, headers })` from
 `@fitzzero/quickdraw-core/utils`. The README's "Server components and other

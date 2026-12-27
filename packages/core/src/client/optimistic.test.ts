@@ -10,9 +10,9 @@ import { z } from "zod";
 import { QuickdrawError, listOf, nullable } from "../index";
 import { deferred, type Deferred } from "../server/__tests__/fixtures";
 import { collectionKey } from "./keys";
-import { overlaysOf, resetOverlays, settleAdditions, storeOf } from "./optimistic";
 import { mutateOptimistically, type OptimisticTarget } from "./optimisticCall";
 import { rowShapeOf, showRows } from "./overlayRows";
+import { overlaysOf, resetOverlays, settleAdditions, storeOf } from "./queryOverlays";
 
 const task: OptimisticTarget = { service: "taskService", entityOutput: true };
 const row = Object.freeze({ id: "t1", title: "T1", status: "open" });
@@ -26,7 +26,7 @@ function send(
 ) {
   const reply = deferred<unknown>();
   const call = vi.fn(() => reply.promise);
-  const done = mutateOptimistically(client, task, optimistic, input, call);
+  const done = mutateOptimistically(storeOf(client), task, optimistic, input, call);
   return { reply, call, done };
 }
 
@@ -217,7 +217,7 @@ describe("a finished call", () => {
     overlays.observe("taskService", "t1", 5);
     const reply = deferred<unknown>();
     const done = mutateOptimistically(
-      client,
+      storeOf(client),
       task,
       undefined,
       { id: "t1", title: "New" },
@@ -286,7 +286,7 @@ describe("an added item", () => {
   function create(client: QueryClient, item: Record<string, unknown>) {
     const reply = deferred<unknown>();
     const done = mutateOptimistically(
-      client,
+      storeOf(client),
       board,
       (_input, cache) => cache.addItem("board", "p1", item),
       { title: item.title },
@@ -340,7 +340,7 @@ describe("an added item", () => {
       return reply.promise;
     };
     const done = mutateOptimistically(
-      client,
+      storeOf(client),
       board,
       (_input, cache) => cache.addItem("board", "p1", { title: "Draft" }, { onRefused: "keep" }),
       { title: "Draft" },
@@ -367,7 +367,7 @@ describe("an added item", () => {
     // A bad option is refused as the update runs.
     await expect(
       mutateOptimistically(
-        client,
+        storeOf(client),
         board,
         (_input, cache) =>
           cache.addItem("board", "p1", { title: "x" }, { onRefused: "maybe" as "keep" }),
@@ -449,7 +449,7 @@ describe("an added item", () => {
     /** A create whose call fails with `error`: kept or dropped on a refusal, with a client id or not. */
     const failing = async (title: string, error: Error, keep: boolean, id?: string) => {
       const done = mutateOptimistically(
-        client,
+        storeOf(client),
         board,
         (_input, cache) =>
           cache.addItem(
@@ -510,7 +510,7 @@ describe("an added item", () => {
     const client = new QueryClient();
     const view = () => overlaysOf(client).view("taskService");
     const done = mutateOptimistically(
-      client,
+      storeOf(client),
       board,
       (_input, cache) =>
         cache.addItem("board", "p1", { id: "m3", title: "Sent" }, { onRefused: "keep" }),
@@ -555,7 +555,7 @@ describe("an added item", () => {
       const view = () => overlaysOf(client).view("taskService");
       const reply = deferred<unknown>();
       const done = mutateOptimistically(
-        client,
+        storeOf(client),
         board,
         (_input, cache) => {
           cache.addItem("board", "p1", { title: "Kept" }, { onRefused: "keep" });
@@ -583,7 +583,7 @@ describe("an added item", () => {
     create(client, { id: "client-made", title: "Draft" });
     expect(scopeOf(client)()[0]?.item.id).toBe("client-made");
     const refused = (update: Parameters<typeof mutateOptimistically>[2]) =>
-      mutateOptimistically(client, board, update, {}, () => Promise.resolve(null));
+      mutateOptimistically(storeOf(client), board, update, {}, () => Promise.resolve(null));
     await expect(
       refused((_input, cache) => cache.addItem("board", "", { title: "x" })),
     ).rejects.toThrow("addItem: the scope must be the scope's value, a non-empty string");
@@ -635,7 +635,7 @@ describe("an added item", () => {
       },
     } as const;
     void mutateOptimistically(
-      client,
+      storeOf(client),
       target,
       (_input, cache) => cache.addEntity({ projectId: "p1", status: "open", assigneeId: null }),
       {},
@@ -672,7 +672,7 @@ describe("an added item", () => {
     /** A create of `m1` (an id the client made) whose call failed with `error`, kept if refused. */
     async function failed(client: QueryClient, error: Error, keep = true): Promise<void> {
       const done = mutateOptimistically(
-        client,
+        storeOf(client),
         board,
         (_input, cache) =>
           cache.addItem(
@@ -722,7 +722,7 @@ describe("an added item", () => {
         async (client) => {
           const reply = deferred<unknown>();
           const done = mutateOptimistically(
-            client,
+            storeOf(client),
             board,
             (_input, cache) => {
               cache.addItem("board", "p1", { title: "Dropped" });
@@ -899,7 +899,7 @@ describe("calls that open no layer", () => {
     const listener = vi.fn();
     overlays.subscribe(listener);
     const result = await mutateOptimistically(
-      client,
+      storeOf(client),
       target,
       optimistic,
       input,
@@ -963,7 +963,7 @@ describe("the store", () => {
     const overlays = overlaysOf(client);
     const label = { service: "labelService", entityOutput: true } as const;
     await mutateOptimistically(
-      client,
+      storeOf(client),
       label,
       undefined,
       { id: "l1", name: "New" },

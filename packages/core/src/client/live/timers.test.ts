@@ -1,11 +1,17 @@
 // What the live stores leave running (RFC 0003 sections 6, 7 and 11.5): no
 // timer once their connection closes, or once the hooks that held their rows
-// and scopes are gone. Over a socket the test drives, with fake timers.
+// and scopes are gone; nor does a live store's mutation (section 11.4). Over
+// a socket the test drives, with fake timers.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { defineContract } from "../../contract/defineContract";
+import { mutation } from "../../contract/methods";
+import { mutationOf } from "../mutationOf";
 import { CACHES } from "./__tests__/caches";
 import { fakeConnection } from "./__tests__/fakeSocket";
 import type { CollectionTarget } from "./collectionLoads";
+import { liveOverlaysOf, liveStoreOf } from "./liveStore";
 
 const target: CollectionTarget = {
   service: "chatService",
@@ -116,5 +122,48 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(fake.sent("qd:col:sub").at(-1)?.frame).toMatchObject({ since: 100 });
       expect(vi.getTimerCount()).toBe(1);
     });
+  });
+});
+
+describe("a live store's mutations", () => {
+  const chat = defineContract("chatService", {
+    entity: z.object({ id: z.string(), v: z.number() }),
+    methods: {
+      edit: mutation({ input: z.object({ id: z.string(), v: z.number() }), output: "entity" }),
+    },
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("leave no timer once the connection closes, and wait on once it opens again", async () => {
+    const fake = fakeConnection();
+    const live = liveStoreOf(fake.connection);
+    const edited = mutationOf(live, { contract: chat, method: "edit" }).mutateAsync({
+      id: "m1",
+      v: 2,
+    });
+    fake.answer("qd:call", 0, { ok: true, d: { id: "m1", v: 2 } });
+    await edited;
+    const shown = () => liveOverlaysOf(live).applyOverlay("chatService", { id: "m1", v: 1 });
+    expect(shown()).toEqual({ id: "m1", v: 2 });
+    // The edit is done, and waits 10 s at most for the server's data to have it.
+    expect(vi.getTimerCount()).toBe(1);
+    fake.close();
+    expect(vi.getTimerCount()).toBe(0);
+    // Closed, it still shows what was written.
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(shown()).toEqual({ id: "m1", v: 2 });
+
+    fake.setState({ status: "connecting" });
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shown()).toEqual({ id: "m1", v: 1 });
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

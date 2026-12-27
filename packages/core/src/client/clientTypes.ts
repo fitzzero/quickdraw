@@ -39,7 +39,9 @@ import type {
   UseEntityResult,
 } from "./live/memberTypes";
 import type { SearchMemberOf } from "./live/searchTypes";
-import type { OptimisticCache } from "./optimistic";
+import type { MutationVariables, OptimisticCacheOf } from "./mutationTypes";
+
+export type { MutationVariables, OptimisticCacheOf } from "./mutationTypes";
 
 /** Options of a query member's `call`. */
 export interface QueryCallOptions {
@@ -63,10 +65,6 @@ type InputArgs<C extends AnyContract, M extends MethodName<C>, Rest extends unkn
   undefined extends InputOf<C, M>
     ? [input?: InputOf<C, M>, ...rest: Rest]
     : [input: InputOf<C, M>, ...rest: Rest];
-
-/** What a mutation's `mutate` takes: its input, which may be left out when the method accepts `undefined`. */
-export type MutationVariables<C extends AnyContract, M extends MethodName<C>> =
-  undefined extends InputOf<C, M> ? InputOf<C, M> | void : InputOf<C, M>;
 
 /** `qd.<key>.<query>`. */
 export interface QueryMember<C extends AnyContract, M extends MethodName<C>> {
@@ -95,17 +93,6 @@ export interface QueryMember<C extends AnyContract, M extends MethodName<C>> {
     updater: Updater<OutputOf<C, M> | undefined, OutputOf<C, M> | undefined>,
   ): OutputOf<C, M> | undefined;
 }
-
-/**
- * What a custom optimistic update of a mutation of contract `C` writes
- * through: layers over its entity's rows and its collections' items, and
- * items added to its collections' scopes.
- */
-export type OptimisticCacheOf<C extends AnyContract> = OptimisticCache<
-  EntityOf<C>,
-  { readonly [K in CollectionName<C>]: ItemOf<C, K> },
-  { readonly [K in CollectionName<C>]: ScopeOf<C, K> }
->;
 
 /** `qd.<key>.<mutation>`. */
 export interface MutationMember<C extends AnyContract, M extends MethodName<C>> {

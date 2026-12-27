@@ -5,21 +5,35 @@
 // (`__tests__/caches.ts`), and `test/client-core/liveStore.test.ts` runs it
 // against a real server with React and TanStack refused.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineContract } from "../../contract/defineContract";
+import { mutation } from "../../contract/methods";
 import { tick } from "../../server/__tests__/fixtures";
 import { collectionKey, entityKey } from "../keys";
+import { mutationOf } from "../mutationOf";
 import { fakeConnection, fakeHello, testQueryClient } from "./__tests__/fakeSocket";
+import { entrySource } from "./entryHolding";
 import { holdCollection } from "./holdCollection";
 import { holdEntity } from "./holdEntity";
 import type { CollectionSnapshot, EntitySnapshot, StreamSnapshot } from "./holding";
 import { holdStream } from "./holdStream";
 import { liveDataOf } from "./liveData";
-import { liveCacheOf, liveStoreOf } from "./liveStore";
+import { liveCacheOf, liveOverlaysOf, liveStoreOf } from "./liveStore";
+
+const messageRow = z.object({
+  id: z.string(),
+  chatId: z.string(),
+  v: z.number(),
+  owner: z.string(),
+});
 
 const chat = defineContract("chatService", {
-  entity: z.object({ id: z.string(), chatId: z.string(), v: z.number(), owner: z.string() }),
+  entity: messageRow,
+  methods: {
+    post: mutation({ input: messageRow, output: "entity" }),
+    edit: mutation({ input: z.object({ id: z.string(), v: z.number() }), output: "entity" }),
+  },
   collections: {
     byChat: { scope: "chatId", item: "entity", order: [["id", "asc"]] },
     board: {
@@ -169,6 +183,23 @@ describe("the live store's cache", () => {
   });
 });
 
+type Fake = ReturnType<typeof fakeConnection>;
+
+/** The two ways a server ends a session: it disconnects the socket, or refuses its next connect. */
+const SESSION_ENDS: readonly ((fake: Fake) => void)[] = [
+  (fake) => {
+    fake.setState({ hello: null, status: "disconnected" });
+    fake.deliver("disconnect", "io server disconnect");
+  },
+  (fake) => {
+    fake.setState({ hello: null, status: "disconnected" });
+    fake.deliver(
+      "connect_error",
+      Object.assign(new Error("Authentication failed"), { data: { code: "UNAUTHENTICATED" } }),
+    );
+  },
+];
+
 describe("the live store's session", () => {
   it("another user's hello removes every entry, held or not, and the store loads what it holds for them", async () => {
     const { fake, cache, scope, rowKey, scopeKey } = await loaded();
@@ -191,20 +222,7 @@ describe("the live store's session", () => {
   });
 
   it("a session the server ends removes every entry; a refusal INTERNAL keeps them", async () => {
-    const ends = [
-      (fake: ReturnType<typeof fakeConnection>): void => {
-        fake.setState({ hello: null, status: "disconnected" });
-        fake.deliver("disconnect", "io server disconnect");
-      },
-      (fake: ReturnType<typeof fakeConnection>): void => {
-        fake.setState({ hello: null, status: "disconnected" });
-        fake.deliver(
-          "connect_error",
-          Object.assign(new Error("Authentication failed"), { data: { code: "UNAUTHENTICATED" } }),
-        );
-      },
-    ];
-    for (const end of ends) {
+    for (const end of SESSION_ENDS) {
       const { fake, cache, row, rowKey, scopeKey } = await loaded();
       const unheld = entityKey("chatService", "gone");
       cache.set(unheld, { data: message("gone") });
@@ -224,6 +242,57 @@ describe("the live store's session", () => {
     fake.setState({ hello: fakeHello("u1"), status: "connected" });
     expect(cache.get(rowKey)).toMatchObject({ data: message("m1") });
     expect(cache.get(scopeKey)).toMatchObject({ state: expect.anything() });
+  });
+
+  it.each([
+    [
+      "another user's hello",
+      (fake: Fake): void => {
+        fake.setState({ hello: null });
+        fake.setState({ hello: fakeHello("u2") });
+      },
+    ],
+    ["the server's disconnect", SESSION_ENDS[0]],
+    ["a connect the server refuses", SESSION_ENDS[1]],
+  ])("%s drops what was sent: refused, on its way, or finished", async (_what, end) => {
+    const { fake, live, scope, scopeKey, row } = await loaded();
+    const { mutateAsync: post } = mutationOf(live, {
+      contract: chat,
+      method: "post",
+      optimistic: (input, cache) => {
+        cache.addItem("byChat", input.chatId, input, { onRefused: "keep" });
+      },
+    });
+    const { mutateAsync: edit } = mutationOf(live, { contract: chat, method: "edit" });
+    const refused = post(message("refused"));
+    const sending = post(message("sending"));
+    const edited = edit({ id: "m1", v: 2 });
+    fake.answer("qd:call", 0, { ok: false, e: { code: "FORBIDDEN", message: "Not yours" } });
+    fake.answer("qd:call", 2, { ok: true, d: message("m1", 2) });
+    await expect(refused).rejects.toMatchObject({ code: "FORBIDDEN" });
+    await edited;
+    expect(scope.current().items).toEqual([message("m1", 2), message("sending")]);
+    expect([...scope.current().pending]).toEqual(["sending"]);
+    expect(scope.current().refused.map(({ item }) => item.id)).toEqual(["refused"]);
+    expect(row.current().data).toEqual(message("m1", 2));
+
+    // Whoever hears that the overlays went finds the entries gone already.
+    const found: unknown[] = [];
+    const stop = liveOverlaysOf(live).subscribe(() => {
+      found.push(liveCacheOf(live).get(scopeKey));
+    });
+    end?.(fake);
+    stop();
+    expect(found).toEqual([undefined]);
+    const nothing = { items: [], pending: new Set(), checking: new Set(), refused: [] };
+    expect(scope.current()).toMatchObject(nothing);
+    // The call on its way fails after that: it shows to nobody either.
+    fake.answer("qd:call", 1, { ok: false, e: { code: "FORBIDDEN", message: "Not yours" } });
+    await expect(sending).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(scope.current()).toMatchObject(nothing);
+    const view = liveOverlaysOf(live).view("chatService");
+    expect([view.added("byChat", "c1"), view.refused("byChat", "c1")]).toEqual([[], []]);
+    expect(view.apply(message("m1"))).toEqual(message("m1"));
   });
 
   it("holdings show nothing while new credentials await their hello, and the cache again for the same user", async () => {
@@ -299,11 +368,79 @@ describe("the holdings' listeners", () => {
     expect(seen[1]?.items.map((item) => item.id)).toEqual(["a", "b"]);
     expect(cards.current()).toBe(seen[1]);
 
-    // A change that shows nothing new (a state change of the connection) calls nothing.
+    // A change that shows nothing new calls nothing: a state change of the connection, or a load
+    // that brings the same rows again.
     fake.setState({ serviceAccess: {} });
+    await flush();
+    void cards.refresh();
+    await flush();
+    fake.answer("qd:col:sub", 1, snapshot([message("a"), message("b")], 300));
     await flush();
     expect(seen).toHaveLength(2);
     expect(cards.current()).toBe(seen[1]);
+  });
+
+  it("are called for what is sent to their own scope or row, not for another's, whatever is on its way there", async () => {
+    const { fake, live, scope, row } = await loaded();
+    const calls = { scope: 0, row: 0, other: 0 };
+    const counted = (which: keyof typeof calls) => (): void => {
+      calls[which] += 1;
+    };
+    const target = { contract: chat, collection: "board" } as const;
+    holdCollection(live, { ...target, scope: "c1" }, counted("scope"));
+    holdCollection(live, { ...target, scope: "c2" }, counted("other"));
+    holdEntity(live, { contract: chat, id: "m1" }, counted("row"));
+    const indexed = (items: readonly Message[]) => ({
+      ...snapshot(items),
+      index: items.map((item) => [item.id, 100, item.v, item.owner]),
+    });
+    fake.answer("qd:col:sub", 1, indexed([message("m1")]));
+    fake.answer("qd:col:sub", 2, indexed([]));
+    await flush();
+    const { mutate: post } = mutationOf(live, {
+      contract: chat,
+      method: "post",
+      optimistic: (input, cache) => {
+        cache.addItem("board", input.chatId, input);
+      },
+    });
+    const { mutate: edit } = mutationOf(live, { contract: chat, method: "edit" });
+    // Scope c1 has an added item, with an index row of its own, and an edit over m1.
+    post(message("a", 5));
+    edit({ id: "m1", v: 2 });
+    await flush();
+    const before = { ...calls };
+    const shown = [scope.current(), row.current()];
+    // Another scope's item, made and answered.
+    post({ ...message("b", 1), chatId: "c2" });
+    await flush();
+    expect(calls).toEqual({ ...before, other: before.other + 1 });
+    fake.answer("qd:call", 2, { ok: true, d: { ...message("b", 1), chatId: "c2" } });
+    await flush();
+    expect(calls).toEqual({ ...before, other: before.other + 2 });
+    // `current()` gives the same snapshots too.
+    expect(scope.current()).toBe(shown[0]);
+    expect(row.current()).toBe(shown[1]);
+  });
+
+  it("are called for another error, though its code is the same", async () => {
+    const { fake, live } = setup();
+    const errors: (string | undefined)[] = [];
+    const cards = holdCollection(
+      live,
+      { contract: chat, collection: "byChat", scope: "c1" },
+      ({ error }) => {
+        errors.push(error?.message);
+      },
+    );
+    const refuse = async (nth: number, why: string): Promise<void> => {
+      fake.answer("qd:col:sub", nth, { ok: false, e: { code: "FORBIDDEN", message: why } });
+      await flush();
+    };
+    await refuse(0, "Not yours");
+    void cards.refresh();
+    await refuse(1, "Still not yours");
+    expect(errors).toEqual(["Not yours", "Still not yours"]);
   });
 
   it("may release the holding from its first call", async () => {
@@ -318,6 +455,22 @@ describe("the holdings' listeners", () => {
     fake.answer("qd:stream:sub", 0, { ok: true, seed: ["first"] });
     await flush();
     expect(calls).toHaveLength(1);
+  });
+
+  it("leave nothing listening to the entry or to the overlays behind them", () => {
+    const { live, cache } = setup();
+    const key = entityKey("chatService", "m1");
+    const { mutate: edit } = mutationOf(live, { contract: chat, method: "edit" });
+    const changed = vi.fn();
+    const stop = entrySource(live, key, () => ({})).listen(changed);
+    cache.set(key, { data: message("m1") });
+    expect(changed).toHaveBeenCalledTimes(1);
+    edit({ id: "m1", v: 2 });
+    expect(changed).toHaveBeenCalledTimes(2);
+    stop();
+    cache.set(key, { data: message("m1", 1) });
+    edit({ id: "m1", v: 3 });
+    expect(changed).toHaveBeenCalledTimes(2);
   });
 
   it("are called no more once released, and current() keeps what it showed then", async () => {
@@ -395,6 +548,35 @@ describe("what the holdings show", () => {
     fake.answer("qd:col:sub", 1, snapshot([message("b")], 100));
     await tick();
     expect(all.current().items.map((item) => item.id)).toEqual(["a", "b"]);
+  });
+
+  it("a created item once, when its answer and its frame arrive in one read of the socket", async () => {
+    const { fake, live } = setup();
+    const seen: string[][] = [];
+    holdCollection(
+      live,
+      { contract: chat, collection: "byChat", scope: "c1" },
+      ({ items, pending }) => {
+        seen.push(items.map(({ id, v }) => `${pending.has(id) ? "sending" : "sent"} ${String(v)}`));
+      },
+    );
+    fake.answer("qd:col:sub", 0, snapshot([]));
+    await flush();
+    const { mutate: post } = mutationOf(live, {
+      contract: chat,
+      method: "post",
+      // The server makes the id.
+      optimistic: ({ id: _id, ...item }, cache) => {
+        cache.addItem("byChat", item.chatId, item);
+      },
+    });
+    post(message("", 7));
+    await flush();
+    // Nothing runs in between: the call's promise has not even resolved when the frame is handled.
+    fake.answer("qd:call", 0, { ok: true, d: message("made", 7) });
+    fake.deliver("qd:c", frame(200, [{ t: "added", item: message("made", 7) }]));
+    await flush();
+    expect(seen).toEqual([[], ["sending 7"], ["sent 7"]]);
   });
 
   it("a host-served feed is asked of the host of its scope's room, never the server", async () => {

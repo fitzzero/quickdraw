@@ -8,14 +8,17 @@
 //
 // A script holds live data here too: `liveStoreOf` runs the live stores the
 // hooks use over a cache of its own, and `holdCollection`, `holdEntity` and
-// `holdStream` read rows, collection scopes and stream feeds from it.
+// `holdStream` read rows, collection scopes and stream feeds from it. What
+// `mutationOf` sends shows there at once, as `useMutation`'s does in the
+// hooks.
 //
 // `./client` re-exports all of it, the same functions, beside what needs
 // React or a TanStack `QueryClient`: the provider and the typed client's
-// hooks, the invalidation coordinator, the overlay store, the cache session
-// and the live data of a `QueryClient` (`liveDataOf`). Those take a
-// `QueryClient` in their types, so they stay there; a module here imports
-// none of them (`peer/`, `host/` and the live store included).
+// hooks, the invalidation coordinator, and the overlays, the cache session
+// and the live data of a `QueryClient` (`overlaysOf`, `sessionOf`,
+// `liveDataOf`). Those take a `QueryClient` in their types, so they stay
+// there; a module here imports none of them (`peer/`, `host/` and the live
+// store included).
 
 // Isomorphic helpers, the HTTP server caller and the cache keys (also on ./utils).
 export * from "../utils";
@@ -57,6 +60,7 @@ export {
   type CallRequest,
   type CallResult,
 } from "./call";
+export { callMethod, type MethodRequest } from "./callMethod";
 export { reloadOncePerSession } from "./reload";
 export { newId } from "./newId";
 export type { JoinWait, TopicWatch } from "./watch";
@@ -80,6 +84,11 @@ export type {
   Holding,
   StreamSnapshot,
 } from "./live/holding";
+// A mutation that shows at once in what a live store holds (RFC 0003 section 11.4).
+export { mutationOf, type LiveMutation, type MutationTarget } from "./mutationOf";
+export type { MutationName, MutationVariables, OptimisticCacheOf } from "./mutationTypes";
+export type { AddItemOptions, OnRefused, OptimisticCache, OptimisticUpdate } from "./optimistic";
+export type { RefusedItem } from "./refused";
 
 // Peer links between two sockets of an app room (RFC 0003 section 12.5):
 // WebRTC data channels, or the server's relay when those cannot form.

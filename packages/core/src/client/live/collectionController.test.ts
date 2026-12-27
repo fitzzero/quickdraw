@@ -12,13 +12,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred, tick } from "../../server/__tests__/fixtures";
 import { collectionKey } from "../keys";
-import { overlaysOf } from "../optimistic";
 import { mutateOptimistically } from "../optimisticCall";
 import { CACHES } from "./__tests__/caches";
-import { fakeConnection, testQueryClient } from "./__tests__/fakeSocket";
+import { fakeConnection } from "./__tests__/fakeSocket";
 import type { CollectionEntry, CollectionTarget } from "./collectionLoads";
 import { loadedIds } from "./collectionStore";
-import { liveDataOf } from "./liveData";
 
 interface Row {
   readonly id: string;
@@ -82,7 +80,7 @@ describe.each(CACHES)("over $name", (kind) => {
       const state = entry()?.state;
       return state === null || state === undefined ? [] : loadedIds(state);
     };
-    return { fake, live, entry, ids };
+    return { fake, live, entry, ids, overlays: cache.overlays() };
   }
 
   describe("4.1 useCollection cases, on the controller", () => {
@@ -449,34 +447,32 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(fake.sent("qd:col:sub")).toHaveLength(9);
     });
   });
-});
 
-describe("an optimistic layer, over a QueryClient", () => {
-  it("keeps an optimistic layer over a snapshot read before the write and applied after its reply", async () => {
-    const fake = fakeConnection();
-    const queryClient = testQueryClient();
-    const live = liveDataOf(fake.connection, queryClient);
-    const overlays = overlaysOf(queryClient);
-    const { controller } = live.collections.subscribe(target, SCOPE);
-    fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
-    const reply = deferred<unknown>();
-    const done = mutateOptimistically(
-      queryClient,
-      { service: "chatService", entityOutput: true },
-      undefined,
-      { id: "a", v: 9 },
-      () => reply.promise,
-    );
-    // A reload is asked for while the write is in flight, and answered after its reply.
-    const refreshed = controller.refresh();
-    reply.resolve(row("a", 9));
-    await done;
-    fake.answer("qd:col:sub", 1, snapshot([row("a", 1)], { rev: 300 }));
-    await refreshed;
-    const shown = () => overlays.applyOverlay("chatService", row("a", 1), { collection: "byChat" });
-    expect(shown()).toEqual(row("a", 9));
-    // The write's own frame ends it.
-    fake.deliver("qd:c", frame(301, [{ t: "patched", id: "a", d: { v: 9 } }]));
-    expect(shown()).toEqual(row("a", 1));
+  describe("an optimistic layer", () => {
+    it("keeps an optimistic layer over a snapshot read before the write and applied after its reply", async () => {
+      const { fake, live, overlays } = setup();
+      const { controller } = live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      const reply = deferred<unknown>();
+      const done = mutateOptimistically(
+        overlays,
+        { service: "chatService", entityOutput: true },
+        undefined,
+        { id: "a", v: 9 },
+        () => reply.promise,
+      );
+      // A reload is asked for while the write is in flight, and answered after its reply.
+      const refreshed = controller.refresh();
+      reply.resolve(row("a", 9));
+      await done;
+      fake.answer("qd:col:sub", 1, snapshot([row("a", 1)], { rev: 300 }));
+      await refreshed;
+      const shown = () =>
+        overlays.applyOverlay("chatService", row("a", 1), { collection: "byChat" });
+      expect(shown()).toEqual(row("a", 9));
+      // The write's own frame ends it.
+      fake.deliver("qd:c", frame(301, [{ t: "patched", id: "a", d: { v: 9 } }]));
+      expect(shown()).toEqual(row("a", 1));
+    });
   });
 });

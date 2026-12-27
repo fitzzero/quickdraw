@@ -1,7 +1,7 @@
 // The rows optimistic updates add (RFC 0003 section 11.4): `cache.addItem`
 // and `cache.addEntity` in a mutation's `optimistic` update. The overlay
 // store (`optimistic.ts`) keeps them with its layers, one per call and
-// scope, and the collection hook shows them (`live/views.ts`).
+// scope, and `useCollection` and `holdCollection` show them (`live/shown.ts`).
 //
 // - An addition is a provisional item of one collection scope: the fields
 //   the update gave, with its own id, or a provisional `qd:new:<n>` one.
@@ -31,13 +31,13 @@
 //   it: the server has that row. A finished addition nothing ends goes with
 //   the store's expiry, as a layer does.
 //
-// React-free.
+// React-free, and TanStack-free: the cache whose scopes it reads is a
+// `QueryClient`'s or a live store's (`ReadScope`).
 
-import type { QueryClient } from "@tanstack/react-query";
 import { matchesFilter, type CollectionDef } from "../contract/collections";
 import type { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
-import { collectionKey } from "./keys";
+import { collectionKey, type CollectionQueryKey } from "./keys";
 
 /** A row as additions keep it: any object with a string `id`. */
 export type AddedRow = Readonly<Record<string, unknown>> & { readonly id: string };
@@ -66,9 +66,10 @@ export type OnRefused = "drop" | "keep";
 export interface AddItemOptions {
   /**
    * `"keep"`: when the server refuses the call, the item leaves the scope's
-   * items and stays in `useCollection().refused` with the error, until the
-   * app dismisses it or sends the call again (a chat's failed message, with
-   * "retry"). Default `"drop"`: it goes with the refusal.
+   * items and stays in its `refused` (`useCollection`'s, and
+   * `holdCollection`'s) with the error, until the app dismisses it or sends
+   * the call again (a chat's failed message, with "retry"). Default
+   * `"drop"`: it goes with the refusal.
    */
   readonly onRefused?: OnRefused;
 }
@@ -265,11 +266,12 @@ function repliedItem(item: AddedRow, data: unknown): AddedRow | undefined {
   return Object.freeze(next) as AddedRow;
 }
 
+/** Reads the entry of a collection scope from the cache these overlays lie over. */
+export type ReadScope = (key: CollectionQueryKey) => unknown;
+
 /** True when the state the cache holds for the addition's scope holds member `id`. */
-function scopeHolds(queryClient: QueryClient, addition: Addition, id: string): boolean {
-  const entry = queryClient.getQueryData(
-    collectionKey(addition.service, addition.collection, addition.scope),
-  );
+function scopeHolds(read: ReadScope, addition: Addition, id: string): boolean {
+  const entry = read(collectionKey(addition.service, addition.collection, addition.scope));
   const state: unknown = isRecord(entry) ? entry.state : undefined;
   if (!isRecord(state)) {
     return false;
@@ -400,8 +402,8 @@ function weigh(
   return { ending, refused };
 }
 
-/** Creates the additions of the overlay store of `queryClient`, whose collection states it reads. */
-export function createAdditions(queryClient: QueryClient): Additions {
+/** Creates the additions of one overlay store; `read` reads its cache's collection states. */
+export function createAdditions(read: ReadScope): Additions {
   const byScope = new Map<string, Addition[]>();
   let size = 0;
   let cleared = 0;
@@ -439,7 +441,7 @@ export function createAdditions(queryClient: QueryClient): Additions {
       const ended: Addition[] = [];
       for (const addition of additions) {
         const replied = repliedItem(addition.item, data);
-        if (replied === undefined || scopeHolds(queryClient, addition, replied.id)) {
+        if (replied === undefined || scopeHolds(read, addition, replied.id)) {
           ended.push(addition);
         } else {
           addition.item = replied;

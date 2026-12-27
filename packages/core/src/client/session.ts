@@ -45,7 +45,7 @@ import { awaitingHelloOf, cacheSessionOf, userOf, type CacheSession } from "./ca
 import { endedSessionOf, type QuickdrawConnection } from "./connection";
 import type { InvalidationCoordinator } from "./coordinator";
 import { KEY_ROOT, serviceKeyPrefix } from "./keys";
-import { resetOverlays } from "./optimistic";
+import { resetOverlays } from "./queryOverlays";
 
 export { userOf, type CacheSession, type HelloChange } from "./cacheSession";
 

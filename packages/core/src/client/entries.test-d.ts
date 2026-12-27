@@ -7,6 +7,8 @@
 // their imports and declarations included).
 
 import { describe, expectTypeOf, test } from "vitest";
+import { z } from "zod";
+import { defineContract, mutation, query } from "../index";
 import * as core from "./core";
 import * as client from "./index";
 
@@ -231,16 +233,52 @@ export type {
   useQuickdraw,
 } from "./index";
 
+const id = z.object({ id: z.string() });
+const note = id.extend({ content: z.string() });
+const noteContract = defineContract("noteService", {
+  entity: note,
+  methods: {
+    get: query({ input: id, output: "entity" }),
+    update: mutation({ input: note, output: "entity" }),
+  },
+});
+type Notes = typeof noteContract;
+
 describe("./client and ./client/core", () => {
   test("./client/core's functions are ./client's", () => {
     expectTypeOf(core.createQuickdrawConnection).toEqualTypeOf(client.createQuickdrawConnection);
     expectTypeOf(core.call).toEqualTypeOf(client.call);
     expectTypeOf(core.callData).toEqualTypeOf(client.callData);
+    expectTypeOf(core.callMethod).toEqualTypeOf(client.callMethod);
+    expectTypeOf(core.liveStoreOf).toEqualTypeOf(client.liveStoreOf);
+    expectTypeOf(core.mutationOf).toEqualTypeOf(client.mutationOf);
     expectTypeOf(core.newId).toEqualTypeOf(client.newId);
     expectTypeOf(core.createPeerLink).toEqualTypeOf(client.createPeerLink);
     expectTypeOf(core.defineHost).toEqualTypeOf(client.defineHost);
     expectTypeOf(core.createServerCaller).toEqualTypeOf(client.createServerCaller);
     expectTypeOf<core.QuickdrawConnection>().toEqualTypeOf<client.QuickdrawConnection>();
+  });
+
+  test("./client/core has the types of a call, a mutation and its optimistic update", () => {
+    expectTypeOf<core.MethodRequest<Notes, "get">>().toEqualTypeOf<
+      client.MethodRequest<Notes, "get">
+    >();
+    expectTypeOf<core.MutationName<Notes>>().toEqualTypeOf<client.MutationName<Notes>>();
+    expectTypeOf<core.MutationTarget<Notes, "update">>().toEqualTypeOf<
+      client.MutationTarget<Notes, "update">
+    >();
+    expectTypeOf<core.LiveMutation<Notes, "update">>().toEqualTypeOf<
+      client.LiveMutation<Notes, "update">
+    >();
+    expectTypeOf<core.MutationVariables<Notes, "update">>().toEqualTypeOf<
+      client.MutationVariables<Notes, "update">
+    >();
+    expectTypeOf<core.OptimisticCacheOf<Notes>>().toEqualTypeOf<client.OptimisticCacheOf<Notes>>();
+    expectTypeOf<core.OptimisticCache>().toEqualTypeOf<client.OptimisticCache>();
+    expectTypeOf<core.OptimisticUpdate<string>>().toEqualTypeOf<client.OptimisticUpdate<string>>();
+    expectTypeOf<core.AddItemOptions>().toEqualTypeOf<client.AddItemOptions>();
+    expectTypeOf<core.OnRefused>().toEqualTypeOf<client.OnRefused>();
+    expectTypeOf<core.RefusedItem<string>>().toEqualTypeOf<client.RefusedItem<string>>();
   });
 
   test("./client/core leaves out the layers that need React or a QueryClient", () => {

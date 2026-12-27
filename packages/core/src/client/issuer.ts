@@ -3,8 +3,9 @@
 // from the moment it is issued: the user it is made as, and the credentials
 // epoch it is made under (`credentialsEpochOf`). The ticket rides beside the
 // call, never in its `variables`: a mutation hook keeps it by the call's
-// variables (`Tickets`), and every `call()` makes one of its own when it is
-// made, for its socket's hello to check (`refusalAt`).
+// variables (`Tickets`), a live store's mutation hands it on to the call's
+// `retry()` (`mutationOf.ts`), and every `call()` makes one of its own when
+// it is made, for its socket's hello to check (`refusalAt`).
 //
 // - Issued while a hello is held, a call is the user's that hello names
 //   (`userOf`: `null`, anonymous, counts as a user). Issued while none is
@@ -20,7 +21,8 @@
 //   pause while offline, a `scope` queue) and again for each retry, and a
 //   call goes out on whatever socket the connection holds then, as whoever
 //   that socket's credentials name. So every attempt is checked first
-//   (`checkedTicket`), against every ticket held for its variables: a call
+//   (`checkedTicket`), against every ticket held for its variables, and so
+//   is each send of a live store's mutation (`checkTicket`): a call
 //   made as a user is sent, under the epoch it was made under, unless a
 //   hello names another user (credentials that now name someone else, as a
 //   cookie might), and under another epoch only once that epoch's hello
@@ -143,7 +145,7 @@ export function sendable(ticket: Ticket, hello: HelloFrame | null, epoch: number
 /** The refusals made for a user change (`checkedTicket`, `refusalAt`), which no retry sends. */
 const refusals = new WeakSet<QuickdrawError>();
 
-/** Those of a mutation hook's own check (`checkedTicket`), made before the attempt's optimistic update. */
+/** Those of the check an attempt starts with (`checkTicket`), made before its optimistic update. */
 const beforeUpdate = new WeakSet<QuickdrawError>();
 
 /** True for the refusal of a call whose user changed before it was sent (`checkedTicket`, `refusalAt`). */
@@ -152,9 +154,8 @@ export function isUserChange(error: unknown): error is QuickdrawError {
 }
 
 /**
- * True for a refusal of a mutation hook's check (`checkedTicket`): made at
- * the start of an attempt, before its optimistic update ran, so the update
- * added nothing anew.
+ * True for a refusal of the check an attempt starts with (`checkTicket`):
+ * made before its optimistic update ran, so the update added nothing anew.
  */
 export function isCheckRefusal(error: unknown): error is QuickdrawError {
   return error instanceof QuickdrawError && beforeUpdate.has(error);
@@ -195,28 +196,40 @@ function refusalOn(
 }
 
 /**
+ * The check an attempt starts with: throws the refusal of a call made with
+ * `ticket` when it may not be sent on `connection` now. A call with no
+ * ticket is refused too: nothing says whose it is.
+ */
+export function checkTicket(
+  ticket: Ticket | undefined,
+  connection: QuickdrawConnection,
+): asserts ticket is Ticket {
+  const { hello } = connection.getState();
+  if (ticket === undefined || !sendable(ticket, hello, credentialsEpochOf(connection))) {
+    const refusal = refusalOn(connection, ticket);
+    beforeUpdate.add(refusal);
+    throw refusal;
+  }
+}
+
+/**
  * The ticket of the call made with `variables`, the first the hook holds
  * for that value, when every ticket it holds for it may be sent on
- * `connection` now; else throws the call's refusal. A call the hook holds
- * no ticket for (made outside it, or one TanStack dropped and still ran) is
- * refused too: nothing says whose it is.
+ * `connection` now; else throws the call's refusal (`checkTicket`), as for
+ * a call the hook holds no ticket for (made outside it, or one TanStack
+ * dropped and still ran).
  */
 export function checkedTicket(
   tickets: Tickets,
   variables: unknown,
   connection: QuickdrawConnection,
 ): Ticket {
-  const held = tickets.of(variables);
-  const [ticket] = held;
-  const { hello } = connection.getState();
-  const epoch = credentialsEpochOf(connection);
-  const stopped = held.find((each) => !sendable(each, hello, epoch));
-  if (ticket !== undefined && stopped === undefined) {
-    return ticket;
+  const [ticket, ...others] = tickets.of(variables);
+  checkTicket(ticket, connection);
+  for (const other of others) {
+    checkTicket(other, connection);
   }
-  const refusal = refusalOn(connection, stopped);
-  beforeUpdate.add(refusal);
-  throw refusal;
+  return ticket;
 }
 
 /**

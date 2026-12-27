@@ -2073,6 +2073,9 @@ export function TaskList({ projectId }: { readonly projectId: string }) {
 }
 ```
 
+Without React, `mutationOf` makes the same create and `holdCollection` shows
+it: [Server components and other runtimes](#server-components-and-other-runtimes).
+
 `useQuickdraw()` says who the connection acts for. `userId` is `null` both
 for an anonymous socket and before the server's hello, so a gate waits for
 `isKnown` (the hello on the current credentials arrived; false again from
@@ -2143,29 +2146,39 @@ export async function TasksPage({ projectId, cookie }: { projectId: string; cook
 }
 ```
 
-A script, a CLI or a worker uses the connection directly, from
-`@fitzzero/quickdraw-core/client/core`: the client without React, for a
-process that installs neither React nor TanStack Query. It holds the
-connection, `call` and `callData`, `newId`, the auth helpers, a live store,
-peer links, host mode and everything on `./utils`. Nothing it imports, in
-its code or its types, is React or TanStack, and it carries no
-`"use client"`. `./client` re-exports all of it, the same functions:
+A script, a CLI, a worker or a page without React uses the connection
+directly, from `@fitzzero/quickdraw-core/client/core`: the client without
+React, for code that installs neither React nor TanStack Query. It holds the
+connection, `callMethod`, `call` and `callData`, `newId`, the auth helpers,
+a live store and its mutations, peer links, host mode and everything on
+`./utils`. Nothing it imports, in its code or its types, is React or
+TanStack, and it carries no `"use client"`. `./client` re-exports all of it,
+the same functions. `callMethod` is what `qd.<service>.<method>.call(input)`
+is to the typed client: the contract names the service and types the input
+and the output. (`callData` takes the names as strings and believes the
+output type it is given, for code that has only names.)
 
 <!-- example: apps/api/scripts/report.ts#script -->
 
 ```ts
-import { callData, createQuickdrawConnection } from "@fitzzero/quickdraw-core/client/core";
+import { callMethod, createQuickdrawConnection } from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
 
+const projectId = process.argv[2];
+if (projectId === undefined) {
+  throw new Error("usage: report <projectId>");
+}
 const connection = createQuickdrawConnection({
   url: "http://localhost:4000",
   // sent as auth.token
   auth: process.env.API_TOKEN,
 });
 connection.open();
-const count = await callData<number>(connection, {
-  service: "taskService",
+// the contract types the input, and the number it answers
+const count = await callMethod(connection, {
+  contract: taskContract,
   method: "countOnBoard",
-  input: { projectId: process.argv[2] },
+  input: { projectId },
 });
 process.stdout.write(`${String(count)} tasks\n`);
 connection.close();
@@ -2174,25 +2187,24 @@ connection.close();
 A script holds live data from the same entry, as the hooks do.
 `liveStoreOf(connection)` is the connection's live store, one per
 connection, made before `open()`; `holdCollection`, `holdEntity` and
-`holdStream` hold a collection scope, a row or a stream feed in it, typed
-by the contract, and call a listener with what they show: what
-`useCollection`, `useEntity` and `useStream` return, without the optimistic
-overlays (no mutation opens one there). The listener is first called once
-`hold*` has returned, then at most once a microtask while what it shows
-changes; `current()` reads it at any time, and `release()` lets go of it.
-The store follows the connection as the hooks' live data does: what it
-holds resumes from its revisions after a reconnect, loads again from
-scratch when another user signs in, and empties when the server ends the
-session. A scope that no other socket holds is read again after a
-reconnect, though: the server buffers a scope's deltas only while some
-socket subscribes to it. An entry stays while something holds it, and goes
-a tick after its last holding is released. A holding does not report a
-refused connection (bad credentials send no subscribe, so `error` stays
-`null`): watch `connection.getState().status` for `"refused"`, as the
-example does. A connection whose live data a `QueryClient`
-holds (a `QuickdrawProvider`'s) takes no live store, and the other way
-round: two on one socket would unsubscribe each other's rows and scopes,
-so `liveStoreOf` (or `liveDataOf`) throws.
+`holdStream` hold a collection scope, a row or a stream feed in it, typed by
+the contract, and call a listener with what they show: what `useCollection`,
+`useEntity` and `useStream` return. The listener is first called once
+`hold*` has returned, then at most once a microtask, and only when what it
+shows changed; `current()` reads it at any time, and `release()` lets go of
+it. The store follows the connection as the hooks' live data does: what it
+holds resumes from its revisions after a reconnect, loads again from scratch
+when another user signs in, and empties when the server ends the session. A
+scope that no other socket holds is read again after a reconnect, though:
+the server buffers a scope's deltas only while some socket subscribes to it.
+An entry stays while something holds it, and goes a tick after its last
+holding is released. A holding does not report a refused connection (bad
+credentials send no subscribe, so `error` stays `null`): watch
+`connection.getState().status` for `"refused"`, as the example does. A
+connection whose live data a `QueryClient` holds (a `QuickdrawProvider`'s)
+takes no live store, and the other way round: two on one socket would
+unsubscribe each other's rows and scopes, so `liveStoreOf` (or `liveDataOf`)
+throws.
 
 <!-- example: apps/api/scripts/waitForTask.ts#script -->
 
@@ -2250,6 +2262,89 @@ try {
   connection.close();
 }
 ```
+
+What somebody sends is there at once without React too.
+`mutationOf(live, { contract, method, optimistic })` is a mutation of the
+live store, and sends through the same code as `useMutation`.
+`mutate(input)` sends it and returns nothing; `mutateAsync(input)` resolves
+with the output, or rejects with the `QuickdrawError`. `optimistic` is
+`useMutation`'s. Left out, an edit whose input has `id` and whose output is
+the entity shows at once, in `holdEntity` and in every held scope with that
+row, and goes back when the server refuses it. A function shows its own
+change through `cache`, and `false` shows nothing before the server answers.
+A scope's snapshot names what is on its way as `useCollection` does:
+`pending`, `checking` (the line broke before the answer, and the scope's
+next load decides) and `refused`, whose items wait there for `retry()` or
+`dismiss()`, also while nobody holds the scope. That is all a page needs to
+show a create, its failure and "Retry":
+
+<!-- example: apps/web/src/components/showTasks.ts#add -->
+
+```ts
+import {
+  holdCollection,
+  mutationOf,
+  newId,
+  type LiveStore,
+} from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
+
+/** Shows a project's board in `list`. Returns what adds a task to it, and what lets go of it. */
+export function showTasks(live: LiveStore, projectId: string, list: HTMLElement) {
+  const board = holdCollection(
+    live,
+    { contract: taskContract, collection: "board", scope: projectId },
+    // called with the whole board each time something on it changes
+    ({ items, pending, refused }) => {
+      list.replaceChildren(
+        // pending: the create is on its way; the card is the server's once it answers
+        ...items.map((task) => line(task.title, pending.has(task.id) ? "sending" : "sent")),
+        // refused: the server said no; the card waits here until retry() or dismiss()
+        ...refused.map(({ item, error, retry }) =>
+          line(`${item.title} (not added: ${error.code})`, "refused", retry),
+        ),
+      );
+    },
+  );
+  const create = mutationOf(live, {
+    contract: taskContract,
+    method: "create",
+    // the new card shows at once, last on the board (its ordinal), until the server's arrives
+    optimistic: (input, cache) => {
+      const card = { ...input, status: "open", ordinal: Number.MAX_SAFE_INTEGER, assigneeId: null };
+      cache.addItem("board", input.projectId, card, { onRefused: "keep" });
+    },
+  });
+  return {
+    // the id the client made: after a lost answer the board's next load finds the card
+    add: (title: string) => create.mutate({ id: newId(), projectId, title }),
+    close: board.release,
+  };
+}
+
+function line(text: string, className: string, retry?: () => Promise<void>): HTMLElement {
+  const item = document.createElement("li");
+  item.className = className;
+  item.textContent = text;
+  if (retry !== undefined) {
+    const button = document.createElement("button");
+    button.textContent = "Retry";
+    button.addEventListener("click", () => void retry());
+    item.append(button);
+  }
+  return item;
+}
+```
+
+A mutation made this way has no `isPending`, `onSuccess` or `onError`: the
+snapshot and the promise of `mutateAsync` say the same. When the answer got
+lost, that promise rejects with an error `isUnknownOutcome(error)` is true
+for, since the server may have made the write. What is sent while the
+connection is down shows at once and goes out on the reconnect; when that
+takes longer than a call may (`timeoutMs`), it is refused. `mutate` is quiet
+about a refusal, as the hook's is, and reports an error the update itself
+throws. When another user signs in, nothing of it shows any more, and a
+`retry()` still in somebody's hand is never sent as them.
 
 Code that keeps a TanStack `QueryClient` (a React Native module, a Node
 client beside hooks) holds live rows and collections in it instead, from
@@ -5258,7 +5353,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
-| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`                      |
+| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`  |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |
