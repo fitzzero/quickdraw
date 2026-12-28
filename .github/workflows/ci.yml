@@ -22,8 +22,10 @@ defaults:
 
 # Every job sets up the same toolchain: Node from .nvmrc, bun at the version
 # pinned by the root package.json `packageManager` field, then a frozen install.
-# `--ignore-scripts` also skips the root `prepare` script (husky and
-# conveyor-skills link), which CI does not need.
+# `--ignore-scripts` also skips the root `prepare` script (husky,
+# conveyor-skills link and quickdraw-skills link), which CI does not need: the
+# hooks are for a contributor's checkout, and the .claude/ links are committed
+# (lint-and-typecheck checks the quickdraw-skills ones).
 jobs:
   # The secret scan blocks and reports verified secrets only, so it has almost
   # no false positives. The dependency audit is advisory and never fails the job.
