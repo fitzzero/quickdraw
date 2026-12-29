@@ -32,8 +32,10 @@ export type HoldQueryTarget<C extends AnyContract, M extends QueryName<C>> = {
 /**
  * Holds query `target.method` of `target.contract` with `target.input` in
  * `store`, and calls `listener` with what it shows as that changes. For
- * another input, hold another query. Throws a `TypeError` for a method the
- * contract does not declare, and for a mutation.
+ * another input, hold another query. While something holds this one already,
+ * the new holding shows the last answer, however old, and asks nothing: call
+ * its `refresh()` when the contract gives the query no `watch`. Throws a
+ * `TypeError` for a method the contract does not declare, and for a mutation.
  *
  * @example
  * const stats = holdQuery(live, { contract: task, method: "stats", input: { projectId } }, ({ data, error }) => {

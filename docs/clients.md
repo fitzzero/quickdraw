@@ -41,6 +41,10 @@ others take its live store, `liveStoreOf(connection)`, made before
 `connection.open()`, and a target: `holdEntity(live, { contract, id },
 listener)`. A listener gets what the hook would return, first once the
 function has returned and then whenever that changes, until `release()`.
+One thing differs: while a query is held, a second `holdQuery` of it shows
+the last answer, however old, and asks nothing; `useQuery` asks again once
+that is stale. Call the second one's `refresh()` when the contract gives the
+query no `watch`. The kits' lists have none.
 
 | To                                                    | With React                                | Without React                                           |
 | ----------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |

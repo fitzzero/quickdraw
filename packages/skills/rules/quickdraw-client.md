@@ -308,6 +308,10 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   your own: it asks again when what the contract's `watch` names changes,
   when the user's grants do and after a lost connection, one question at a
   time. For another input, hold another query and release the last one.
+  While a query is held, a second `holdQuery` of it shows the last answer,
+  however old, and asks nothing (`useQuery` asks again once that is stale):
+  call the second one's `refresh()` when the contract gives the query no
+  `watch`. The kits' lists have none.
 - A React-free room: `holdJoin(live, { contract, method, input }, listener)`
   runs the joining method on every connection (never a joining call in
   `connection.onHello`), `channelOf(live, { contract, channel })` gives

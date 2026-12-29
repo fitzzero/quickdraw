@@ -2382,9 +2382,14 @@ export function showCount(live: LiveStore, projectId: string, line: HTMLElement)
 }
 ```
 
-`refresh()` asks once more and resolves when that is answered. It never
-rejects: the snapshot shows the error. What `holdEntity` returns has it too,
-for a row that was refused or failed.
+`refresh()` asks once more and resolves when that is answered, or when no
+connection is coming. It never rejects: the snapshot shows the error. What
+`holdEntity` returns has it too, for a row that was refused or failed.
+
+While a query is held, a second `holdQuery` of it shows the last answer,
+however old, and asks nothing; `useQuery` asks again once that is stale. Call
+the second one's `refresh()` when the contract gives the query no `watch`. The
+kits' lists have none.
 
 A room takes four functions. `holdJoin` runs the joining method on every
 connection and shows what `useJoin` returns; `release()` ends the re-joins,

@@ -98,6 +98,24 @@ describe("a held query is asked", () => {
     expect(fake.sent("qd:call")[1]?.frame.i).toEqual({ of: 3, teams: ["red"] });
   });
 
+  it("not for a second one that holds it, which shows the last answer, however old, until its refresh()", async () => {
+    const { hold, asked, pass, answer } = setup();
+    hold();
+    await pass();
+    answer(1);
+    await pass(3_600_000);
+    const second = hold();
+    expect(second.current()).toEqual({ data: 1, isLoading: false, error: null });
+    await pass(5000);
+    expect(asked()).toBe(1);
+    const refreshed = second.refresh();
+    await pass();
+    expect(asked()).toBe(2);
+    answer(2);
+    await refreshed;
+    expect(second.current().data).toBe(2);
+  });
+
   it("only once the server tells it of changes, and again when it began to after that", async () => {
     const { fake, hold, asked, pass, answer } = setup();
     const joined = fake.holdJoins();
