@@ -61,17 +61,36 @@ function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
     .filter((socket) => socket.data.principal?.userId === userId);
 }
 
-/** Tells the page of `socket` which grants the socket holds. */
-function tell(socket: QuickdrawServerSocket): void {
-  const serviceAccess = socket.data.principal?.serviceAccess ?? {};
-  socket.emit(SERVER_EVENTS.access, { serviceAccess });
+/**
+ * Tells the page of `socket` which grants the socket holds; nothing once it
+ * has left, as its page may be back on another one. Never throws, so telling
+ * a page holds up neither the other sockets' grants nor their subscriptions.
+ */
+function tell({ logger }: NodeGrants, socket: QuickdrawServerSocket): void {
+  if (!socket.connected) {
+    return;
+  }
+  const { principal } = socket.data;
+  try {
+    socket.emit(SERVER_EVENTS.access, { serviceAccess: principal?.serviceAccess ?? {} });
+  } catch (error) {
+    logger.error("Telling a page which grants its user holds now failed", {
+      category: "quickdraw.access",
+      userId: principal?.userId,
+      error: describeError(error),
+    });
+  }
 }
 
 /** Tells the pages of `sockets` that `told` does not name. */
-function tellOthers(sockets: readonly QuickdrawServerSocket[], told: Changed): void {
+function tellOthers(
+  node: NodeGrants,
+  sockets: readonly QuickdrawServerSocket[],
+  told: Changed,
+): void {
   for (const socket of sockets) {
     if (!told.has(socket)) {
-      tell(socket);
+      tell(node, socket);
     }
   }
 }
@@ -82,19 +101,19 @@ function tellOthers(sockets: readonly QuickdrawServerSocket[], told: Changed): v
  * changed, and returns those sockets.
  */
 function regrant(
-  { io }: NodeGrants,
+  node: NodeGrants,
   userId: string,
   next: (held: HeldGrants) => ServiceGrants,
 ): Changed {
   const changed = new Set<QuickdrawServerSocket>();
-  for (const socket of socketsOf(io, userId)) {
+  for (const socket of socketsOf(node.io, userId)) {
     const { principal } = socket.data;
     if (principal !== null) {
       const serviceAccess = next(principal.serviceAccess);
       socket.data.principal = { ...principal, serviceAccess };
       if (!sameGrants(principal.serviceAccess, serviceAccess)) {
         changed.add(socket);
-        tell(socket);
+        tell(node, socket);
       }
     }
   }
@@ -131,7 +150,7 @@ async function reread(
     found = (await load(userId)) ?? {};
   } catch (error) {
     read.failed();
-    tellOthers(waiting, new Set());
+    tellOthers(node, waiting, new Set());
     logger.error(
       "Reading a user's changed grants failed; this read gave their sockets on this node nothing, and they keep what they hold until another read finds the grants or the sockets reconnect",
       { category: "quickdraw.access", userId, error: describeError(error) },
@@ -139,7 +158,7 @@ async function reread(
     return false;
   }
   const changed = applyRead(node, userId, read.done(found));
-  tellOthers(waiting, changed);
+  tellOthers(node, waiting, changed);
   try {
     if (changed.size > 0) {
       await passes.after(userId);
@@ -159,8 +178,9 @@ async function reread(
  * Applies grants another node reloaded, `sent`: what they lack is taken from
  * this node's sockets of the user at once, and the rest is up to this node's
  * own read, as `sent` may be older than what the sockets hold. A page that
- * loses something hears at once, and the others after the read, when their
- * sockets hold what they are given. Resolves with whether `sent` is in effect
+ * loses something hears at once, and so does one whose socket holds `sent`
+ * already; the others hear after the read, when their sockets hold what they
+ * are given. Resolves with whether `sent` is in effect
  * here: before the read when it gives the sockets nothing they do not hold,
  * so a slow read holds up no removal.
  */
@@ -171,13 +191,16 @@ async function applySent(node: NodeGrants, userId: string, sent: ServiceGrants):
   const lowered = regrant(node, userId, (held) => lowerGrants(held, sent));
   const resolved = passes.now(userId);
   const sockets = socketsOf(io, userId);
-  const waiting = sockets.filter((socket) => !lowered.has(socket));
+  const holdsSent = ({ data }: QuickdrawServerSocket): boolean =>
+    sameGrants(data.principal?.serviceAccess, sent);
+  tellOthers(node, sockets.filter(holdsSent), lowered);
+  const waiting = sockets.filter((socket) => !lowered.has(socket) && !holdsSent(socket));
   // Without a socket here nobody holds them; a read that is out may still be out of date.
   const applied =
     sockets.length > 0 || reads.reading(userId)
       ? reread(node, userId, reads.begin(userId), waiting)
       : undefined;
-  const waits = !sockets.every(({ data }) => sameGrants(data.principal?.serviceAccess, sent));
+  const waits = !sockets.every(holdsSent);
   await resolved;
   return waits ? ((await applied) ?? true) : true;
 }
@@ -273,7 +296,7 @@ export async function refreshGrants(
     ? undefined
     : context.broadcasts.broadcast(GRANTS_EVENT, { userId, serviceAccess });
   countRegrant(io);
-  tellOthers(socketsOf(io, userId), applyRead(context, userId, finished));
+  tellOthers(context, socketsOf(io, userId), applyRead(context, userId, finished));
   await Promise.all([others, passes.now(userId)]);
   return serviceAccess;
 }

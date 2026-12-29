@@ -225,7 +225,9 @@ places of that change in an app, or makes the edit.
   Now `qd:access` says what the page's own socket holds. A page that loses
   something hears at once, and one that is given something hears once its server
   has read it. While servers of 5.3 or older run beside new ones during a
-  deploy, a page on an old one may not hear until it reconnects
+  deploy, a page on an old one may not be told of a reload on a new one. A grant
+  that is taken away is gone there at once, but the page can go on showing what
+  it has loaded until it loads that again
   ([docs/deploying.md](docs/deploying.md), "What holds across nodes").
 
 ## [5.3.0] - 2026-12-26
