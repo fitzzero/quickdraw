@@ -1,9 +1,9 @@
 // What a script holds of its live store (RFC 0003 sections 7, 11.5 and
-// 12.5): a row, a collection scope or a stream feed, shown as the hooks show
-// it, with the overlays of the store's own optimistic mutations
+// 12.5): a row, a collection scope, a stream feed or a query, shown as the
+// hooks show it, with the overlays of the store's own optimistic mutations
 // (`../mutationOf.ts`), and told to a listener as it changes
-// (`holdCollection.ts`, `holdEntity.ts`, `holdStream.ts`). The types of what
-// is shown are here for both. A holding holds its row, scope or feed
+// (`holdCollection.ts`, `holdEntity.ts`, `holdStream.ts`, `holdQuery.ts`).
+// The types of what is shown are here for both. A holding holds its row, scope or feed
 // in the store until `release`, which lets go of it (the store
 // unsubscribes a tick after its last holding ends) and calls the listener
 // no more.
@@ -40,6 +40,17 @@ export interface Holding<Snapshot> extends Releasable {
    * nothing holds it. Calling it again does nothing.
    */
   release(): void;
+}
+
+/** What the server can be asked for again: a held row, by a script and by a hook, and a held query. */
+export interface Refreshable {
+  /**
+   * Asks the server for it again, after a failure for example. What is shown
+   * stays until the answer. Resolves once a request sent after this call was
+   * answered, or it is let go; it never rejects, since what is shown says
+   * how that went.
+   */
+  refresh(): Promise<void>;
 }
 
 /** What is shown of a scope, by `holdCollection` and `useCollection` alike. */
@@ -130,6 +141,36 @@ export interface EntitySnapshot<Row> {
   readonly error: QuickdrawError | null;
 }
 
+/** A row a script holds. */
+export interface EntityHolding<Row> extends Holding<EntitySnapshot<Row>>, Refreshable {}
+
+/** What `holdQuery` shows of a query. */
+export interface QuerySnapshot<Output> {
+  /**
+   * The last answer, with optimistic edits laid over the rows it holds;
+   * `undefined` until the first one, and after a refusal (`FORBIDDEN`,
+   * `UNAUTHENTICATED`, `NOT_FOUND`). A part that equals the one before it is
+   * the same object.
+   */
+  readonly data: Output | undefined;
+  /** Why the last question failed: beside the answer before it, unless a refusal took that away. */
+  readonly error: QuickdrawError | null;
+  /** True while there is neither an answer nor an error to show. */
+  readonly isLoading: boolean;
+}
+
+/** A query a script holds. */
+export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Refreshable {
+  /**
+   * Asks again, for whoever presses "Try again": once the question on its
+   * way is answered, if there is one. The last answer stays meanwhile; with
+   * none to show, the query is loading again. Resolves once a question sent
+   * after this call was answered, or the query is let go; it never rejects,
+   * since the snapshot shows a failure.
+   */
+  refresh(): Promise<void>;
+}
+
 /** What `holdStream` shows of a feed: `useStream`'s result. */
 export interface StreamSnapshot<Item> {
   /** The latest items, oldest first: the seed, then what was pushed after it. */
@@ -198,6 +239,27 @@ export function holdingOf<Snapshot>(
         stopSource();
         stopConnection();
         source.letGo();
+      }
+    },
+  });
+}
+
+/** A holding of what `source` reads that `refresh` asks for again, while it is held. */
+export function refreshingOf<Snapshot>(
+  source: HoldingSource<Snapshot>,
+  refresh: () => Promise<void>,
+  listener: (snapshot: Snapshot) => void,
+): Holding<Snapshot> & Refreshable {
+  let released = false;
+  const letGo = (): void => {
+    released = true;
+    source.letGo();
+  };
+  return Object.freeze({
+    ...holdingOf({ ...source, letGo }, listener),
+    refresh: async (): Promise<void> => {
+      if (!released) {
+        await refresh();
       }
     },
   });

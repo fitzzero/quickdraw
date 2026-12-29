@@ -86,6 +86,36 @@ export function loseNextAnswer(app: App, method: string): void {
   }
 }
 
+/** The server answers the calls of `method` made on its present sockets only once `release` is called. */
+export function holdAnswers(app: App, method: string): { waiting(): number; release(): void } {
+  const answers: (() => void)[] = [];
+  let released = false;
+  const hold = (packet: unknown[], next: () => void): void => {
+    const call = packet[1] as { readonly m?: unknown } | undefined;
+    const answer = packet[2] as ((...reply: unknown[]) => void) | undefined;
+    if (!released && packet[0] === "qd:call" && call?.m === method && answer !== undefined) {
+      packet.splice(2, 1, (...reply: unknown[]) => {
+        answers.push(() => {
+          answer(...reply);
+        });
+      });
+    }
+    next();
+  };
+  for (const socket of app.server.io.sockets.sockets.values()) {
+    socket.use(hold);
+  }
+  return {
+    waiting: () => answers.length,
+    release() {
+      released = true;
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    },
+  };
+}
+
 /** Holds back every `qd:hello` `socket` receives until the returned function lets them in. */
 export function holdHellos(socket: core.QuickdrawSocket): () => void {
   const patched = socket as unknown as {

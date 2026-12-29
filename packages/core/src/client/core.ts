@@ -80,11 +80,17 @@ export { holdStream, type HoldStreamTarget } from "./live/holdStream";
 export type {
   CollectionHolding,
   CollectionSnapshot,
+  EntityHolding,
   EntitySnapshot,
   Holding,
+  QueryHolding,
+  QuerySnapshot,
+  Refreshable,
   Releasable,
   StreamSnapshot,
 } from "./live/holding";
+// A query that asks again when what it watches changes (RFC 0003 section 11.3).
+export { holdQuery, type HoldQueryTarget, type QueryName } from "./live/holdQuery";
 // Rooms without React (RFC 0003 section 12.5): stays in one over every
 // connection, sends on a contract's channels, hears its events, and says who
 // is there.

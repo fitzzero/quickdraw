@@ -1,7 +1,7 @@
-// Where a holding of a row or a collection scope (`holdEntity.ts`,
-// `holdCollection.ts`) reads what it shows (RFC 0003 section 11.5): the
-// entry a live store keeps under its key, with the overlays of the store's
-// optimistic mutations. It listens to both.
+// Where a holding of a row, a collection scope or a query (`holdEntity.ts`,
+// `holdCollection.ts`, `holdQuery.ts`) reads what it shows (RFC 0003 section
+// 11.5): the entry a live store keeps of it, with the overlays of the
+// store's optimistic mutations. It listens to both.
 //
 // An overlay makes a new view for its whole service, so what is shown is
 // compared with what was shown last (`same.ts`): a change that shows nothing
@@ -27,16 +27,27 @@ export interface Seen<Entry> {
   readonly userId: string | null;
 }
 
-/** What a holding of the entry under `key` reads and listens to; `show` makes a snapshot of what it finds. */
-export function entrySource<Entry, Snapshot extends object>(
+/** Where an entry is kept. */
+export interface EntryPlace<Entry> {
+  get(): Entry | undefined;
+  /** Calls `changed` whenever `get` may return something else; returns the unsubscribe function. */
+  listen(changed: () => void): () => void;
+}
+
+/**
+ * What a holding of the entry at `place`, of `service`, reads and listens to:
+ * the entry and the service's overlays. `show` makes a snapshot of what it
+ * finds.
+ */
+export function seenSource<Entry, Snapshot extends object>(
   store: LiveStore,
-  key: LiveKey,
+  service: string,
+  place: EntryPlace<Entry>,
   show: (seen: Seen<Entry>) => Snapshot,
 ): Omit<HoldingSource<Snapshot>, "letGo"> {
   const cache = liveCacheOf(store);
   const overlays = liveOverlaysOf(store);
   const { connection } = store;
-  const [, service] = key;
   let last: { readonly seen: Seen<Entry>; readonly snapshot: Snapshot } | undefined;
   return {
     connection,
@@ -44,7 +55,7 @@ export function entrySource<Entry, Snapshot extends object>(
       // Awaiting new credentials' hello, it shows nothing cached or sent: it may be the last user's.
       const awaiting = awaitingHelloOf(connection, cache);
       const seen: Seen<Entry> = {
-        entry: awaiting ? undefined : (cache.get(key) as Entry | undefined),
+        entry: awaiting ? undefined : place.get(),
         overlays: awaiting ? NO_OVERLAYS : overlays.view(service),
         userId: userOf(connection.getState().hello),
       };
@@ -54,7 +65,7 @@ export function entrySource<Entry, Snapshot extends object>(
       return last.snapshot;
     },
     listen(changed: () => void): () => void {
-      const stops = [cache.listen(key, changed), overlays.subscribe(changed)];
+      const stops = [place.listen(changed), overlays.subscribe(changed)];
       return () => {
         for (const stop of stops) {
           stop();
@@ -62,4 +73,19 @@ export function entrySource<Entry, Snapshot extends object>(
       };
     },
   };
+}
+
+/** What a holding of the row or scope the store keeps under `key` reads and listens to (`seenSource`). */
+export function entrySource<Entry, Snapshot extends object>(
+  store: LiveStore,
+  key: LiveKey,
+  show: (seen: Seen<Entry>) => Snapshot,
+): Omit<HoldingSource<Snapshot>, "letGo"> {
+  const cache = liveCacheOf(store);
+  const [, service] = key;
+  const place = {
+    get: () => cache.get(key) as Entry | undefined,
+    listen: (changed: () => void) => cache.listen(key, changed),
+  };
+  return seenSource(store, service, place, show);
 }

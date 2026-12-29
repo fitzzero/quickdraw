@@ -4,7 +4,8 @@
 // neither React nor TanStack Query: a Node script, a CLI, a worker. It holds
 // rows, collection scopes and stream feeds as the hooks do, and a script
 // reads them through the holdings (`holdCollection.ts`, `holdEntity.ts`,
-// `holdStream.ts`).
+// `holdStream.ts`). The queries a script holds (`holdQuery.ts`) are beside
+// it, made when the first one is (`queries.ts`).
 //
 // - One per connection (`liveStoreOf`), as `liveDataOf` keeps one per
 //   connection and `QueryClient`: two on one socket would unsubscribe each
@@ -30,7 +31,7 @@
 //
 // React-free, and TanStack-free.
 
-import { cacheSessionOf } from "../cacheSession";
+import { cacheSessionOf, type CacheSession } from "../cacheSession";
 import type { QuickdrawConnection } from "../connection";
 import { createOverlays, type StoreInternals } from "../optimistic";
 import { listenToFrames } from "./demux";
@@ -44,10 +45,11 @@ export interface LiveStore extends LiveData {
   readonly connection: QuickdrawConnection;
 }
 
-/** What a live store works over: its cache, and the overlays of its mutations. */
+/** What a live store works over: its cache, the overlays of its mutations, and its cache's session. */
 interface Backing {
   readonly cache: MemoryCache;
   readonly overlays: StoreInternals;
+  readonly session: CacheSession;
 }
 
 const stores = new WeakMap<QuickdrawConnection, LiveStore>();
@@ -58,18 +60,16 @@ function createLiveStore(connection: QuickdrawConnection): LiveStore {
   const overlays = createOverlays((key) => cache.get(key));
   const live = createStores({ connection, cache, overlays });
   listenToFrames(connection.socket, live);
-  followConnection(
-    connection,
-    () =>
-      cacheSessionOf(connection, cache, {
-        empty: () => {
-          cache.clear();
-          overlays.reset();
-        },
-        refresh: () => undefined,
-      }),
-    live,
-  );
+  // Made once `followConnection` listens to the socket, and the same one after.
+  const session = (): CacheSession =>
+    cacheSessionOf(connection, cache, {
+      empty: () => {
+        cache.clear();
+        overlays.reset();
+      },
+      refresh: () => undefined,
+    });
+  followConnection(connection, session, live);
   connection.subscribe(() => {
     if (connection.getState().status === "idle") {
       overlays.stop();
@@ -78,7 +78,7 @@ function createLiveStore(connection: QuickdrawConnection): LiveStore {
     }
   });
   const store: LiveStore = Object.freeze({ ...live, connection });
-  backings.set(store, { cache, overlays });
+  backings.set(store, { cache, overlays, session: session() });
   return store;
 }
 
@@ -123,4 +123,9 @@ export function liveCacheOf(store: LiveStore): MemoryCache {
 /** The overlays of `store`: what its mutations open, and its holdings show. Not on `./client/core`. */
 export function liveOverlaysOf(store: LiveStore): StoreInternals {
   return backingOf(store).overlays;
+}
+
+/** The session of `store`'s cache: what each hello means for what it holds. Not on `./client/core`. */
+export function liveSessionOf(store: LiveStore): CacheSession {
+  return backingOf(store).session;
 }
