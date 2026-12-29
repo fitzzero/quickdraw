@@ -121,13 +121,47 @@ describe("another node's message about a user's grants", () => {
     const { hears, holds, reads, told, di } = await node(NONE);
     const answered = hears(ADMIN);
     await settle(di);
-    // The writer's own notice may be there already; a page that loaded again on it was refused here.
+    // A page that heard now would load again and be refused here.
     expect(told).toEqual([]);
     reads[0]?.resolve(ADMIN);
     await answered;
     expect(holds()).toEqual(ADMIN);
     await settle(di);
     expect(told).toEqual([{ serviceAccess: ADMIN }]);
+  });
+
+  it("is told at once to a page that loses something, while the read is still out, and once", async () => {
+    const { hears, holds, reads, told, di } = await node(ADMIN);
+    const heldThen: unknown[] = [];
+    di.socket.on("qd:access", () => heldThen.push(holds()));
+    const removal = hears(NONE);
+    await settle(di);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+    expect(heldThen).toEqual([NONE]);
+    reads[0]?.resolve(NONE);
+    await removal;
+    await settle(di);
+    expect(told).toHaveLength(1);
+  });
+
+  it.each([
+    ["finds the same", false],
+    ["fails", true],
+  ])("that changes nothing is told to each page once, when the read %s", async (_name, fails) => {
+    const { app, hears, reads, told, di } = await node(ADMIN);
+    const other = await app.connect(as(board.di, ADMIN));
+    const otherTold = frames<{ serviceAccess: ServiceGrants }>(other, "qd:access");
+    const answered = hears(ADMIN);
+    if (fails) {
+      reads[0]?.reject(new Error("the database is down"));
+    } else {
+      reads[0]?.resolve(ADMIN);
+    }
+    await answered;
+    await tick();
+    await Promise.all([settle(di), settle(other)]);
+    expect(told).toEqual([{ serviceAccess: ADMIN }]);
+    expect(otherTold).toEqual([{ serviceAccess: ADMIN }]);
   });
 
   it("that is older than what the sockets hold gives nothing back, not for a moment", async () => {
@@ -138,7 +172,7 @@ describe("another node's message about a user's grants", () => {
     reads[0]?.resolve(NONE);
     await late;
     expect(holds()).toEqual(NONE);
-    // The client, which the other node told of the older grants, hears the stored ones.
+    // The page hears what its socket holds, never what the message named.
     await settle(di);
     expect(told).toEqual([{ serviceAccess: NONE }]);
   });
@@ -324,6 +358,38 @@ describe("reads of a user's grants that overlap", () => {
   });
 });
 
+describe("access.refresh on a node", () => {
+  it.each([
+    ["changes nothing", ADMIN],
+    ["takes a grant away", NONE],
+  ])("tells each page of the user once when it %s", async (_name, found) => {
+    const { app, reads, told, di } = await node(ADMIN);
+    const other = await app.connect(as(board.di, ADMIN));
+    const otherTold = frames<{ serviceAccess: ServiceGrants }>(other, "qd:access");
+    const refreshed = app.server.access.refresh(board.di);
+    reads[0]?.resolve(found);
+    await refreshed;
+    await Promise.all([settle(di), settle(other)]);
+    expect(told).toEqual([{ serviceAccess: found }]);
+    expect(otherTold).toEqual([{ serviceAccess: found }]);
+  });
+
+  it("tells a page what its socket holds while a later read is still out", async () => {
+    const { app, holds, reads, told, di } = await node(NONE);
+    const both = [app.server.access.refresh(board.di), app.server.access.refresh(board.di)];
+    // The older read may be out of date, so its grant is not given.
+    reads[0]?.resolve(ADMIN);
+    await both[0];
+    await settle(di);
+    expect(holds()).toEqual(NONE);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+    reads[1]?.resolve(ADMIN);
+    await both[1];
+    await settle(di);
+    expect(told.slice(1)).toEqual([{ serviceAccess: ADMIN }]);
+  });
+});
+
 /** A server whose sockets sign in as the principal they connect with, once the test lets each. */
 async function handshaking(stored: (userId: string) => ServiceGrants | Promise<ServiceGrants>) {
   const entered: Deferred<void>[] = [];
@@ -499,6 +565,44 @@ describe("a socket that connects while grants change", () => {
     found[1]?.resolve(now);
     await tick();
     expect(holds(open)).toEqual(now);
+  });
+
+  it("tells each page of the change once, one that signs in meanwhile too", async () => {
+    const TABS = 8;
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const first = await begins(as(board.di, NONE));
+    first.signIn();
+    const open = await first.connecting;
+    const tabs: Awaited<ReturnType<typeof begins>>[] = [];
+    for (let n = 0; n < TABS; n += 1) {
+      tabs.push(await begins(as(board.di, NONE)));
+    }
+    const refreshed = app.server.access.refresh(board.di);
+    for (const { signIn } of tabs) {
+      signIn();
+    }
+    const connections = [open, ...(await Promise.all(tabs.map(({ connecting }) => connecting)))];
+    const told = connections.map((page) =>
+      frames<{ serviceAccess: ServiceGrants }>(page, "qd:access"),
+    );
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(TABS + 1);
+    });
+    for (const read of found) {
+      read.resolve(ADMIN);
+    }
+    await refreshed;
+    await tick();
+    await Promise.all(connections.map((connection) => settle(connection)));
+    expect(connections.map((connection) => holds(connection))).toEqual(
+      connections.map(() => ADMIN),
+    );
+    expect(told).toEqual(connections.map(() => [{ serviceAccess: ADMIN }]));
   });
 
   it("reads them again for itself alone: its second read counts for no other handshake", async () => {
@@ -873,7 +977,6 @@ describe("the order of a user's reads", () => {
     expect(a.done(ADMIN)).toEqual({ may: "lower", grants: ADMIN });
     b.failed();
     expect(reads.reading("u1")).toBe(false);
-    expect(reads.begin("u1").overlapped()).toBe(false);
   });
 
   it("lets the read of a change give, whatever a connecting socket's read after it does", () => {

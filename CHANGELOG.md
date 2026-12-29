@@ -218,6 +218,15 @@ places of that change in an app, or makes the edit.
   between.** A component that comes right back keeps its row, list or feed and
   asks for nothing. It now has the change, the answer or the end of access that
   the server sent in just that moment, with the hooks and without React.
+- **Each page hears of changed service grants from its own server, right after
+  they are in force there.** Behind a cluster adapter, the server that reloaded
+  a user's grants told the pages of all servers. A page could hear of a removal
+  before its own server had made it, or hear other grants than its socket held.
+  Now `qd:access` says what the page's own socket holds. A page that loses
+  something hears at once, and one that is given something hears once its server
+  has read it. While servers of 5.3 or older run beside new ones during a
+  deploy, a page on an old one may not hear until it reconnects
+  ([docs/deploying.md](docs/deploying.md), "What holds across nodes").
 
 ## [5.3.0] - 2026-12-26
 
