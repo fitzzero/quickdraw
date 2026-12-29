@@ -2,9 +2,9 @@
 // row of a contract's entity, held in a script's live store
 // (`liveStore.ts`) and shown as `useEntity` shows it (`shown.ts`): loaded
 // with `qd:sub`, kept current by the server's frames, resumed by revision
-// after a reconnect, with the edits of the store's mutations
-// (`../mutationOf.ts`) laid over it. See `holding.ts` for when the listener
-// is called.
+// after a reconnect, and asked for again by `refresh`, with the edits of the
+// store's mutations (`../mutationOf.ts`) laid over it. See `holding.ts` for
+// when the listener is called.
 //
 // React-free, and TanStack-free.
 
@@ -13,7 +13,7 @@ import type { EntityOf } from "../../contract/infer";
 import { entityKey } from "../keys";
 import type { EntityEntry } from "./entities";
 import { entrySource } from "./entryHolding";
-import { holdingOf, type EntitySnapshot, type Holding } from "./holding";
+import { refreshingOf, type EntityHolding, type EntitySnapshot } from "./holding";
 import type { LiveStore } from "./liveStore";
 import { shownRow } from "./shown";
 
@@ -41,7 +41,7 @@ export function holdEntity<C extends EntityContract>(
   store: LiveStore,
   target: HoldEntityTarget<C>,
   listener: (snapshot: EntitySnapshot<EntityOf<C>>) => void,
-): Holding<EntitySnapshot<EntityOf<C>>> {
+): EntityHolding<EntityOf<C>> {
   const { contract } = target;
   const id: unknown = target.id;
   // Typed out, but a contract cast to it, or plain JavaScript, may still have none.
@@ -57,8 +57,11 @@ export function holdEntity<C extends EntityContract>(
     ({ entry, overlays }) => shownRow(entry, overlays),
   );
   const release = store.entities.subscribe(contract.name, [id]);
-  return holdingOf(
+  return refreshingOf(
     { ...source, letGo: release },
+    async () => {
+      await store.entities.refresh(contract.name, id);
+    },
     listener as (snapshot: EntitySnapshot<unknown>) => void,
-  ) as Holding<EntitySnapshot<EntityOf<C>>>;
+  ) as EntityHolding<EntityOf<C>>;
 }

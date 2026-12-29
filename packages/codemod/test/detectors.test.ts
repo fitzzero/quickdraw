@@ -12,6 +12,7 @@ import { connectionRecovery } from "../src/upgrade/notes/connection-recovery";
 import { devSignInEnv } from "../src/upgrade/notes/dev-sign-in-env";
 import { hookReturnsQuery } from "../src/upgrade/notes/hook-returns-query";
 import { kitShareAll } from "../src/upgrade/notes/kit-share-all";
+import { liveResultFields } from "../src/upgrade/notes/live-result-fields";
 import { loaderReadsPrimary } from "../src/upgrade/notes/loader-reads-primary";
 import { mcpOrigins } from "../src/upgrade/notes/mcp-origins";
 import { mcpTextAnswers } from "../src/upgrade/notes/mcp-text-answers";
@@ -3953,5 +3954,69 @@ qd.createServer({ services, onFlush: (flush) => db.flush.create({ data: flush })
 createServer({ onCall: (record) => db.call.create({ data: record }) });
 `,
     );
+  });
+});
+
+describe("live-result-fields", () => {
+  it("finds the results, stores and snapshots that are written out without a new field", () => {
+    expectPlaces(liveResultFields, {
+      "apps/web/test/results.ts": `import type { CollectionSnapshot, EntityStore, UseEntityResult } from "@fitzzero/quickdraw-core/client";
+import type * as core from "@fitzzero/quickdraw-core/client/core";
+export const row: UseEntityResult<Task> = { data, isLoading: false, error: null, isRemoved: false }; // here: a \`UseEntityResult\` without \`refresh\`
+export const whole: UseEntityResult<Task> = { ...row, refresh: () => Promise.resolve() };
+export const again: UseEntityResult<Task> = { ...whole, data: undefined };
+export const store = { subscribe, receive } as Partial<EntityStore>;
+export const fake = { subscribe, receive } as EntityStore; // here: an \`EntityStore\` without \`refresh\`
+export const chat = { items: [], isLoading: true } satisfies core.CollectionSnapshot<Item, Row>; // here: a \`CollectionSnapshot\` without \`pending\`, \`checking\` and \`refused\`
+export const sent: CollectionSnapshot<Item, Row> = { items: [], pending: new Set(), checking: new Set() }; // here: a \`CollectionSnapshot\` without \`refused\`
+export const settled: CollectionSnapshot<Item, Row> = { items: [], pending, checking, refused: [] };
+vi.mocked(useTask).mockReturnValue({ data } satisfies UseEntityResult<Task>); // here
+export const result = (more: Partial<UseEntityResult<Task>>): UseEntityResult<Task> => ({ ...row, ...more }); // here: without \`refresh\`, unless something spread into it has it
+export const scope = (more: object): CollectionSnapshot<Item, Row> => ({ items: [], ...more }); // here: unless something spread into it has them
+`,
+    });
+  });
+
+  it("leaves what is made of quickdraw's own result alone, because that has the fields", () => {
+    expectPlaces(liveResultFields, {
+      [WEB]: `import type { CollectionSnapshot, EntityStore, UseEntityResult } from "@fitzzero/quickdraw-core/client";
+export function useTask(id: string): UseEntityResult<Task> {
+  const result = qd.task.useEntity(id);
+  return { ...result, data: decorated(result.data) };
+}
+export function useChat(id: string): UseEntityResult<Chat> {
+  const { data, ...rest } = qd.chat.useEntity(id);
+  return { data: decorated(data), ...rest };
+}
+export function useTitle(id: string): UseEntityResult<Chat> {
+  const { data, isLoading, error, isRemoved } = qd.chat.useEntity(id);
+  return { data: decorated(data), isLoading, error, isRemoved }; // here
+}
+export const shown = (result: UseEntityResult<Task>): UseEntityResult<Task> => ({ ...result, data });
+export const newest = (snapshot: CollectionSnapshot<Item, Row>): CollectionSnapshot<Item, Row> => ({
+  ...snapshot,
+  items: snapshot.items.slice(0, 1),
+});
+export const now: CollectionSnapshot<Item, Row> = { ...holding.current(), items: [] };
+export const useBoard = (id: string): CollectionSnapshot<Item, Row> => ({ ...qd.task.useCollection("board", id), items: [] });
+export const counted: EntityStore = { ...live.entities, subscribe: counting };
+`,
+    });
+  });
+
+  it("leaves the snapshot that goes over the wire alone, and an app's own types", () => {
+    expectPlaces(liveResultFields, {
+      [API]: `import type { CollectionSnapshot } from "@fitzzero/quickdraw-core";
+import type * as core from "@fitzzero/quickdraw-core";
+export const reply: CollectionSnapshot<Task> = { ok: true, rev, items: [], hasMore: false };
+export const again = { ok: true, rev, items: [], hasMore: false } satisfies core.CollectionSnapshot<Task>;
+`,
+      [WEB]: `import type { UseEntityResult } from "./own";
+interface EntityStore { size: number }
+export const store: EntityStore = { size: 1 };
+export const row: UseEntityResult = { data };
+`,
+      "apps/web/src/own.ts": "export interface UseEntityResult { data: unknown }\n",
+    });
   });
 });

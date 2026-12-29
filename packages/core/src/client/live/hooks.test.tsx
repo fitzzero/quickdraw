@@ -90,6 +90,32 @@ describe("useEntity and useEntities", () => {
     expect(framesOf(grabbed.sent, "qd:sub")).toEqual([{ s: "taskService", ids: [board.t1] }]);
   });
 
+  it("asks for a refused row again with refresh(), the same function on every render", async () => {
+    const { app, write } = await live.start();
+    const board = live.board();
+    const { wrapper, grabbed } = wrapperFor(app.url, board.ed);
+    const { result, rerender } = renderHook(
+      ({ enabled }: { readonly enabled: boolean }) => qd.task.useEntity(board.t1, { enabled }),
+      { wrapper, initialProps: { enabled: true } },
+    );
+    await waitFor(() => expect(result.current.error?.code).toBe("FORBIDDEN"));
+    const { refresh } = result.current;
+    await write((db) =>
+      db.project.update({ where: { id: board.p1 }, data: { ownerId: board.ed } }),
+    );
+    await act(async () => {
+      await refresh();
+    });
+    await waitFor(() => expect(result.current.data?.title).toBe("T1"));
+    expect(result.current.error).toBeNull();
+    expect(result.current.refresh).toBe(refresh);
+    rerender({ enabled: false });
+    await until(() => framesOf(grabbed.sent, "qd:unsub").length === 1);
+    // Disabled, it holds no row to ask for.
+    await result.current.refresh();
+    expect(framesOf(grabbed.sent, "qd:sub")).toHaveLength(2);
+  });
+
   it("loads rows together, in the order asked for, with each failure on its own", async () => {
     const { app } = await live.start();
     const board = live.board();
@@ -269,6 +295,7 @@ describe("useCollection", () => {
       isLoading: false,
       isRemoved: false,
       error: null,
+      refresh: expect.any(Function) as unknown,
     });
     expect(result.current.rows).toMatchObject({ data: [undefined], isLoading: false, error: null });
     expect(result.current.rows.byId.size).toBe(0);

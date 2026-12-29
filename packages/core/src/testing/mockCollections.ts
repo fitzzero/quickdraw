@@ -20,7 +20,8 @@ function keyOf(...parts: readonly string[]): string {
   return parts.join("\u0000");
 }
 
-const idle = (): Promise<void> => Promise.resolve();
+/** What asks a mock's server for something again, which has nothing else to say. */
+export const idle = (): Promise<void> => Promise.resolve();
 
 /** A mock shows no optimistic additions, so none is ever pending. */
 const NONE_PENDING: ReadonlySet<string> = new Set();

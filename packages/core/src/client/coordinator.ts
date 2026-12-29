@@ -10,18 +10,12 @@
 // every query at once (4.1 `src/client/QuickdrawProvider.tsx:320-321`).
 // Passing `cancelRefetch: false` alone is not enough: the read in flight is
 // kept, but the invalidation is lost, because a successful fetch clears
-// TanStack's `isInvalidated` flag. Here, per cached query:
-//
-// - idle and outside a window: refetch now (never cancelling), then open a
-//   window (250 ms by default);
-// - inside the window: remember it (`pending`); when the window ends,
-//   refetch if the query is idle, or else mark it dirty;
-// - while a read is in flight: mark it dirty. When the read settles (data
-//   or error) and the query still has observers, refetch exactly once;
-// - a query without observers is only marked stale: nothing reads it, and
-//   its next observer refetches it. One being read without observers (a
-//   prefetch) is marked stale when that read settles, since the read's
-//   success clears the mark.
+// TanStack's `isInvalidated` flag. Here, each cached query keeps a pace
+// (`pacing.ts`, a live store's queries keep the same): read now, or once more
+// after the 250 ms window or the read in flight. A query without observers
+// is only marked stale: nothing reads it, and its next observer refetches
+// it. One being read without observers (a prefetch) is marked stale when
+// that read settles, since the read's success clears the mark.
 //
 // The coordinator watches the `QueryCache` only while it has keys to look
 // after, drops a key when its last observer leaves or the query leaves the
@@ -41,15 +35,20 @@
 import type { Query, QueryCacheNotifyEvent, QueryClient, QueryKey } from "@tanstack/react-query";
 import { KEY_ROOT } from "./keys";
 import { loopGuardOf, type LoopGuard } from "./loopGuard";
+import {
+  DEFAULT_INVALIDATION_WINDOW_MS,
+  askAfterReconnect,
+  createPace,
+  reconnectJitter,
+  stopTimers,
+  type Pace,
+  type Timer,
+} from "./pacing";
 
-/** How long after a refetch further invalidations of the key are served together, by default. */
-export const DEFAULT_INVALIDATION_WINDOW_MS = 250;
+export { DEFAULT_INVALIDATION_WINDOW_MS, RECONNECT_JITTER_MS, reconnectJitter } from "./pacing";
 
 /** How many keys a coordinator looks after at once, by default. */
 export const DEFAULT_MAX_COORDINATED_KEYS = 1000;
-
-/** The longest random delay of a refetch after a reconnect, by default. */
-export const RECONNECT_JITTER_MS = 2000;
 
 /** Options of {@link InvalidationCoordinator.invalidate}. */
 export interface InvalidateOptions {
@@ -116,19 +115,10 @@ export interface InvalidationCoordinator {
   dispose(): void;
 }
 
-type Timer = ReturnType<typeof setTimeout>;
-
 /** What the coordinator looks after for one cached query. */
 interface Entry {
   readonly query: Query;
-  /** The window the next refetch opens. */
-  windowMs: number;
-  /** Open after a refetch; invalidations meanwhile wait for its end. */
-  window: Timer | undefined;
-  /** An invalidation arrived during the window. */
-  pending: boolean;
-  /** An invalidation arrived during a read: refetch once when it settles. */
-  dirty: boolean;
+  readonly pace: Pace;
 }
 
 interface State {
@@ -176,7 +166,7 @@ function markStale(state: State, query: Query): void {
 
 /** Stops looking after a query, and stops watching the cache when it was the last. */
 function drop(state: State, entry: Entry): void {
-  clearTimeout(entry.window);
+  entry.pace.stop();
   if (state.entries.get(entry.query.queryHash) === entry) {
     state.entries.delete(entry.query.queryHash);
   }
@@ -186,46 +176,15 @@ function drop(state: State, entry: Entry): void {
   }
 }
 
-/** Stops looking after a query nothing observes; an invalidation it was owed leaves it stale. */
-function abandon(state: State, entry: Entry): void {
+/** Stops looking after a query nothing observes; an invalidation it was `owed` leaves it stale. */
+function abandon(state: State, entry: Entry, owed: boolean): void {
   drop(state, entry);
-  if (entry.pending || entry.dirty) {
+  if (owed) {
     markStale(state, entry.query);
   }
 }
 
-/** Refetches now and opens the window. */
-function fire(state: State, entry: Entry): void {
-  entry.pending = false;
-  refetchNow(state, entry.query);
-  entry.window = setTimeout(() => {
-    windowEnded(state, entry);
-  }, entry.windowMs);
-}
-
-/** Serves an invalidation owed outside a window: refetch, or wait for the read in flight. */
-function serve(state: State, entry: Entry): void {
-  if (entry.query.getObserversCount() === 0) {
-    entry.pending = true;
-    abandon(state, entry);
-  } else if (isReading(entry.query)) {
-    entry.dirty = true;
-  } else {
-    fire(state, entry);
-  }
-}
-
-function windowEnded(state: State, entry: Entry): void {
-  entry.window = undefined;
-  if (entry.pending) {
-    entry.pending = false;
-    serve(state, entry);
-  } else if (!entry.dirty) {
-    drop(state, entry);
-  }
-}
-
-/** A read of a dirty query settled, it lost its last observer, or it left the cache. */
+/** A read of a query settled, it lost its last observer, or it left the cache. */
 function onCacheEvent(state: State, event: QueryCacheNotifyEvent): void {
   const entry = state.entries.get(event.query.queryHash);
   if (entry === undefined || entry.query !== event.query) {
@@ -234,14 +193,9 @@ function onCacheEvent(state: State, event: QueryCacheNotifyEvent): void {
   if (event.type === "removed") {
     drop(state, entry);
   } else if (event.type === "observerRemoved" && event.query.getObserversCount() === 0) {
-    abandon(state, entry);
-  } else if (event.type === "updated" && entry.dirty && !isReading(entry.query)) {
-    entry.dirty = false;
-    if (entry.window === undefined) {
-      serve(state, entry);
-    } else {
-      entry.pending = true;
-    }
+    abandon(state, entry, entry.pace.owes());
+  } else if (event.type === "updated" && !isReading(entry.query)) {
+    entry.pace.settled();
   }
 }
 
@@ -259,10 +213,20 @@ function entryFor(state: State, query: Query): Entry | undefined {
   }
   const entry: Entry = {
     query,
-    windowMs: state.windowMs,
-    window: undefined,
-    pending: false,
-    dirty: false,
+    pace: createPace({
+      reading: () => isReading(query),
+      read(): boolean {
+        if (query.getObserversCount() === 0) {
+          abandon(state, entry, true);
+          return false;
+        }
+        refetchNow(state, query);
+        return true;
+      },
+      rested: () => {
+        drop(state, entry);
+      },
+    }),
   };
   state.entries.set(query.queryHash, entry);
   state.unsubscribe ??= state.queryClient.getQueryCache().subscribe((event) => {
@@ -287,64 +251,26 @@ function request(state: State, query: Query, windowMs: number): void {
     }
     return;
   }
-  entry.windowMs = windowMs;
-  if (!observed) {
-    // A read nobody observes (a prefetch): marked stale once it settles,
-    // since its success would clear the mark set now.
-    entry.dirty = true;
-  } else if (entry.window === undefined) {
-    serve(state, entry);
-  } else {
-    entry.pending = true;
-  }
-}
-
-/** A delayed refetch after a reconnect, unless the query was read since or no longer needs it. */
-function refreshAfter(state: State, query: Query, since: number): void {
-  const cached = state.queryClient.getQueryCache().get(query.queryHash) === query;
-  const { dataUpdatedAt, errorUpdatedAt } = query.state;
-  // Strictly later: a read that landed in the reconnect's millisecond may have been sent before it.
-  const readSince = Math.max(dataUpdatedAt, errorUpdatedAt) > since;
-  if (cached && query.isActive() && !isReading(query) && !readSince) {
-    request(state, query, state.windowMs);
-  }
-}
-
-/**
- * A reconnect's jitter, checked: `value`, or 2,000 ms when it is
- * `undefined`. Throws a `TypeError` naming `owner` for anything but a finite
- * number of milliseconds, 0 or more.
- */
-export function reconnectJitter(owner: string, value: number | undefined): number {
-  const jitterMs = value ?? RECONNECT_JITTER_MS;
-  if (typeof jitterMs !== "number" || !Number.isFinite(jitterMs) || jitterMs < 0) {
-    throw new TypeError(`${owner} must be a number of milliseconds, 0 or more`);
-  }
-  return jitterMs;
-}
-
-/** {@link refreshAfter} after a random delay of up to `jitterMs`, or at once for 0. */
-function refreshLater(state: State, query: Query, since: number, jitterMs: number): void {
-  if (jitterMs === 0) {
-    refreshAfter(state, query, since);
-    return;
-  }
-  const timer = setTimeout(() => {
-    state.delayed.delete(timer);
-    refreshAfter(state, query, since);
-  }, Math.random() * jitterMs);
-  state.delayed.add(timer);
+  // A read nobody observes (a prefetch) makes it dirty: it is marked stale once that read
+  // settles, since its success would clear the mark set now.
+  entry.pace.changed(windowMs);
 }
 
 function refetchAfterReconnect(state: State, options: ReconnectRefetchOptions): void {
-  const since = Date.now();
   const jitterMs = reconnectJitter("refetchAfterReconnect: jitterMs", options.jitterMs);
-  const queries = state.queryClient
-    .getQueryCache()
-    .findAll({ queryKey: options.queryKey ?? [KEY_ROOT] });
-  for (const query of queries) {
+  const cache = state.queryClient.getQueryCache();
+  for (const query of cache.findAll({ queryKey: options.queryKey ?? [KEY_ROOT] })) {
     if (query.isActive() && (options.watched(query) || query.isStale())) {
-      refreshLater(state, query, since, jitterMs);
+      const reconnecting = {
+        reading: () => isReading(query),
+        answeredAt: () => Math.max(query.state.dataUpdatedAt, query.state.errorUpdatedAt),
+        ask: () => {
+          if (cache.get(query.queryHash) === query && query.isActive()) {
+            request(state, query, state.windowMs);
+          }
+        },
+      };
+      askAfterReconnect(reconnecting, jitterMs, state.delayed);
     }
   }
 }
@@ -380,13 +306,10 @@ function dispose(state: State, coordinator: InvalidationCoordinator): void {
   state.disposeTimer = undefined;
   state.disposed = true;
   for (const entry of [...state.entries.values()]) {
-    clearTimeout(entry.window);
+    entry.pace.stop();
   }
   state.entries.clear();
-  for (const timer of state.delayed) {
-    clearTimeout(timer);
-  }
-  state.delayed.clear();
+  stopTimers(state.delayed);
   state.unsubscribe?.();
   state.unsubscribe = undefined;
   if (coordinators.get(state.queryClient) === coordinator) {

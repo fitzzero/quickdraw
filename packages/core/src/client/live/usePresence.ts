@@ -9,8 +9,7 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { serverStateOf } from "../context";
 import { useLiveData } from "./liveHooks";
-
-const NOBODY: readonly string[] = Object.freeze([]);
+import { NOBODY } from "./presence";
 
 /** The users in `room`, as the server last said: the same array until it changes. */
 export function usePresence(room: string): readonly string[] {

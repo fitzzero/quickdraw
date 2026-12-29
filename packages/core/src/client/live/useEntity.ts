@@ -15,12 +15,12 @@
 // with the overlays of optimistic mutations laid over it.
 
 import { useQueries, useQuery, type QueryObserverResult } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo } from "react";
 import type { QuickdrawError } from "../../protocol/errors";
 import { entityKey } from "../keys";
 import type { OverlayView } from "../optimistic";
 import type { EntityEntry } from "./entities";
-import type { EntitySnapshot } from "./holding";
+import type { EntitySnapshot, Refreshable } from "./holding";
 import { entryQuery, useLiveData, useOverlayView } from "./liveHooks";
 import { shownRow } from "./shown";
 
@@ -33,8 +33,8 @@ export interface UseEntityOptions {
   readonly enabled?: boolean;
 }
 
-/** What `qd.<service>.useEntity(id)` returns: what is shown of the row. */
-export type UseEntityResult<Row> = EntitySnapshot<Row>;
+/** What `qd.<service>.useEntity(id)` returns: what is shown of the row, and `refresh` to ask for it again. */
+export interface UseEntityResult<Row> extends EntitySnapshot<Row>, Refreshable {}
 
 /** What `qd.<service>.useEntities(ids)` returns. */
 export interface UseEntitiesResult<Row> {
@@ -63,11 +63,19 @@ export function useEntity<Row>(
     () => (active ? live.entities.subscribe(service, [rowId]) : undefined),
     [live, service, rowId, active],
   );
+  const refresh = useCallback(async (): Promise<void> => {
+    if (active) {
+      await live.entities.refresh(service, rowId);
+    }
+  }, [live, service, rowId, active]);
   const view = useOverlayView(queryClient, service);
   const { data: entry } = useQuery(entryQuery<EntityEntry<Row>>(entityKey(service, rowId)));
   // Disabled, or awaiting new credentials' hello, it shows nothing of what is cached.
   const held = active && !awaiting ? entry : undefined;
-  return useMemo(() => shownRow(held, view, active), [held, view, active]);
+  return useMemo(
+    () => ({ ...shownRow(held, view, active), refresh }),
+    [held, view, active, refresh],
+  );
 }
 
 const NO_ENTRIES: readonly undefined[] = Object.freeze([]);

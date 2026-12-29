@@ -114,6 +114,12 @@ Add the field: `stages: { input: 0, access: 0, version: 0, handler: 0, output: 0
 
 - [ ] `apps/api/test/records.test.ts:5` a `CallRecord` without `stages`
 
+### `UseEntityResult` and `EntityStore` have `refresh`, and `CollectionSnapshot` has `pending`, `checking` and `refused` (`live-result-fields`, 5.1.6)
+
+Add what is missing: `refresh: () => Promise.resolve()` to a result or a store, and `pending: new Set(), checking: new Set(), refused: []` to a snapshot. Without it the object doesn't compile. Two kinds of places don't name the type, so they aren't listed here: a mock's `mockReturnValue({ data, ... })` doesn't compile either, and a test that compares the hook's whole result or a whole snapshot fails. Let such a test compare the fields that it's about, with `toMatchObject` for example.
+
+- [ ] `apps/web/test/message.test.tsx:6` a `UseEntityResult` without `refresh`
+
 ### A hook that returns a Prisma query runs it (`hook-returns-query`, 5.1.6)
 
 If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.
