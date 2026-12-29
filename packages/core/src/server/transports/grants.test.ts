@@ -721,9 +721,10 @@ describe("the passes over a user's subscriptions", () => {
   const DOWN = new Error("the database is down");
 
   /**
-   * A user's open row, and the passes that set its level, as `../emit/revocation.ts` does: to
-   * what the user held when the pass began, unless another one set it meanwhile. The changes of
-   * the user's grants are counted, and `level` says which one the row is on.
+   * A user's open row, and the passes that set its level: to what the user held when the pass
+   * began, unless another one set it meanwhile. That is harder on the passes than
+   * `../emit/revocation.ts`, where the last one to begin counts. The changes of the user's
+   * grants are counted, and `level` says which one the row is on.
    */
   function openRow() {
     let held = 0;

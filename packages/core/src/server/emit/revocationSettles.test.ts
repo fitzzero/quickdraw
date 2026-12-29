@@ -11,7 +11,12 @@ import { createRevocation, settleAll, type RevocationHook } from "./revocation";
 
 /** A hub with no sockets and no subscriptions: only the hooks re-resolve anything. */
 const hub = {
-  subscriptions: { accessChanges: 0, matching: () => new Map(), entries: () => [] },
+  subscriptions: {
+    accessChanges: 0,
+    hear: () => undefined,
+    matching: () => new Map(),
+    entries: () => [],
+  },
   io: undefined,
 } as unknown as Hub;
 

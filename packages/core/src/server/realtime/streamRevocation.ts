@@ -26,10 +26,10 @@ import { SERVER_EVENTS } from "../../contract/names";
 import type { RevokedFrame } from "../../protocol/envelope";
 import { QuickdrawError } from "../../protocol/errors";
 import type { Hub } from "../emit/hub";
-import { settleAll, type RevocationHook } from "../emit/revocation";
+import { recheck, settleAll, type RevocationHook } from "../emit/revocation";
 import { describeError } from "../pipeline/metrics";
 import type { QuickdrawServerSocket } from "../transports/types";
-import { streamRoomOf, subscriptionOf, type StreamIndex } from "./streamIndex";
+import { streamRoomOf, type StreamIndex } from "./streamIndex";
 import { authorizeStream, inStreamRoom, streamAnchors, streamTarget } from "./streamTargets";
 import type { StreamSubscription } from "./types";
 
@@ -61,25 +61,30 @@ export async function anchorsNow(
   }
 }
 
-/** Authorizes one subscription again, and applies the answer. */
+/** Authorizes one subscription again (`recheck`), and applies the answer. */
 async function reauthorize(
   hub: Hub,
   index: StreamIndex,
   socket: QuickdrawServerSocket,
   subscription: StreamSubscription,
 ): Promise<void> {
-  const anchors = await anchorsNow(hub, socket, subscription);
   const room = streamRoomOf(subscription);
-  // Unsubscribed, subscribed again or authorized again meanwhile: that is newer than this.
-  if (!socket.connected || index.get(socket, room) !== subscription) {
-    return;
-  }
-  if (anchors !== undefined) {
-    const target = streamTarget(hub, subscription, SERVER_EVENTS.revoked);
-    index.set(socket, subscriptionOf(target, anchors));
-    return;
-  }
-  revoke(index, socket, subscription);
+  await recheck(hub, socket, new Map([[room, subscription]]), {
+    current: () => index.get(socket, room),
+    look: async () => {
+      const anchors = await anchorsNow(hub, socket, subscription);
+      return new Map(anchors === undefined ? [] : [[room, { ...subscription, anchors }]]);
+    },
+    apply: (answers) => {
+      for (const { next } of answers) {
+        if (next === undefined) {
+          revoke(index, socket, subscription);
+        } else {
+          index.set(socket, next);
+        }
+      }
+    },
+  });
 }
 
 /** Takes the socket out of a feed it may no longer read, and tells it: `qd:revoked`. */
