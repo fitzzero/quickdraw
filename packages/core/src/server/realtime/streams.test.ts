@@ -519,7 +519,7 @@ describe("push", () => {
     const { connection, items } = await connect(app, as(board.cy));
     await streamSub(connection, "logs", board.t1);
     await streamSub(connection, "status");
-    // An item the size of quickdraw-chat's two-player world snapshot.
+    // An item the size of quickdraw-starter's two-player world snapshot.
     const player = { x: 1204.5, y: 880.25, dx: 0.6, dy: -0.8, len: 42, boost: false, ack: 118 };
     const snapshot = { line: JSON.stringify({ tick: 4120, players: [player, player] }) };
     logs(app).push(board.t1, snapshot);

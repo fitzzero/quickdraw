@@ -463,7 +463,7 @@ describe("a REST route calling a service in process (finding F5.1)", () => {
       },
     });
     // Every user starts with Read on the reports, as an app's default grants give
-    // (quickdraw-chat's SERVICE_DEFAULT_ACCESS): only the loader knows it.
+    // (quickdraw-starter's SERVICE_DEFAULT_ACCESS): only the loader knows it.
     const server = app.createServer({
       services: [reportService],
       db,

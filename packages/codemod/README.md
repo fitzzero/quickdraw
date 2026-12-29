@@ -297,7 +297,7 @@ The tests run the command on a 5.x app that has a place of each note
 runs the packed command on today's template.
 
 The tests of `v5` run the codemod on a 4.1 app laid out like the template
-(`test/fixtures/v4-app`, modeled on quickdraw-chat; it typechecks against
+(`test/fixtures/v4-app`, modeled on the template; it typechecks against
 the published 4.1.0) and check that the output matches the committed
 snapshot (`test/fixtures/v4-app.expected`; `bun run test -u` rewrites it),
 that every file it writes parses and puts its markers on lines of their
