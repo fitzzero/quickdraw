@@ -43,9 +43,10 @@ export function createWaits(): Waits {
 
 /**
  * Resolves once `ask` calls what it is given, as the answer to what it asked
- * for arrives, or as soon as no connection is coming: the app closed it, or
- * the server ended the session or refused it for good. One that was lost and
- * is coming back is waited for.
+ * for arrives, or as soon as no connection is coming, by the rule a call
+ * fails by (`mayConnect`): the app closed it or has not opened it yet, or the
+ * server ended the session or refused it for good. One that was lost and is
+ * coming back is waited for.
  */
 export function answeredOrGone(
   connection: QuickdrawConnection,

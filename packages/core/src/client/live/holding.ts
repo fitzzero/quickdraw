@@ -46,9 +46,10 @@ export interface Refreshable {
   /**
    * Asks the server for it again, after a failure for example. What is shown
    * stays until the answer. Resolves once a request sent after this call was
-   * answered, or none will be: it is let go, the connection is closed, or the
-   * server ended the session or refused it. A lost connection that is coming
-   * back is waited for. It never rejects: what is shown says how that went.
+   * answered, or none will be: it is let go, the connection is closed or not
+   * open yet, or the server ended the session or refused it. A lost connection
+   * that is coming back is waited for. It never rejects: what is shown says
+   * how that went.
    */
   refresh(): Promise<void>;
 }
@@ -169,9 +170,9 @@ export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Re
    * way is answered, if there is one. The last answer stays meanwhile; with
    * none to show, the query is loading again. Resolves once a question sent
    * after this call was answered, or none will be: the query is let go, the
-   * connection is closed, or the server ended the session or refused it. A
-   * lost connection that is coming back is waited for. It never rejects: the
-   * snapshot shows a failure.
+   * connection is closed or not open yet, or the server ended the session or
+   * refused it. A lost connection that is coming back is waited for. It never
+   * rejects: the snapshot shows a failure.
    */
   refresh(): Promise<void>;
 }

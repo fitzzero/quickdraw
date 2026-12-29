@@ -391,6 +391,25 @@ describe("refresh() without a connection", () => {
     live.connection.close();
     await Promise.all(all.map(async (each) => await each.refresh()));
   });
+
+  it("resolves before the app opens it too, and with the answer from then on", async () => {
+    const { app, board } = await start();
+    const live = lives.unopened(app, board.ada);
+    const all = [
+      core.holdEntity(live, { contract: taskContract, id: board.t1 }, () => undefined),
+      core.holdCollection(
+        live,
+        { contract: taskContract, collection: "board", scope: board.p1 },
+        () => undefined,
+      ),
+      holdNotes(live).held,
+    ];
+    await Promise.all(all.map(async (each) => await each.refresh()));
+    expect(all.map((each) => each.current().isLoading)).toEqual([true, true, true]);
+    live.connection.open();
+    await Promise.all(all.map(async (each) => await each.refresh()));
+    expect(all.map((each) => each.current().isLoading)).toEqual([false, false, false]);
+  });
 });
 
 describe("refresh() of a held row", () => {

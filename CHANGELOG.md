@@ -115,8 +115,9 @@ places of that change in an app, or makes the edit.
 - **`refresh()` of a scope ends when no connection is coming.** After `close()`,
   and once the server had ended the session, the promise of `useCollection`'s and
   `holdCollection`'s `refresh()` never settled, and a spinner that waited for it
-  never stopped. It now resolves at once. While the connection is only lost, it
-  waits for the load after the reconnect, as before.
+  never stopped. It now resolves at once, and so does one before `open()`, where
+  a call fails. While the connection is only lost, it waits for the load after
+  the reconnect, as before.
 - **A message is no longer in its list and failed at the same time.** When the
   answer to a create got lost, `retry()` sent it again with the same id, and the
   first call's row arrived before the server answered `CONFLICT`, the item stood

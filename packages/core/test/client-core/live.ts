@@ -19,24 +19,29 @@ export function liveStores() {
       connection.close();
     }
   });
+  /** A live store as `userId`, whose connection nobody has opened yet. */
+  const unopened = (
+    app: App,
+    userId: string,
+    options: Partial<core.QuickdrawConnectionOptions> = {},
+  ): core.LiveStore => {
+    const connection = core.createQuickdrawConnection({
+      url: app.url,
+      auth: { principal: as(userId) },
+      transports: ["websocket"],
+      // Back quickly after an outage: the tests wait for it.
+      socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
+      ...options,
+    });
+    connections.push(connection);
+    return core.liveStoreOf(connection);
+  };
   return {
+    unopened,
     /** A live store as `userId`, made before its connection opens, as a script makes it. */
-    as(
-      app: App,
-      userId: string,
-      options: Partial<core.QuickdrawConnectionOptions> = {},
-    ): core.LiveStore {
-      const connection = core.createQuickdrawConnection({
-        url: app.url,
-        auth: { principal: as(userId) },
-        transports: ["websocket"],
-        // Back quickly after an outage: the tests wait for it.
-        socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
-        ...options,
-      });
-      connections.push(connection);
-      const live = core.liveStoreOf(connection);
-      connection.open();
+    as(...made: Parameters<typeof unopened>): core.LiveStore {
+      const live = unopened(...made);
+      live.connection.open();
       return live;
     },
   };
