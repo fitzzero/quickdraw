@@ -1874,6 +1874,8 @@ export function TaskDetail({ id }: { readonly id: string }) {
   `FORBIDDEN`; where the difference matters, say "not found or not shared
   with you", or ask a method of the parent row (a list of the project's
   tasks) that can answer without leaking.
+- `refresh()` of `useEntity`'s result asks for the row again, for a "Try
+  again" after a refusal or a failure. What is shown stays until the answer.
 - A field the contract's `fields` map tiers (`notes` here) is optional in
   every row type a reader gets (`useEntity`, collection items, `"entity"`
   outputs, `EntityOf`, `ItemOf`), because a reader below its level receives
@@ -2345,6 +2347,107 @@ takes longer than a call may (`timeoutMs`), it is refused. `mutate` is quiet
 about a refusal, as the hook's is, and reports an error the update itself
 throws. When another user signs in, nothing of it shows any more, and a
 `retry()` still in somebody's hand is never sent as them.
+
+A query is held the same way, and kept current:
+`holdQuery(live, { contract, method, input }, listener)` shows
+`{ data, error, isLoading }`. It asks the server again when what the contract
+method `watch`es changes, when the user's grants do, and after a lost
+connection (within 2 s, at random, so that clients which lost it together
+don't all ask at once). One question is on its way at a time, however many
+hold the query, and one more follows for all that changed meanwhile. A row
+that is the same in the next answer stays the same object, and an answer with
+nothing new calls no listener. A refusal takes the last answer away; any other
+error stands beside it.
+
+<!-- example: apps/web/src/components/showCount.ts#count -->
+
+```ts
+import { holdQuery, type LiveStore } from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
+
+/** Shows how many tasks a project has in `line`. Returns what lets go of it. */
+export function showCount(live: LiveStore, projectId: string, line: HTMLElement) {
+  const count = holdQuery(
+    live,
+    { contract: taskContract, method: "countOnBoard", input: { projectId } },
+    // called again when the count is another: the contract says which changes to watch
+    ({ data, error, isLoading }) => {
+      line.textContent = isLoading ? "counting" : `${String(data ?? "?")} tasks`;
+      line.classList.toggle("failed", error !== null);
+    },
+  );
+  // asks once more, after an error; its promise says when that is answered
+  line.addEventListener("click", () => void count.refresh());
+  return count.release;
+}
+```
+
+`refresh()` asks once more and resolves when that is answered, or when no
+connection is coming. It never rejects: the snapshot shows the error. What
+`holdEntity` returns has it too, for a row that was refused or failed.
+
+While a query is held, a second `holdQuery` of it shows the last answer,
+however old, and asks nothing; `useQuery` asks again once that is stale. Call
+the second one's `refresh()` when the contract gives the query no `watch`. The
+kits' lists have none.
+
+A room takes four functions. `holdJoin` runs the joining method on every
+connection and shows what `useJoin` returns; `release()` ends the re-joins,
+and the socket stays in the room until a method leaves it. `channelOf` sends
+on a channel, to the room's host where that one serves it, and says whether
+the line takes a message (`isReady`, `onReady(listener)`). `onEvent` calls its
+listener with each payload as it arrives, and `holdPresence` with the user ids
+in the room.
+
+<!-- example: apps/web/src/components/kits/showRoom.ts#room -->
+
+```ts
+import {
+  channelOf,
+  holdJoin,
+  holdPresence,
+  onEvent,
+  type LiveStore,
+} from "@fitzzero/quickdraw-core/client/core";
+
+/** Shows in `line` who is on a project's board, and where a cursor is. */
+export function showRoom(live: LiveStore, projectId: string, line: HTMLElement) {
+  const seen = { here: 0, lastX: 0 };
+  const draw = (): void => {
+    line.textContent = `${String(seen.here)} here; a cursor at ${String(seen.lastX)}`;
+  };
+  const held = [
+    // joins the board's room on every connection: a reconnect is a new socket in no room
+    holdJoin(
+      live,
+      { contract: task, method: "enterBoard", input: { projectId } },
+      ({ status, error }) => {
+        line.className = status;
+        line.title = error?.message ?? "";
+      },
+    ),
+    // user ids, once enterBoard joined the room
+    holdPresence(live, { room: `board:${projectId}` }, (userIds) => {
+      seen.here = userIds.length;
+      draw();
+    }),
+    onEvent(live, { contract: task, event: "cursorMoved" }, ({ x }) => {
+      seen.lastX = x;
+      draw();
+    }),
+  ];
+  const cursor = channelOf(live, { contract: task, channel: "cursor" });
+  return {
+    // dropped, never kept for later, while there is no connection
+    move: (taskId: string, x: number) => cursor.send({ projectId, taskId, x }),
+    close: () => {
+      for (const each of held) {
+        each.release();
+      }
+    },
+  };
+}
+```
 
 Code that keeps a TanStack `QueryClient` (a React Native module, a Node
 client beside hooks) holds live rows and collections in it instead, from
@@ -3450,7 +3553,9 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   handlers of the events that arrived after the join's answer, so a list
   that `onJoined` sets and each event replaces stays at the newest. A list
   that an effect copies from `data` has no such order.
-  `connection.onHello(listener)` is the same hook without React.
+  Without React, `holdJoin` does the same, `channelOf` sends, `onEvent`
+  hears events and `holdPresence` shows who is there
+  ([Server components and other runtimes](#server-components-and-other-runtimes)).
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms
 through `qd.rooms` (also `server.rooms`); the service's `onRoomLeave` (above)
@@ -5373,7 +5478,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
-| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`  |
+| `./client/core`    | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |

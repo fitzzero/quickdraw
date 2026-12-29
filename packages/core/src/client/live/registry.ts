@@ -30,6 +30,14 @@ export interface Registry<Entry> {
   get(key: string): Entry | undefined;
   /** Every record held now. */
   held(): Entry[];
+  /**
+   * Closes every record nobody holds, without waiting for its tick to end,
+   * and returns those held: for what the connection's life does to all of
+   * them (another user's hello, a new socket). Held again within its tick, a
+   * record that did not reach would go on with the last user's state, or be
+   * asked for by nobody.
+   */
+  settled(): Entry[];
 }
 
 interface Slot<Entry> {
@@ -45,19 +53,26 @@ interface Slot<Entry> {
 export function createRegistry<Entry>(close: (entry: Entry, key: string) => void): Registry<Entry> {
   const slots = new Map<string, Slot<Entry>>();
 
+  function end(key: string, slot: Slot<Entry>): void {
+    clearTimeout(slot.closing);
+    slot.closing = undefined;
+    if (slot.refs === 0 && slots.get(key) === slot) {
+      slots.delete(key);
+      close(slot.entry, key);
+    }
+  }
+
   function release(key: string, slot: Slot<Entry>): void {
     slot.refs -= 1;
-    if (slot.refs > 0) {
-      return;
+    if (slot.refs === 0) {
+      slot.closing = setTimeout(() => {
+        end(key, slot);
+      }, 0);
     }
-    slot.closing = setTimeout(() => {
-      slot.closing = undefined;
-      if (slot.refs === 0 && slots.get(key) === slot) {
-        slots.delete(key);
-        close(slot.entry, key);
-      }
-    }, 0);
   }
+
+  const heldNow = (): Entry[] =>
+    [...slots.values()].filter((slot) => slot.refs > 0).map((slot) => slot.entry);
 
   return Object.freeze({
     acquire(key: string, open: () => Entry): Holding<Entry> {
@@ -87,6 +102,12 @@ export function createRegistry<Entry>(close: (entry: Entry, key: string) => void
       const slot = slots.get(key);
       return slot !== undefined && slot.refs > 0 ? slot.entry : undefined;
     },
-    held: () => [...slots.values()].filter((slot) => slot.refs > 0).map((slot) => slot.entry),
+    held: heldNow,
+    settled(): Entry[] {
+      for (const [key, slot] of [...slots]) {
+        end(key, slot);
+      }
+      return heldNow();
+    },
   });
 }

@@ -23,8 +23,9 @@
 //   runs: scripts/client-core-smoke.mjs, in a process whose module hooks
 //   refuse React and TanStack Query (scripts/refuse-react.mjs), calls a
 //   built server through it over a v5 socket and over HTTP, holds a stream's
-//   seed and sends a mutation through its live store (`liveStoreOf`,
-//   `holdStream`, `mutationOf`), and ends once its connection is closed;
+//   seed, a query and a room, sends on a channel, hears an event and sends a
+//   mutation through its live store (`liveStoreOf`), and ends once its
+//   connection is closed;
 // - every source module is emitted into exactly one output file (entries share
 //   chunks; with `splitting` off each entry would carry its own copy);
 // - no dependency is bundled (every source path is the package's own);
@@ -325,7 +326,12 @@ const expectations = {
       "liveStoreOf",
       "holdCollection",
       "holdEntity",
+      "holdQuery",
       "holdStream",
+      "holdJoin",
+      "holdPresence",
+      "channelOf",
+      "onEvent",
       "mutationOf",
       "createServerCaller",
       "methodKey",

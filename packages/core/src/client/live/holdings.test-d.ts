@@ -1,30 +1,49 @@
-// Type tests for a script's holdings (RFC 0003 section 11.5): `holdCollection`,
-// `holdEntity` and `holdStream` take their types from the contract, as the
-// typed client's `useCollection`, `useEntity` and `useStream` do.
+// Type tests for what a script holds (RFC 0003 section 11.5): each function
+// takes its types from the contract, as the typed client's hook does
+// (`holdCollection` as `useCollection`, `channelOf` as `useChannel`, and so on).
 // `bun run typecheck` checks this file, and vitest's typecheck mode reports
 // each block as a test; nothing here runs.
 
 import { describe, expectTypeOf, test } from "vitest";
 import { z } from "zod";
-import { defineContract, mutation, type EntityOf, type ItemOf } from "../../index";
+import { defineContract, listOf, mutation, query, type EntityOf, type ItemOf } from "../../index";
 import type { QuickdrawError } from "../../protocol/errors";
 import { taskContract } from "../../server/collections/__tests__/fixture";
 import {
+  channelOf,
   holdCollection,
   holdEntity,
+  holdJoin,
+  holdPresence,
+  holdQuery,
   holdStream,
+  onEvent,
   type CollectionHolding,
   type CollectionSnapshot,
+  type EntityHolding,
   type EntitySnapshot,
   type Holding,
+  type JoinHolding,
+  type JoinSnapshot,
+  type LiveChannel,
   type LiveStore,
+  type QueryHolding,
+  type QuerySnapshot,
+  type Releasable,
   type StreamSnapshot,
 } from "../core";
 
 declare const live: LiveStore;
 
 const lobby = defineContract("lobbyService", {
-  methods: { enter: mutation({ input: z.object({ room: z.string() }), output: z.boolean() }) },
+  methods: {
+    enter: mutation({ input: z.object({ room: z.string() }), output: z.boolean() }),
+    /** As a script gives the time in, and as the handler gets it. */
+    guests: query({ input: z.object({ since: z.coerce.date() }), output: z.array(z.string()) }),
+    open: query({ input: z.object({ at: z.number() }).optional(), output: z.boolean() }),
+  },
+  channels: { wave: { payload: z.object({ at: z.string().transform(Number) }) } },
+  events: { waved: { payload: z.object({ by: z.string() }) } },
   streams: {
     logs: { item: z.object({ line: z.string() }), scope: "room", access: "authenticated" },
     load: { item: z.number(), access: "public" },
@@ -72,7 +91,8 @@ describe("a script's holdings", () => {
       expectTypeOf(shown).toEqualTypeOf<EntitySnapshot<Entity>>();
       expectTypeOf(shown.data).toEqualTypeOf<Entity | undefined>();
     });
-    expectTypeOf(row).toEqualTypeOf<Holding<EntitySnapshot<Entity>>>();
+    expectTypeOf(row).toEqualTypeOf<EntityHolding<Entity>>();
+    expectTypeOf(row.refresh).toEqualTypeOf<() => Promise<void>>();
     // @ts-expect-error the lobby has no entity
     holdEntity(live, { contract: lobby, id: "t1" }, nothing);
     // @ts-expect-error an id is a string
@@ -95,5 +115,74 @@ describe("a script's holdings", () => {
     holdStream(live, { contract: lobby, stream: "load", scope: "r1" }, nothing);
     // @ts-expect-error not a stream of the contract
     holdStream(live, { contract: lobby, stream: "nope" }, nothing);
+  });
+
+  test("holdQuery is typed by the query's input and output, and takes no mutation", () => {
+    const target = { contract: lobby, method: "guests", input: { since: "2026-01-01" } } as const;
+    const guests = holdQuery(live, target, (shown) => {
+      expectTypeOf(shown).toEqualTypeOf<QuerySnapshot<string[]>>();
+      expectTypeOf(shown.data).toEqualTypeOf<string[] | undefined>();
+      expectTypeOf(shown.error).toEqualTypeOf<QuickdrawError | null>();
+    });
+    expectTypeOf(guests).toEqualTypeOf<QueryHolding<string[]>>();
+    expectTypeOf(guests.refresh).toEqualTypeOf<() => Promise<void>>();
+    // An input that may be undefined may be left out.
+    holdQuery(live, { contract: lobby, method: "open" }, ({ data }) => {
+      expectTypeOf(data).toEqualTypeOf<boolean | undefined>();
+    });
+    const chats = defineContract("chatService", {
+      entity: z.object({ id: z.string() }),
+      methods: { mine: query({ input: z.undefined(), output: listOf("entity") }) },
+    });
+    holdQuery(live, { contract: chats, method: "mine" }, ({ data }) => {
+      expectTypeOf(data).toEqualTypeOf<{ id: string }[] | undefined>();
+    });
+    // @ts-expect-error a mutation answers once: it is no query to hold
+    holdQuery(live, { contract: lobby, method: "enter", input: { room: "r1" } }, nothing);
+    // @ts-expect-error guests needs its input
+    holdQuery(live, { contract: lobby, method: "guests" }, nothing);
+    // @ts-expect-error not a method of the contract
+    holdQuery(live, { contract: lobby, method: "nope" }, nothing);
+  });
+});
+
+describe("a script in a room", () => {
+  test("holdJoin is typed by the joining method, a query or a mutation", () => {
+    const target = { contract: lobby, method: "enter", input: { room: "r1" } } as const;
+    const joined = holdJoin(live, target, (shown) => {
+      expectTypeOf(shown).toEqualTypeOf<JoinSnapshot<boolean>>();
+    });
+    expectTypeOf(joined).toEqualTypeOf<JoinHolding<boolean>>();
+    const onJoined = (data: boolean): void => {
+      expectTypeOf(data).toEqualTypeOf<boolean>();
+    };
+    holdJoin(live, { ...target, onJoined }, nothing);
+    // @ts-expect-error the room is a string
+    holdJoin(live, { ...target, input: { room: 1 } }, nothing);
+    // @ts-expect-error not a method of the contract
+    holdJoin(live, { ...target, method: "leave" }, nothing);
+  });
+
+  test("channelOf takes the payload as a client sends it, and onEvent hears it as it arrives", () => {
+    const wave = channelOf(live, { contract: lobby, channel: "wave" });
+    // What the schema takes in, not what it makes of it for the server's handler.
+    expectTypeOf(wave).toEqualTypeOf<LiveChannel<{ at: string }>>();
+    // @ts-expect-error the time is a string
+    wave.send({ at: 1 });
+    // @ts-expect-error not a channel of the contract
+    channelOf(live, { contract: lobby, channel: "nope" });
+    const waves = onEvent(live, { contract: lobby, event: "waved" }, ({ by }) => {
+      expectTypeOf(by).toEqualTypeOf<string>();
+    });
+    expectTypeOf(waves).toEqualTypeOf<Releasable>();
+    // @ts-expect-error not an event of the contract
+    onEvent(live, { contract: lobby, event: "nope" }, nothing);
+  });
+
+  test("holdPresence shows user ids", () => {
+    const present = holdPresence(live, { room: "r1" }, (userIds) => {
+      expectTypeOf(userIds).toEqualTypeOf<readonly string[]>();
+    });
+    expectTypeOf(present).toEqualTypeOf<Holding<readonly string[]>>();
   });
 });

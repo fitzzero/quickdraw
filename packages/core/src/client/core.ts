@@ -60,7 +60,7 @@ export {
   type CallRequest,
   type CallResult,
 } from "./call";
-export { callMethod, type MethodRequest } from "./callMethod";
+export { callMethod, type MethodInput, type MethodRequest } from "./callMethod";
 export { reloadOncePerSession } from "./reload";
 export { newId } from "./newId";
 export type { JoinWait, TopicWatch } from "./watch";
@@ -80,10 +80,25 @@ export { holdStream, type HoldStreamTarget } from "./live/holdStream";
 export type {
   CollectionHolding,
   CollectionSnapshot,
+  EntityHolding,
   EntitySnapshot,
   Holding,
+  QueryHolding,
+  QuerySnapshot,
+  Refreshable,
+  Releasable,
   StreamSnapshot,
 } from "./live/holding";
+// A query that asks again when what it watches changes (RFC 0003 section 11.3).
+export { holdQuery, type HoldQueryTarget, type QueryName } from "./live/holdQuery";
+// Rooms without React (RFC 0003 section 12.5): stays in one over every
+// connection, sends on a contract's channels, hears its events, and says who
+// is there.
+export { holdJoin, type HoldJoinTarget, type JoinHolding } from "./live/holdJoin";
+export type { JoinSnapshot, JoinStatus } from "./joins";
+export { channelOf, type ChannelTarget, type LiveChannel } from "./live/channelOf";
+export { onEvent, type OnEventTarget } from "./live/onEvent";
+export { holdPresence, type HoldPresenceTarget } from "./live/holdPresence";
 // A mutation that shows at once in what a live store holds (RFC 0003 section 11.4).
 export { mutationOf, type LiveMutation, type MutationTarget } from "./mutationOf";
 export type { MutationName, MutationVariables, OptimisticCacheOf } from "./mutationTypes";

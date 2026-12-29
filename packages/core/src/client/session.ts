@@ -39,8 +39,7 @@
 // `QueryClient`, and the live data uses the same one.
 
 import type { Mutation, MutationCache, QueryClient } from "@tanstack/react-query";
-import { SERVER_EVENTS } from "../contract/names";
-import { isName, isRecord } from "../protocol/guards";
+import { onAccessChange } from "./accessChanges";
 import { awaitingHelloOf, cacheSessionOf, userOf, type CacheSession } from "./cacheSession";
 import { endedSessionOf, type QuickdrawConnection } from "./connection";
 import type { InvalidationCoordinator } from "./coordinator";
@@ -150,19 +149,9 @@ export function refetchOnAccessChanges(
   connection: QuickdrawConnection,
   coordinator: InvalidationCoordinator,
 ): () => void {
-  const { socket } = connection;
-  const onAccess = (): void => {
-    coordinator.invalidate([KEY_ROOT]);
-  };
-  const onRevoked = (frame: unknown): void => {
-    if (isRecord(frame) && isName(frame.s)) {
-      coordinator.invalidate([...serviceKeyPrefix(frame.s), "m"]);
-    }
-  };
-  socket.on(SERVER_EVENTS.access, onAccess);
-  socket.on(SERVER_EVENTS.revoked, onRevoked);
-  return () => {
-    socket.off(SERVER_EVENTS.access, onAccess);
-    socket.off(SERVER_EVENTS.revoked, onRevoked);
-  };
+  return onAccessChange(connection, (service) => {
+    coordinator.invalidate(
+      service === undefined ? [KEY_ROOT] : [...serviceKeyPrefix(service), "m"],
+    );
+  });
 }

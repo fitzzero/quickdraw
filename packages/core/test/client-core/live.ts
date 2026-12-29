@@ -5,9 +5,11 @@
 
 import { afterEach, expect, vi } from "vitest";
 import * as core from "../../src/client/core";
-import { as, type e2eApp } from "../fixtures/app";
+import type { TestApp } from "../../src/testing/index";
+import { as } from "../fixtures/app";
 
-export type App = Awaited<ReturnType<ReturnType<typeof e2eApp>["start"]>>["app"];
+/** What these tests need of a test app: where it listens, and its sockets. */
+export type App = Pick<TestApp, "url"> & { readonly server: Pick<TestApp["server"], "io"> };
 
 /** The live stores of a test file: call once per file, after `e2eApp()`, so they close before its apps. */
 export function liveStores() {
@@ -17,24 +19,29 @@ export function liveStores() {
       connection.close();
     }
   });
+  /** A live store as `userId`, whose connection nobody has opened yet. */
+  const unopened = (
+    app: App,
+    userId: string,
+    options: Partial<core.QuickdrawConnectionOptions> = {},
+  ): core.LiveStore => {
+    const connection = core.createQuickdrawConnection({
+      url: app.url,
+      auth: { principal: as(userId) },
+      transports: ["websocket"],
+      // Back quickly after an outage: the tests wait for it.
+      socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
+      ...options,
+    });
+    connections.push(connection);
+    return core.liveStoreOf(connection);
+  };
   return {
+    unopened,
     /** A live store as `userId`, made before its connection opens, as a script makes it. */
-    as(
-      app: App,
-      userId: string,
-      options: Partial<core.QuickdrawConnectionOptions> = {},
-    ): core.LiveStore {
-      const connection = core.createQuickdrawConnection({
-        url: app.url,
-        auth: { principal: as(userId) },
-        transports: ["websocket"],
-        // Back quickly after an outage: the tests wait for it.
-        socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
-        ...options,
-      });
-      connections.push(connection);
-      const live = core.liveStoreOf(connection);
-      connection.open();
+    as(...made: Parameters<typeof unopened>): core.LiveStore {
+      const live = unopened(...made);
+      live.connection.open();
       return live;
     },
   };
@@ -82,6 +89,36 @@ export function loseNextAnswer(app: App, method: string): void {
   for (const socket of app.server.io.sockets.sockets.values()) {
     socket.use(lose);
   }
+}
+
+/** The server answers the calls of `method` made on its present sockets only once `release` is called. */
+export function holdAnswers(app: App, method: string): { waiting(): number; release(): void } {
+  const answers: (() => void)[] = [];
+  let released = false;
+  const hold = (packet: unknown[], next: () => void): void => {
+    const call = packet[1] as { readonly m?: unknown } | undefined;
+    const answer = packet[2] as ((...reply: unknown[]) => void) | undefined;
+    if (!released && packet[0] === "qd:call" && call?.m === method && answer !== undefined) {
+      packet.splice(2, 1, (...reply: unknown[]) => {
+        answers.push(() => {
+          answer(...reply);
+        });
+      });
+    }
+    next();
+  };
+  for (const socket of app.server.io.sockets.sockets.values()) {
+    socket.use(hold);
+  }
+  return {
+    waiting: () => answers.length,
+    release() {
+      released = true;
+      for (const answer of answers.splice(0)) {
+        answer();
+      }
+    },
+  };
 }
 
 /** Holds back every `qd:hello` `socket` receives until the returned function lets them in. */

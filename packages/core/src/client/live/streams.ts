@@ -432,7 +432,7 @@ export function createStreamStore(host: LiveHost): StreamStore {
       revoked(feeds, feedKey(service, stream, scope));
     },
     resume(): void {
-      for (const feed of feeds.registry.held()) {
+      for (const feed of feeds.registry.settled()) {
         // A host-served feed keeps its hold across a reconnect, and subscribes
         // again when a way to its host opens; after `stop` it holds none.
         if (!feed.hosted || feed.release === undefined) {
@@ -441,13 +441,13 @@ export function createStreamStore(host: LiveHost): StreamStore {
       }
     },
     forget(): void {
-      for (const feed of feeds.registry.held()) {
+      for (const feed of feeds.registry.settled()) {
         setState(feeds, feed, PENDING_STREAM);
         subscribe(feeds, feed);
       }
     },
     stop(): void {
-      for (const feed of feeds.registry.held()) {
+      for (const feed of feeds.registry.settled()) {
         clearTimeout(feed.retry);
         feed.retry = undefined;
         feed.attempt += 1;

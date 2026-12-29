@@ -13,15 +13,19 @@ import { callData } from "./call";
 import type { QuickdrawConnection } from "./connection";
 import type { MethodTarget } from "./members";
 
+/** A method's input, which may be left out when the method accepts `undefined`. */
+export type MethodInput<C extends AnyContract, M extends MethodName<C>> =
+  undefined extends InputOf<C, M>
+    ? { readonly input?: InputOf<C, M> }
+    : { readonly input: InputOf<C, M> };
+
 /** One call of a contract's method, as {@link callMethod} takes it. */
 export type MethodRequest<C extends AnyContract, M extends MethodName<C>> = {
   readonly contract: C;
   readonly method: M;
   /** How long to wait for the answer. Default: the connection's `timeoutMs`. */
   readonly timeoutMs?: number;
-} & (undefined extends InputOf<C, M>
-  ? { readonly input?: InputOf<C, M> }
-  : { readonly input: InputOf<C, M> }) &
+} & MethodInput<C, M> &
   (KindOf<C, M> extends "query"
     ? {
         /** Aborting it sends `qd:cancel`; the call rejects with `CANCELLED`. */
@@ -43,6 +47,7 @@ export function targetOf(owner: string, contract: AnyContract, method: string): 
     method,
     kind: definition.kind,
     output: definition.output,
+    watch: definition.watch,
     collections: contract.collections,
   };
 }

@@ -79,6 +79,7 @@ import {
   type LiveHost,
   type Outcome,
 } from "./host";
+import { answeredOrGone } from "./waits";
 
 export type { CollectionEntry, CollectionTarget };
 
@@ -623,10 +624,8 @@ export function createCollectionController(
       resume(p, reason);
     },
     refresh: () =>
-      new Promise<void>((resolve) => {
-        p.settled.add(() => {
-          resolve();
-        });
+      answeredOrGone(host.connection, (done) => {
+        p.settled.add(done);
         load(p, "snapshot");
       }),
     loadMore: async () => {

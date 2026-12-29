@@ -15,10 +15,9 @@
 // React-free, and TanStack-free.
 
 import type { CollectionDef } from "../contract/collections";
-import { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
 import { entityScopes, newItem, type AddedRow, type AddItemOptions } from "./additions";
-import { callData, isNotModified, isUnknownOutcome } from "./call";
+import { callData, failureOf, isNotModified, isUnknownOutcome } from "./call";
 import type { QuickdrawConnection } from "./connection";
 import type { MethodTarget } from "./members";
 import type { OptimisticCache, OptimisticUpdate, Opened, StoreInternals } from "./optimistic";
@@ -48,13 +47,6 @@ function keepsRefused(owner: string, options: AddItemOptions | undefined): boole
     throw new TypeError(`${owner}: onRefused is "keep" or "drop"`);
   }
   return onRefused === "keep";
-}
-
-/** A call's failure as the refused item shows it. */
-function refusalError(error: unknown): QuickdrawError {
-  return error instanceof QuickdrawError
-    ? error
-    : new QuickdrawError("INTERNAL", error instanceof Error ? error.message : String(error));
 }
 
 function cacheFor(
@@ -180,7 +172,7 @@ export async function mutateOptimistically<T>(
   } catch (error) {
     // Kept additions stay, refused; `retry` sends the same call again, its update adding them anew.
     const refusal = {
-      error: refusalError(error),
+      error: failureOf(error),
       retry: run.resend ?? (() => mutateOptimistically(store, target, optimistic, input, send)),
     };
     const apply = (): void => {
