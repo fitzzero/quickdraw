@@ -230,7 +230,10 @@ function streamOf(
     async subscribers(...args: unknown[]): Promise<number> {
       return await (handle().subscribers as (...scope: unknown[]) => Promise<number>)(...args);
     },
-  } satisfies Record<keyof StreamHandle<AnyContract, string>, unknown>) as StreamHandle<AnyContract, string>;
+  } satisfies Record<keyof StreamHandle<AnyContract, string>, unknown>) as StreamHandle<
+    AnyContract,
+    string
+  >;
 }
 
 /** `qd.presence`: presence through the current dispatcher. */

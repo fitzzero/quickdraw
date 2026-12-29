@@ -4318,6 +4318,11 @@ nothing is cached:
   checks again. Set `mock({ internalUrl })` where the API
   cannot reach itself at `publicUrl`. Routes made with nothing that can
   sign anyone in (only a mock that is off) warn when they are made.
+- The mock is this same server, so its sign-in redirects by path, to its
+  picker and back to the callback. A server that answers at two addresses in
+  development, localhost and a preview's, keeps the browser at the one it came
+  by. Nothing that a request says about its host is in a redirect, and a real
+  provider is always told `publicUrl`'s address.
 - `publicUrl` is where providers send the browser back, so a deployment
   must set it to the API's public URL. A loopback `publicUrl`
   (`http://localhost:4000`, the usual fallback for an unset `API_URL`)

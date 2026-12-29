@@ -56,6 +56,15 @@ places of that change in an app, or makes the edit.
   `./client` or `./client/core` doesn't compile without the three: add
   `pending: new Set()`, `checking: new Set()` and `refused: []`. A test that
   compares a whole snapshot fails until it allows them. (note: live-result-fields)
+- **The development mock's sign-in stays at the address that one came by.** Its
+  two redirects to the API itself, to the picker and from there to the callback,
+  are paths now and not `publicUrl`'s address. So a server that answers at two
+  addresses, localhost and a preview's, signs in at both. Code that cut the
+  address off can go. The mock runs only in development and in tests: a test
+  that reads one of these `Location`s has to take it as a path,
+  `new URL(location, apiUrl)`. What a real provider is told (`redirect_uri`), the
+  redirects to the app's pages, the allowed origins and the cookies are as
+  before. (note: mock-sign-in-path)
 
 ### Client
 
