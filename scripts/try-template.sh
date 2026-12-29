@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tries the packages on an app: installs their tarballs in a clone of the
-# template (fitzzero/quickdraw-chat, the reference app) and runs the checks the
+# template (fitzzero/quickdraw-starter, the reference app) and runs the checks the
 # template runs on itself.
 #
 # .github/workflows/ci.yml runs it for every change to shipped source, so that a

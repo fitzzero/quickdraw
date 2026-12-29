@@ -72,7 +72,7 @@ async function boot(options: BootOptions = {}) {
     http: named,
   });
   app.post("/legacy-login", async (_req, res) => {
-    // A 4.x app route kept in 5.0 (quickdraw-chat's Discord Activity sign-in).
+    // A 4.x app route kept in 5.0 (quickdraw-starter's Discord Activity sign-in).
     const { token } = await issueSession({ sessions, jwtSecret: SECRET }, "user:legacy", {
       provider: "discord",
     });

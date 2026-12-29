@@ -414,7 +414,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   # The packages of this change, as npm would hand them out, installed in the
-  # template (the public reference app, fitzzero/quickdraw-chat at `dev`) by the
+  # template (the public reference app, fitzzero/quickdraw-starter at `dev`) by the
   # packed `quickdraw-codemod upgrade`, and the template's own checks on them: a
   # change that breaks an app shows here, and not in an app after the release. The
   # log has what `upgrade` said. A check that is red runs once more with the
@@ -451,7 +451,7 @@ jobs:
         run: |
           mkdir "$RUNNER_TEMP/change" "$RUNNER_TEMP/base"
           cd "$RUNNER_TEMP"
-          git clone --quiet --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git change/template
+          git clone --quiet --depth 1 --branch dev https://github.com/fitzzero/quickdraw-starter.git change/template
           cp -R change/template base/template
           git -C change/template log -1 --format='The template is at %h: %s'
 

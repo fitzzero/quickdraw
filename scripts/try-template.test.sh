@@ -342,7 +342,7 @@ pack_codemod
 git -C "$template" rm -rq --cached packages package.json
 try
 check "a folder git has no manifest of" says "is no clone of the template"
-echo '{ "name": "@fitzzero/quickdraw-chat" }' > "$template/package.json"
+echo '{ "name": "@fitzzero/quickdraw-starter" }' > "$template/package.json"
 git -C "$template" add package.json
 try
 check "an app without quickdraw" says "no manifest of the template has"

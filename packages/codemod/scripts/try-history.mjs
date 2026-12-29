@@ -1,5 +1,5 @@
 // Runs `upgrade --check` on an app's own past, and compares what it finds with what
-// that upgrade cost: the public template (fitzzero/quickdraw-chat) as it was at
+// that upgrade cost: the public template (fitzzero/quickdraw-starter) as it was at
 // quickdraw 5.0.0, the commit before it went to 5.1.2. Run it by hand after a change to
 // a note or to what the notes read the code with. It needs the build and the network.
 //
@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const TEMPLATE = "https://github.com/fitzzero/quickdraw-chat";
+const TEMPLATE = "https://github.com/fitzzero/quickdraw-starter";
 /** The parent of e7d1b9f, "Adopt quickdraw 5.1.2". */
 const COMMIT = "f1b79855a469ec9a77385b46fb542ae365c2f7e8";
 const VERSION = "5.1.6";
