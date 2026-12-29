@@ -3,10 +3,9 @@
 // hooks show it, with the overlays of the store's own optimistic mutations
 // (`../mutationOf.ts`), and told to a listener as it changes
 // (`holdCollection.ts`, `holdEntity.ts`, `holdStream.ts`, `holdQuery.ts`).
-// The types of what is shown are here for both. A holding holds its row, scope or feed
-// in the store until `release`, which lets go of it (the store
-// unsubscribes a tick after its last holding ends) and calls the listener
-// no more.
+// The types of what is shown are here for both. A holding holds what it shows
+// in the store until `release`, which lets go of it (the store unsubscribes a
+// tick after its last holding ends) and calls the listener no more.
 //
 // The listener is called with each new snapshot, at most once a microtask,
 // and first after `hold*` returns, with what the holding shows then
@@ -47,8 +46,8 @@ export interface Refreshable {
   /**
    * Asks the server for it again, after a failure for example. What is shown
    * stays until the answer. Resolves once a request sent after this call was
-   * answered, or it is let go; it never rejects, since what is shown says
-   * how that went.
+   * answered, it is let go, or the connection closes; it never rejects, since
+   * what is shown says how that went.
    */
   refresh(): Promise<void>;
 }
@@ -165,8 +164,8 @@ export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Re
    * Asks again, for whoever presses "Try again": once the question on its
    * way is answered, if there is one. The last answer stays meanwhile; with
    * none to show, the query is loading again. Resolves once a question sent
-   * after this call was answered, or the query is let go; it never rejects,
-   * since the snapshot shows a failure.
+   * after this call was answered, the query is let go, or the connection
+   * closes; it never rejects, since the snapshot shows a failure.
    */
   refresh(): Promise<void>;
 }

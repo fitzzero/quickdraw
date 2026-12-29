@@ -84,6 +84,7 @@ export function fakeConnection() {
   const stateListeners = new Set<() => void>();
   const reconnectListeners = new Set<() => void>();
   const watches = new Set<TopicWatch>();
+  let joining: Promise<void> | undefined;
   let calls = 0;
   const connection = {
     socket,
@@ -112,8 +113,7 @@ export function fakeConnection() {
         watches.delete(watch);
       };
     },
-    // Every topic is joined at once.
-    waitForJoin: () => undefined,
+    waitForJoin: () => joining,
     reportRateLimited: () => undefined,
     backoffRemaining: () => 0,
   } as unknown as QuickdrawConnection;
@@ -173,8 +173,26 @@ export function fakeConnection() {
         listener();
       }
     },
-    /** The topics watched now. */
-    watched: (): string[] => [...watches].map(({ topic }) => topic),
+    /** The topics watched now, each with the models a watch of the service names. */
+    watched: (): string[] =>
+      [...watches].map(({ topic, models = [] }) => [topic, ...models].join(" ")),
+    /** From now on a topic is being joined, until the returned function is called. Else each is joined at once. */
+    holdJoins(): () => void {
+      let join = (): void => undefined;
+      joining = new Promise((resolve) => {
+        join = resolve;
+      });
+      return () => {
+        joining = undefined;
+        join();
+      };
+    },
+    /** Tells every watch that its topic was joined only now, after its read. */
+    joinLate(): void {
+      for (const { onJoined } of [...watches]) {
+        onJoined?.();
+      }
+    },
     /** Tells every watch that its topic has changed. */
     change(): void {
       for (const { service, topic, onChanged } of [...watches]) {

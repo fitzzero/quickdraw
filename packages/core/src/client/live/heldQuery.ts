@@ -47,7 +47,7 @@ export interface QuerySource {
 export interface HeldQuery {
   readonly service: string;
   get(): QueryEntry;
-  /** Calls `changed` whenever `get` returns something else; returns the unsubscribe function. */
+  /** Calls `changed` whenever `get` may return something else; returns the unsubscribe function. */
   listen(changed: () => void): () => void;
   /** Reads it by its pace, or once queries may run. */
   ask(): void;
@@ -84,14 +84,12 @@ interface State extends QuerySource {
   answeredAt: number;
 }
 
+/** Makes `entry` what is known. A holding compares what it shows, so one with nothing new is told to nobody. */
 function show(state: State, entry: QueryEntry): void {
-  const { answered, data, error } = state.entry;
-  if (entry.answered !== answered || !Object.is(entry.data, data) || entry.error !== error) {
-    state.entry = Object.freeze(entry);
-    notifyEach(state.listeners, (listener) => {
-      listener();
-    });
-  }
+  state.entry = entry;
+  notifyEach(state.listeners, (listener) => {
+    listener();
+  });
 }
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */

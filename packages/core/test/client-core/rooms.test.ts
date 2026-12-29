@@ -400,9 +400,15 @@ describe("holdPresence", () => {
     await shows("");
     await bringBack(live.connection);
     await shows("ada,bo");
-    // Cy's socket joins no room: nobody shows.
+    // Cy's socket joins no room: nobody shows, from the moment the hello of the last user goes.
     room.release();
+    const atOnce: (readonly string[])[] = [];
+    const stop = live.connection.subscribe(() => {
+      atOnce.push(present.current());
+    });
     live.connection.setAuth({ principal: as("cy") });
+    stop();
+    expect(atOnce[0]).toEqual([]);
     expect(present.current()).toEqual([]);
     await shows("");
     await vi.waitFor(() => {

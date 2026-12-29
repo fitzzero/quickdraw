@@ -15,7 +15,11 @@ import { liveStoreOf } from "./liveStore";
 
 const scores = defineContract("scoreService", {
   methods: {
-    top: query({ input: z.object({ of: z.number() }), output: z.number(), watch: "service" }),
+    top: query({
+      input: z.object({ of: z.number() }),
+      output: z.number(),
+      watch: { service: ["score"] },
+    }),
   },
 });
 
@@ -77,6 +81,24 @@ describe("a held query is asked", () => {
     expect(top.current()).toEqual({ data: 7, isLoading: false, error: null });
   });
 
+  it("only once the server tells it of changes, and again when it began to after that", async () => {
+    const { fake, hold, asked, pass, answer } = setup();
+    const joined = fake.holdJoins();
+    hold();
+    await pass(1000);
+    // A change between an answer and the join would be told to nobody.
+    expect(asked()).toBe(0);
+    joined();
+    await pass();
+    expect(asked()).toBe(1);
+    answer(1);
+    await pass(300);
+    // As when it was asked at a new socket's hello, before the topic was joined there.
+    fake.joinLate();
+    await pass();
+    expect(asked()).toBe(2);
+  });
+
   it("again once the backoff ends that a RATE_LIMITED began", async () => {
     const { fake, hold, asked, pass, refuse, answer } = setup();
     const top = hold();
@@ -90,15 +112,22 @@ describe("a held query is asked", () => {
     await pass();
     // The last answer stays beside it.
     expect(top.current()).toMatchObject({ data: 1, error: { code: "RATE_LIMITED" } });
-    fake.change();
     await pass(5000);
     expect(asked()).toBe(2);
     fake.setState({ backoff: {} });
     await pass();
     expect(asked()).toBe(3);
     answer(2);
-    await pass();
+    await pass(300);
     expect(top.current()).toEqual({ data: 2, isLoading: false, error: null });
+    // Somebody else's backoff holds back a change just the same.
+    fake.setState({ backoff: { query: Date.now() + 5000 } });
+    fake.change();
+    await pass(300);
+    expect(asked()).toBe(3);
+    fake.setState({ backoff: {} });
+    await pass();
+    expect(asked()).toBe(4);
   });
 
   it("once for a burst of changes, and once more for those that came while it was", async () => {
@@ -126,6 +155,26 @@ describe("a held query is asked", () => {
     expect(asked()).toBe(3);
   });
 
+  it("once more for a refresh() while it was, which resolves by that answer alone", async () => {
+    const { hold, asked, pass, answer } = setup();
+    const top = hold();
+    await pass();
+    let refreshed = false;
+    void top.refresh().then(() => {
+      refreshed = true;
+    });
+    answer(1);
+    await pass(249);
+    // That one may have been counted before what the script wants to see.
+    expect([asked(), refreshed]).toEqual([1, false]);
+    await pass(1);
+    expect(asked()).toBe(2);
+    answer(2);
+    await pass();
+    expect(refreshed).toBe(true);
+    expect(top.current().data).toBe(2);
+  });
+
   it("after a lost connection, within 2 s at random, unless it was answered since", async () => {
     const { fake, hold, asked, pass, answer } = setup();
     vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -151,6 +200,13 @@ describe("a held query is asked", () => {
     await pass(5000);
     // The change asked, and what waited since the reconnect did not ask again.
     expect(asked()).toBe(3);
+    fake.reconnect();
+    fake.change();
+    await pass(1500);
+    answer(4);
+    await pass(5000);
+    // Nor when that question was still on its way.
+    expect(asked()).toBe(4);
   });
 
   it("no more once the connection closed, whatever it waited for, and anew when it opens again", async () => {
@@ -167,6 +223,8 @@ describe("a held query is asked", () => {
     await refreshed;
     await pass(5000);
     expect(asked()).toBe(1);
+    // That it was given up is no answer.
+    expect(top.current()).toEqual({ data: undefined, isLoading: true, error: null });
     fake.reconnect();
     fake.setState({ status: "connected" });
     await pass();
@@ -185,7 +243,7 @@ describe("a held query is asked", () => {
     await pass(10);
     // The same question, still on its way.
     expect(asked()).toBe(1);
-    expect(fake.watched()).toEqual(["service"]);
+    expect(fake.watched()).toEqual(["service score"]);
     second.release();
     await pass();
     expect(fake.sent("qd:cancel")).toHaveLength(1);

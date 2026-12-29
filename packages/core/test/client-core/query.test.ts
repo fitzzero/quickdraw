@@ -116,6 +116,11 @@ describe("a query that watches", () => {
     expect(first.heard).toEqual([undefined, 1, 2]);
     expect(second.heard).toEqual([undefined, 1, 2]);
     expect(asked("countOnBoard")).toBe(2);
+    // Connected already, it waits until the server tells it of changes, and asks once then too.
+    const other = holdCount(live, board.p3);
+    await vi.waitFor(() => expect(other.held.current().data).toBe(0));
+    await tick(300);
+    expect(asked("countOnBoard")).toBe(3);
   });
 
   it("has one question on its way at a time, and one more after it for all that changed meanwhile", async () => {
