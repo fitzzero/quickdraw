@@ -227,8 +227,17 @@ interface MockGrant {
   expiresAt: number;
 }
 
+/** The app's callback on the server that serves the mock, and its path there. */
+export interface OwnCallback {
+  /** Its `redirect_uri`, as the sign-in names it. */
+  readonly uri: string;
+  /** Where the browser finds it at whatever address it came by. */
+  readonly path: string;
+}
+
 /** What the three mock endpoints share once mounted. */
 interface MockEndpoints {
+  readonly ownCallback: OwnCallback | undefined;
   readonly options: RegisterMockOAuthOptions;
   readonly prefix: string;
   readonly allowedOrigins: string[];
@@ -254,7 +263,7 @@ function guard(res: MockResponse): boolean {
 }
 
 function authorizeHandler(endpoints: MockEndpoints): MockHandler {
-  const { options, prefix, allowedOrigins, codes } = endpoints;
+  const { options, prefix, allowedOrigins, codes, ownCallback } = endpoints;
   return async (req, res) => {
     if (!guard(res)) return;
 
@@ -286,7 +295,9 @@ function authorizeHandler(endpoints: MockEndpoints): MockHandler {
 
     const params = new URLSearchParams({ code });
     if (state) params.set("state", state);
-    res.redirect(`${redirectUri}${redirectUri.includes("?") ? "&" : "?"}${params.toString()}`);
+    // Only for the very callback the routes gave: a path cut out of another one could name a host.
+    const target = redirectUri === ownCallback?.uri ? ownCallback.path : redirectUri;
+    res.redirect(`${target}${target.includes("?") ? "&" : "?"}${params.toString()}`);
   };
 }
 
@@ -361,6 +372,19 @@ export function registerMockOAuthProvider(
   router: MockOAuthRouter,
   options: RegisterMockOAuthOptions,
 ): boolean {
+  return mountMockOAuth(router, options);
+}
+
+/**
+ * `registerMockOAuthProvider`, for the auth routes: a sign-in that ends at
+ * `ownCallback` is sent there by its path, so the browser stays at the
+ * address it came by.
+ */
+export function mountMockOAuth(
+  router: MockOAuthRouter,
+  options: RegisterMockOAuthOptions,
+  ownCallback?: OwnCallback,
+): boolean {
   const logger = guardLogger(options.logger);
 
   if (!isMockOAuthEnabled()) {
@@ -373,6 +397,7 @@ export function registerMockOAuthProvider(
   }
 
   const endpoints: MockEndpoints = {
+    ownCallback,
     options,
     prefix: options.pathPrefix ?? DEFAULT_MOCK_PATH_PREFIX,
     allowedOrigins: options.allowedRedirectOrigins ?? [],

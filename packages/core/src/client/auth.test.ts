@@ -113,7 +113,7 @@ describe("signInUrl", () => {
     );
     const response = await get(started);
     expect(response.status).toBe(302);
-    expect(new URL(response.headers.get("location") ?? "").pathname).toBe(
+    expect(new URL(response.headers.get("location") ?? "", url).pathname).toBe(
       "/auth/mock/provider/authorize",
     );
   });
