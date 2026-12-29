@@ -678,6 +678,29 @@ describe("a row that is read to be sent again", () => {
     expect(bo.shows()).not.toHaveProperty("notes");
   });
 
+  it("has the fields of the level now when it arrives after what a newer check sent", async () => {
+    const app = await serve();
+    const bo = await open(app, "row");
+    const row = deferred();
+    held.holdRows(row);
+    grants = toAdmin;
+    const given = reload(app)();
+    await held.read("row");
+    held.holdRows();
+    grants = {};
+    const taken = reload(app)();
+    await vi.waitFor(() => {
+      expect(bo.heard).toHaveLength(1);
+    });
+    // The newer check's row is with the page, and nothing is owed: this one was read for an Admin.
+    row.resolve();
+    await Promise.all([given, taken]);
+    await settle(bo.page);
+    expect(bo.rooms()).toEqual([`qd:e:deskService:${board.t1}@Moderate`]);
+    expect(bo.heard.map(hasNotes)).toEqual([false, false]);
+    expect(bo.shows()).not.toHaveProperty("notes");
+  });
+
   it("holds back no patch once it was read, though its page has gone", async () => {
     const app = await serve();
     const bo = await open(app, "row");

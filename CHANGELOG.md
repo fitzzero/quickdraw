@@ -134,9 +134,9 @@ places of that change in an app, or makes the edit.
   once.** That holds whichever lookup answers first, on one server and behind a
   cluster adapter, for rows, lists, topics and streams. A page that has a row
   open ends with the fields of its level, also when the row is written at that
-  moment. A change costs the lookups it did. Only what moved to
-  another parent, such as a task to another project, is looked up once more when
-  access to such parents changed meanwhile.
+  moment. Without an overlap a change costs the lookups it did. Only what moved
+  to another parent, such as a task to another project, is looked up once more
+  when access to such parents changed meanwhile.
 
 ## [5.3.0] - 2026-12-26
 

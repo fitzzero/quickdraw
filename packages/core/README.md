@@ -949,6 +949,10 @@ export const taskService = qd.defineService(task, {
   client cannot see, so the cache is off by default. A lookup inside a
   transaction (`db.$transaction`, a sharing change) reads the database,
   never the cache.
+- Whatever decides access (the rows and memberships a policy reads, a
+  `resolver`'s own reads, `loadServiceAccess`) has to be read from the primary
+  database, never from a replica that can lag: access is checked again right
+  after a write, and a replica may still answer with what was there before it.
 
 ## Tracked writes
 
@@ -971,14 +975,16 @@ tracked client as `db`; the server finds the rest on it.
   column to the value it already held too: the values the framework reads
   before a write cannot prove it changed nothing, since another write may
   land between that read and the write.
-- Writes inside `db.$transaction` join the unit only when it commits; a
-  rollback drops them. Prefer the interactive form
-  (`db.$transaction(async (tx) => ...)`): an array-form
-  `db.$transaction([...])` has no transaction client, so the rows a
-  `deleteMany` or `updateMany` in it reads first, and the old values an
-  `update` that moves a row or changes who may see it reads first, are read
-  outside the batch, and rows its earlier statements changed may be missed
-  (a development warning names the model and operation).
+- Writes inside `db.$transaction` join the unit only when it commits; a rollback
+  drops them. Call `server.access.refresh(userId)` after the transaction that
+  changed a user's grants, never inside it: it reads them outside the
+  transaction, so before the commit it finds the old ones. Prefer the
+  interactive form (`db.$transaction(async (tx) => ...)`): an array-form
+  `db.$transaction([...])` has no transaction client, so the rows a `deleteMany`
+  or `updateMany` in it reads first, and the old values an `update` that moves a
+  row or changes who may see it reads first, are read outside the batch, and
+  rows its earlier statements changed may be missed (a development warning names
+  the model and operation).
 - A transaction nested in an interactive one,
   `tx.$transaction(async (inner) => ...)`, runs as a savepoint of it
   (Prisma 7) and is tracked the same way: its writes join the transaction
