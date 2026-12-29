@@ -117,6 +117,13 @@ function internalError(message: string): QuickdrawError {
   return new QuickdrawError("INTERNAL", message);
 }
 
+/** What a failed call shows as its error: a `QuickdrawError` itself, and anything else as `INTERNAL`. */
+export function failureOf(error: unknown): QuickdrawError {
+  return error instanceof QuickdrawError
+    ? error
+    : internalError(error instanceof Error ? error.message : String(error));
+}
+
 /** The errors of calls whose connection dropped after they were sent: their outcome is unknown. */
 const lostInFlight = new WeakSet<QuickdrawError>();
 

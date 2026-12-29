@@ -26,6 +26,7 @@ import {
   type QuickdrawConnection,
 } from "./connection";
 import type { InvalidationCoordinator } from "./coordinator";
+import { queriesHelloIn } from "./queryRead";
 import { awaitingHello } from "./session";
 
 /** What `QuickdrawProvider` provides. */
@@ -90,27 +91,18 @@ export function useCredentialsEpoch(connection: QuickdrawConnection): number {
 }
 
 /**
- * The hello queries run under, or `null` while they may not run. They run
- * while the connection is connected, or reconnecting with the same
- * credentials (their calls are then held for the new socket's hello, and
- * nothing refetches the moment it is back: the coordinator spreads the
- * refetches after a reconnect), queries are not backing off after
- * `RATE_LIMITED`, and the server's `qd:hello` on the current credentials
- * has arrived: until it names the user, a version a query sent could be
- * answered "not modified" for data the last user read (`session.ts`).
- * Re-renders when that changes and on each new hello, not on every change
- * of the connection's state, so a query hook shows the emptied cache after
- * another user's hello.
+ * The hello queries run under, or `null` while they may not run
+ * (`queriesHelloIn`). Nothing refetches the moment a lost connection is
+ * back: the coordinator spreads the refetches after a reconnect. Re-renders
+ * when that changes and on each new hello, not on every change of the
+ * connection's state, so a query hook shows the emptied cache after another
+ * user's hello.
  */
 export function useQueriesHello(connection: QuickdrawConnection): HelloFrame | null {
-  const readyIn = (state: ConnectionState): HelloFrame | null => {
-    const open = state.status === "connected" || state.reconnecting;
-    return open && state.backoff.query === undefined ? state.hello : null;
-  };
   return useSyncExternalStore(
     connection.subscribe,
-    () => readyIn(connection.getState()),
-    () => readyIn(serverStateOf(connection)),
+    () => queriesHelloIn(connection.getState()),
+    () => queriesHelloIn(serverStateOf(connection)),
   );
 }
 

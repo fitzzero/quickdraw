@@ -28,9 +28,10 @@
 //
 // React-free, and TanStack-free.
 
-import { QuickdrawError } from "../protocol/errors";
+import type { QuickdrawError } from "../protocol/errors";
 import { DEFAULT_BACKOFF_MS, retryAfterOf } from "./backoff";
 import { userOf } from "./cacheSession";
+import { failureOf } from "./call";
 import type { ConnectionState, QuickdrawConnection } from "./connection";
 
 /** Where a join stands on the current socket. */
@@ -81,12 +82,6 @@ export interface JoinRun<Output> {
 type SetJoin<Output> = (
   next: (previous: JoinState<Output> | undefined) => JoinState<Output>,
 ) => void;
-
-function failureOf(error: unknown): QuickdrawError {
-  return error instanceof QuickdrawError
-    ? error
-    : new QuickdrawError("INTERNAL", error instanceof Error ? error.message : String(error));
-}
 
 /**
  * Joins on every hello of `connection` from now on, with the input of `key`,

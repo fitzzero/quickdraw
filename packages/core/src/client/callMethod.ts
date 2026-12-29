@@ -47,6 +47,7 @@ export function targetOf(owner: string, contract: AnyContract, method: string): 
     method,
     kind: definition.kind,
     output: definition.output,
+    watch: definition.watch,
     collections: contract.collections,
   };
 }
