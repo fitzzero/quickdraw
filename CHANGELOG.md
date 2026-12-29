@@ -199,6 +199,8 @@ places of that change in an app, or makes the edit.
   The client takes an answer about a row only for the component or the script
   that still holds it as it asked. A row that is written while it is on its way
   to a page that asked goes to its subscribers whole, not as a patch.
+  A row that one change takes and another gives back at the same moment is there
+  in the end, also for a page that asks again for a row it has.
   A subscribe that no change overlaps costs the reads it did.
 - **A row stays in a person's own list, whichever server's check answers last.**
   In a cluster, when somebody leaves a project and is back at once, their

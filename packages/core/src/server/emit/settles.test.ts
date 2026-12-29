@@ -166,6 +166,10 @@ async function serve() {
       write(() => h.db.projectMember.delete(member(projectId)), gate),
     moves: (projectId: string) =>
       write(() => h.db.task.update({ where: { id: board.t1 }, data: { projectId } })),
+    joins: (projectId: string) =>
+      write(() =>
+        h.db.projectMember.create({ data: { projectId, userId: board.bo, role: "Read" } }),
+      ),
     titled: (title: string) =>
       write(() => h.db.task.update({ where: { id: board.t1 }, data: { title } })),
   };
@@ -441,6 +445,80 @@ describe("a subscribe to rows answers with what holds when it answers", () => {
     ];
     expect(await page.sub()).toEqual(["FORBIDDEN"]);
     expect(page.rooms()).toEqual([]);
+  });
+
+  it.each([
+    ["it had before", true],
+    ["it asks for the first time", false],
+  ])("a row %s, that one change took and another gives back meanwhile", async (_what, had) => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    if (had) {
+      await page.sub();
+      own = [];
+    }
+    // Saved, and not heard yet.
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    steps = [desk.joins(board.p1)];
+    expect(await page.sub()).toEqual(["given"]);
+    expect(own).toEqual(["members", "members", "rows"]);
+    await settle(page);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Read`]);
+    expect(page.shows()).toMatchObject({ title: "T1" });
+  });
+
+  it("a row that comes back while the others are in their rooms already", async () => {
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p2, userId: board.bo },
+    });
+    const desk = await serve();
+    const page = await openPage(desk);
+    // T1 is read again, in its room; then bo joins P2, and T2 is written.
+    steps = [undefined, desk.titled("New"), desk.joins(board.p2)];
+    expect(await page.sub([board.t1, board.t2])).toEqual(["given", "given"]);
+    expect(steps).toEqual([]);
+    expect(page.rooms().sort()).toEqual(
+      [`qd:e:deskService:${board.t1}@Moderate`, `qd:e:deskService:${board.t2}@Read`].sort(),
+    );
+  });
+
+  it("a row that comes back, but not for a page that let go of it", async () => {
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const desk = await serve();
+    const page = await openPage(desk);
+    steps = [
+      async () => {
+        await page.unsub();
+        await desk.joins(board.p1)();
+      },
+    ];
+    expect(await page.sub()).toEqual(["given"]);
+    expect(page.rooms()).toEqual([]);
+  });
+
+  it("and sends a row it refused, when the change that took it is heard and it is back by then", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await page.sub();
+    // Saved, and not heard yet.
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    expect(await page.sub()).toEqual(["FORBIDDEN"]);
+    expect(page.shows()).toBeUndefined();
+    await desk.joins(board.p1)();
+    await settle(page);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Read`]);
+    expect(page.shows()).toMatchObject({ title: "T1" });
+    // Once: the next check that keeps it sends nothing.
+    const heard = page.heard.length;
+    await desk.role("Moderate")();
+    await settle(page);
+    expect(page.heard).toHaveLength(heard);
   });
 
   it("and sends no frame for a level it lost while the row was read", async () => {

@@ -24,11 +24,13 @@
 //    before step 1, and a row batches running at once left no room for is
 //    answered `CONFLICT` here; a row held already never counts again;
 // 6. settle the races: an access change while the batch ran (or a replaced
-//    principal: new grants) re-resolves the rows it is about to answer with
-//    the socket's principal as it is then, never the one the batch began
-//    with (the 5.1 audit's LIVE-1: a demoted Admin joined the Admin room and
-//    kept it), so a lowered grant denies and a raised one answers at its
-//    level; another identity, or none, denies every row. A flush that touched
+//    principal: new grants) re-resolves the rows it is about to answer, and
+//    those it found lost so far, with the socket's principal as it is then,
+//    never the one the batch began with (the 5.1 audit's LIVE-1: a demoted
+//    Admin joined the Admin room and kept it), so a lowered grant denies, a
+//    raised one answers at its level, and a row lost by one change and given
+//    back by the next is read and joined after all; another identity, or
+//    none, denies every row. A flush that touched
 //    such a row after the revision (its frame may have gone out before the
 //    join) re-reads that row (behind a cluster's counter, any flush on any
 //    node: every one of them). So does a level that sees other fields: a
@@ -42,7 +44,9 @@
 //    theirs to change, and answered at its level, unless the batch finds the
 //    row lost, which ends it: they may still be settling. A row the client
 //    unsubscribed from meanwhile is answered all the same, so it is resolved
-//    again too;
+//    again too. One that is `FORBIDDEN` while the page still holds it from
+//    before was lost by a change nobody heard yet: that change's check ends
+//    it, or sends the row when it is back by then (`denied`);
 // 7. answer each id: its row stripped for its level, "not modified", or why
 //    not.
 //
@@ -74,7 +78,7 @@ export interface SubscribeRequest {
   readonly held: ReadonlyMap<string, Revision>;
 }
 
-/** One answered id: its level and anchors, the row read (none for "not modified"), and the revision. */
+/** One answered id: its level and anchors, the row read (none for "not modified", or not read yet), and the revision. */
 interface Answer {
   readonly access: EntitySubscription;
   readonly row: StorageRow | undefined;
@@ -95,6 +99,7 @@ interface Batch {
   readonly unsubscribes: ReadonlyMap<string, number>;
   /** Per id, the socket's subscription when the batch began, if it had one. */
   readonly before: ReadonlyMap<string, EntitySubscription | undefined>;
+  /** The rows found lost so far: looked up again with the others while access moves. */
   readonly denied: Set<string>;
   /** Answered rows the socket could not hold: past `MAX_ENTITY_IDS_PER_SOCKET` (`CONFLICT`). */
   readonly refused: Set<string>;
@@ -161,6 +166,27 @@ function withdrawn(batch: Batch, id: string): boolean {
   return !socket.connected || unsubscribes !== batch.unsubscribes.get(id);
 }
 
+/** Joins the room of one row to answer, unless the client withdrew it (`join`). */
+function enter(batch: Batch, id: string, access: EntitySubscription): void {
+  const { hub, socket, target } = batch;
+  const service = target.service.name;
+  if (withdrawn(batch, id)) {
+    return;
+  }
+  if (!hub.subscriptions.hasRoom(socket, service, id)) {
+    // Batches running at once filled the socket meanwhile.
+    batch.answers.delete(id);
+    batch.refused.add(id);
+    return;
+  }
+  const held = hub.subscriptions.get(socket, service, id);
+  if (held !== undefined && held !== batch.before.get(id)) {
+    batch.overtaken.add(id);
+  }
+  hub.subscriptions.set(socket, service, id, access);
+  batch.joined.set(id, access);
+}
+
 /**
  * Step 5: joins the room of each answered row, unless the client withdrew
  * it. A row the page held already, whose subscription was recorded anew since
@@ -173,27 +199,14 @@ function withdrawn(batch: Batch, id: string): boolean {
  * patch would go onto whatever the page had before.
  */
 function join(batch: Batch): void {
-  const { hub, socket, target } = batch;
-  const service = target.service.name;
+  const { hub, target } = batch;
   batch.entered = true;
-  for (const [id, answer] of batch.answers) {
-    if (withdrawn(batch, id)) {
-      continue;
-    }
-    if (!hub.subscriptions.hasRoom(socket, service, id)) {
-      // Batches running at once filled the socket meanwhile.
-      batch.answers.delete(id);
-      batch.refused.add(id);
-      continue;
-    }
-    const held = hub.subscriptions.get(socket, service, id);
-    if (held !== undefined && held !== batch.before.get(id)) {
-      batch.overtaken.add(id);
-    }
-    hub.subscriptions.set(socket, service, id, answer.access);
-    batch.joined.set(id, answer.access);
+  // Of every row the batch may still join: one found lost so far can join later.
+  const ids = [...batch.answers.keys(), ...batch.denied];
+  batch.answered = hub.subscriptions.resending(target.service.name, ids);
+  for (const [id, { access }] of [...batch.answers]) {
+    enter(batch, id, access);
   }
-  batch.answered = hub.subscriptions.resending(service, [...batch.joined.keys()]);
 }
 
 /** Answers the id with `result`, and ends the subscription the batch made; another's is left alone. */
@@ -320,8 +333,23 @@ function settleRow(
 }
 
 /**
+ * A row found lost so far that a recheck found at `next`: it is answered
+ * after all, read with the rows that are read again. True when it joined its
+ * room only now: it may have missed a change on its anchors.
+ */
+function readmit(batch: Batch, id: string, next: EntitySubscription): boolean {
+  batch.denied.delete(id);
+  batch.overtaken.add(id);
+  batch.answers.set(id, { access: next, row: undefined, rev: 0 });
+  if (batch.entered) {
+    enter(batch, id, next);
+  }
+  return batch.joined.has(id);
+}
+
+/**
  * Step 6: access changed since the batch last resolved it, so the rows to
- * answer are resolved again, with the socket's principal as it is now: the
+ * answer, and those found lost so far, are resolved again, with the socket's principal as it is now: the
  * same user's current grants, and nothing for another identity or none.
  */
 async function recheckAccess(batch: Batch): Promise<void> {
@@ -333,7 +361,8 @@ async function recheckAccess(batch: Batch): Promise<void> {
   const now = socket.data.principal;
   batch.resolvedWith = now;
   batch.moving = new Set();
-  const ids = [...batch.answers.keys()];
+  const lost = [...batch.denied];
+  const ids = [...batch.answers.keys(), ...lost];
   if (ids.length === 0 || !socket.connected) {
     return;
   }
@@ -341,14 +370,21 @@ async function recheckAccess(batch: Batch): Promise<void> {
     now !== null && now.userId === principal.userId
       ? await resolveAccess(hub, target.service, now, ids)
       : undefined;
+  const found = (id: string): EntitySubscription | undefined => {
+    const level = access === undefined ? undefined : subscriberLevel(access, id);
+    return access === undefined || level === undefined
+      ? undefined
+      : { level, anchors: anchorsOf(access, target.service.name, id) };
+  };
   const moving = new Set<string>();
   for (const [id, answer] of [...batch.answers]) {
-    const level = access === undefined ? undefined : subscriberLevel(access, id);
-    const next =
-      access === undefined || level === undefined
-        ? undefined
-        : { level, anchors: anchorsOf(access, target.service.name, id) };
-    if (settleRow(batch, id, answer, next)) {
+    if (settleRow(batch, id, answer, found(id))) {
+      moving.add(id);
+    }
+  }
+  for (const id of lost) {
+    const next = found(id);
+    if (next !== undefined && readmit(batch, id, next)) {
       moving.add(id);
     }
   }
@@ -366,17 +402,14 @@ async function staleRows(
   batch: Batch,
 ): Promise<{ readonly stale: string[]; readonly fresh: Revision }> {
   const { hub, target, overtaken } = batch;
-  const revs = [...batch.answers.values()].map(({ rev }) => rev);
-  if (hub.revisions.shared() && revs.length > 0) {
-    const oldest = Math.min(...revs);
-    const moved = await hub.revisions.movedPast(oldest);
+  if (hub.revisions.shared()) {
+    const revs = [...batch.answers].flatMap(([id, { rev }]) => (overtaken.has(id) ? [] : [rev]));
+    const moved = revs.length > 0 ? await hub.revisions.movedPast(Math.min(...revs)) : undefined;
     if (moved !== undefined) {
       return { stale: [...batch.answers.keys()], fresh: moved };
     }
-    return {
-      stale: [...overtaken],
-      fresh: overtaken.size > 0 ? await hub.revisions.claim() : oldest,
-    };
+    const fresh = overtaken.size > 0 ? await hub.revisions.claim() : currentRev();
+    return { stale: [...overtaken], fresh };
   }
   const touched = (id: string, rev: Revision): boolean =>
     overtaken.has(id) || hub.changeLog.lastChange(target.service.name, id) > rev;
@@ -405,6 +438,7 @@ async function rereadStale(batch: Batch): Promise<void> {
 
 /** Steps 5 and 6. */
 async function settleRaces(batch: Batch): Promise<void> {
+  const { hub } = batch;
   // First, so the socket enters no room at a level it lost while the rows were read.
   let rounds = 0;
   for (; rounds < MAX_RECHECKS && accessMoved(batch); rounds += 1) {
@@ -429,6 +463,11 @@ async function settleRaces(batch: Batch): Promise<void> {
     }
   }
   releaseTaken(batch);
+  for (const id of batch.denied) {
+    if (!withdrawn(batch, id)) {
+      hub.subscriptions.denied(batch.socket, batch.target.service.name, id);
+    }
+  }
 }
 
 /** Steps 1 to 4. */

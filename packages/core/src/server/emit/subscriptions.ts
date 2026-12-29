@@ -101,6 +101,13 @@ export class SubscriptionIndex {
   readonly #held = new WeakMap<QuickdrawServerSocket, number>();
   /** The rows on their way to a page (sent again, or an answer), by `anchorKey`: how many times each. */
   readonly #resending = new Map<string, number>();
+  /**
+   * By record, a row its page is still to be sent: the levels the page may
+   * have it at, of which one or more see other fields than the record's. The
+   * socket was in each one's room and got its frames, so all of them count
+   * until the row was sent for that record. `null` is none (`denied`).
+   */
+  readonly owed = new WeakMap<EntitySubscription, ReadonlySet<AccessLevel | null>>();
   /** The rows each socket has a `qd:sub` batch in flight for, by `anchorKey`. */
   readonly pending = new PendingKeys();
 
@@ -143,6 +150,17 @@ export class SubscriptionIndex {
   /** True while the row is on its way to a page: a frame that overtakes it has to be whole. */
   isResending(service: string, id: string): boolean {
     return this.#resending.has(anchorKey(service, id));
+  }
+
+  /**
+   * A subscribe answers `FORBIDDEN` for a row, which the socket may still hold
+   * from before: a check that keeps that subscription then sends the row.
+   */
+  denied(socket: QuickdrawServerSocket, service: string, id: string): void {
+    const held = this.get(socket, service, id);
+    if (held !== undefined) {
+      this.owed.set(held, new Set(this.owed.get(held)).add(null));
+    }
   }
 
   /** The socket's subscription to a row, or `undefined`. */

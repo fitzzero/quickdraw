@@ -11,7 +11,8 @@
 //   (reported as an access change too) resolves them again before the new
 //   row's first frame;
 // - another level: the socket moves to that level's room, and gets the row
-//   again (`u`) when the two levels see different fields;
+//   again (`u`) when the two levels see different fields, or when the page was
+//   told `FORBIDDEN` meanwhile (`subscribe.ts`);
 // - a lookup that fails denies, as everywhere else.
 //
 // In 4.1 a subscriber's tier was fixed when it subscribed and an access
@@ -49,14 +50,6 @@ export const ACCESS_CHANGED_EVENT = "quickdraw:access-changed";
 type Entries = readonly SubscriptionEntry[];
 
 /**
- * By record, a row its page is still to be sent: the levels the page may have
- * it at, of which one or more see other fields than the record's. The socket
- * was in each one's room and got its frames, so all of them count until the
- * row was sent for that record.
- */
-const OWED = new WeakMap<EntitySubscription, ReadonlySet<EntitySubscription["level"]>>();
-
-/**
  * Sends the rows a page is `owed`, each given with the record it is owed for:
  * whole, at a new revision. A write may reach the page while the row is
  * read, at a later revision, and the client then drops this one as older. So
@@ -91,12 +84,15 @@ async function resend(
       const id = typeof row.id === "string" ? row.id : "";
       const subscription = hub.subscriptions.get(socket, service, id);
       // Owed for another record by now: a later check answered, and sends the row once it may.
-      if (subscription === undefined || (OWED.has(subscription) && subscription !== owed.get(id))) {
+      if (
+        subscription === undefined ||
+        (hub.subscriptions.owed.has(subscription) && subscription !== owed.get(id))
+      ) {
         continue;
       }
       const data = projectRow(projection, row);
       if (typeof data === "object" && data !== null) {
-        OWED.delete(subscription);
+        hub.subscriptions.owed.delete(subscription);
         const hidden = projection.tiers.hidden(subscription.level);
         const d = strip(data as Readonly<Record<string, unknown>>, hidden);
         socket.emit(SERVER_EVENTS.entity, { t: "u", s: service, id, rev, d });
@@ -315,9 +311,11 @@ async function reresolve(
         }
         hub.subscriptions.set(socket, service, id, next);
         // Against the record until now, not the one this check began with: another may have moved it.
-        const levels = new Set(OWED.get(was)).add(was.level);
-        if ([...levels].some((level) => seesOther(hub, service, next.level, level))) {
-          OWED.set(next, levels);
+        const levels = new Set(hub.subscriptions.owed.get(was)).add(was.level);
+        const other = (level: EntitySubscription["level"] | null): boolean =>
+          level === null || seesOther(hub, service, next.level, level);
+        if ([...levels].some(other)) {
+          hub.subscriptions.owed.set(next, levels);
           if (!waits) {
             owed.set(id, next);
           }
