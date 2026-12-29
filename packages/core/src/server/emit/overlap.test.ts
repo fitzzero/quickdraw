@@ -13,7 +13,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { defineContract, via, type EntityFrame } from "../../index";
+import { applyEntityFrame, applyEntityResult, type EntityEntry } from "../../client/live/entities";
+import { defineContract, via, type EntityFrame, type EntityResult } from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp, type TestConnection } from "../../testing/index";
 import { captureLogger, deferred, type Deferred } from "../__tests__/fixtures";
@@ -257,6 +258,12 @@ const KINDS = {
 
 type Kind = keyof typeof KINDS;
 
+/** What a page holds of T1. */
+interface Row {
+  readonly title?: string;
+  readonly notes?: string | null;
+}
+
 const kinds = Object.keys(KINDS) as Kind[];
 
 const FIRST = [
@@ -269,10 +276,20 @@ const kindsByOrder = kinds.flatMap((kind) =>
   FIRST.map(([when, first]) => [kind, when, first] as const),
 );
 
-/** Bo's page on `app`, with one subscription open: every live frame it gets, and the rooms its socket is in. */
+/**
+ * Bo's page on `app`, with one subscription open: every live frame it gets,
+ * the row it shows by the client's own rules, and the rooms its socket is in.
+ */
 async function open(app: App, kind: Kind) {
   const page = await app.connect(as(board.bo, grants));
-  expect(await KINDS[kind].open(page)).toMatchObject({ ok: true });
+  const reply = await KINDS[kind].open(page);
+  expect(reply).toMatchObject({ ok: true });
+  const [result] = (reply as { readonly r?: readonly EntityResult<Row>[] }).r ?? [];
+  let entry: EntityEntry<Row> | undefined =
+    result === undefined ? undefined : applyEntityResult<Row>(undefined, result, undefined).entry;
+  page.socket.on("qd:e", (frame: EntityFrame<Row>) => {
+    ({ entry } = applyEntityFrame(entry, frame));
+  });
   const heard: (readonly [string, unknown])[] = [];
   for (const event of ["qd:e", "qd:c", "qd:changed", "qd:stream", "qd:revoked"]) {
     page.socket.on(event, (frame: unknown) => heard.push([event, frame]));
@@ -281,6 +298,7 @@ async function open(app: App, kind: Kind) {
   return {
     page,
     heard,
+    shows: () => entry?.data,
     rooms: () => [...(socket?.rooms ?? [])].filter((room) => room.startsWith("qd:")),
   };
 }
@@ -606,6 +624,81 @@ describe("a row looked up again", () => {
   });
 });
 
+describe("a row that is read to be sent again", () => {
+  const toAdmin: ServiceGrants = { deskService: "Admin" };
+
+  it.each([
+    ["given", {}, toAdmin],
+    ["taken", toAdmin, {}],
+  ] as const)(
+    "leaves the page the fields of its level when a write is there first: a grant is %s",
+    async (_what, before, after) => {
+      grants = before;
+      const app = await serve();
+      const bo = await open(app, "row");
+      const row = deferred();
+      held.holdRows(row);
+      grants = after;
+      const reloaded = reload(app)();
+      await held.read("row");
+      held.holdRows();
+      await write(app, { title: "New" })();
+      row.resolve();
+      await reloaded;
+      await settle(bo.page);
+      expect(bo.shows()).toMatchObject({ title: "New" });
+      expect("notes" in (bo.shows() ?? {})).toBe(after === toAdmin);
+      // Nothing is on its way any more: a write sends what it changed, as ever.
+      bo.heard.length = 0;
+      await write(app, { title: "Newer" })();
+      await settle(bo.page);
+      expect(bo.heard).toEqual([["qd:e", expect.objectContaining({ t: "p" })]]);
+    },
+  );
+
+  it("leaves the page the fields of its level when a later check reads it too, and a write is there first", async () => {
+    await h.prisma.projectMember.update({ where: member(board.p1), data: { role: "Admin" } });
+    const app = await serve();
+    const bo = await open(app, "row");
+    const [first, second] = [deferred(), deferred()];
+    held.holdRows(first);
+    const lowered = role(app, "Read")();
+    await held.read("row");
+    held.holdRows(second);
+    const reloaded = reload(app)();
+    await held.read("row");
+    held.holdRows();
+    first.resolve();
+    await lowered;
+    await write(app, { title: "New" })();
+    second.resolve();
+    await reloaded;
+    await settle(bo.page);
+    expect(bo.shows()).toMatchObject({ title: "New" });
+    expect(bo.shows()).not.toHaveProperty("notes");
+  });
+
+  it("holds back no patch once it was read, though its page has gone", async () => {
+    const app = await serve();
+    const bo = await open(app, "row");
+    const cy = await app.connect(as(board.cy));
+    await KINDS.row.open(cy);
+    const heard: unknown[] = [];
+    cy.socket.on("qd:e", (frame: unknown) => heard.push(frame));
+    const row = deferred();
+    held.holdRows(row);
+    const raised = role(app, "Admin")();
+    await held.read("row");
+    held.holdRows();
+    await bo.page.close();
+    row.resolve();
+    await raised;
+    await write(app, { title: "New" })();
+    await settle(cy);
+    expect(heard).toEqual([expect.objectContaining({ t: "p", d: { title: "New" } })]);
+  });
+});
+
 describe("a check that fails, or never answers", () => {
   it("leaves the row to the next one when it could not read it, which sends it once", async () => {
     const app = await serve();
@@ -617,9 +710,12 @@ describe("a check that fails, or never answers", () => {
     row.reject(DOWN);
     await raised;
     held.holdRows();
+    // A write sends what it changed again, not the whole row.
+    await write(app, { title: "New" })();
     await settle(bo.page);
     expect(bo.rooms()).toEqual([`qd:e:deskService:${board.t1}@Admin`]);
-    expect(bo.heard).toEqual([]);
+    expect(bo.heard).toEqual([["qd:e", expect.objectContaining({ t: "p" })]]);
+    bo.heard.length = 0;
     await reload(app)();
     await reload(app)();
     await settle(bo.page);

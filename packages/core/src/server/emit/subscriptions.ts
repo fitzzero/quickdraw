@@ -99,6 +99,8 @@ export class SubscriptionIndex {
   readonly #byService = new Map<string, Counts>();
   /** Per socket, how many rows it holds subscriptions to. */
   readonly #held = new WeakMap<QuickdrawServerSocket, number>();
+  /** The rows being read to be sent to a page again, by `anchorKey`: how many times each. */
+  readonly #resending = new Map<string, number>();
   /** The rows each socket has a `qd:sub` batch in flight for, by `anchorKey`. */
   readonly pending = new PendingKeys();
 
@@ -118,6 +120,29 @@ export class SubscriptionIndex {
   /** True when a service one of `anchors` is a row of had an access change after the first `since`. */
   heardSince(since: number, anchors: readonly string[]): boolean {
     return anchors.some((anchor) => (this.#lastChanges.get(serviceOf(anchor)) ?? 0) > since);
+  }
+
+  /** Notes that these rows are being read to be sent to a page again; call what it returns once they were. */
+  resending(service: string, ids: readonly string[]): () => void {
+    const add = (by: 1 | -1): void => {
+      for (const key of ids.map((id) => anchorKey(service, id))) {
+        const next = (this.#resending.get(key) ?? 0) + by;
+        if (next > 0) {
+          this.#resending.set(key, next);
+        } else {
+          this.#resending.delete(key);
+        }
+      }
+    };
+    add(1);
+    return () => {
+      add(-1);
+    };
+  }
+
+  /** True while the row is being read to be sent to a page again: a frame that overtakes it has to be whole. */
+  isResending(service: string, id: string): boolean {
+    return this.#resending.has(anchorKey(service, id));
   }
 
   /** The socket's subscription to a row, or `undefined`. */

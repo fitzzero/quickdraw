@@ -30,6 +30,11 @@
 // client. A row this flush deleted that exists at the read goes out whole
 // (`u`) instead, and the change log records it as existing. One server keeps
 // sending `r` without a read.
+//
+// One server sends a row whole too while it is being read to be sent to a
+// page again, whose level changed (`resend` in `revocation.ts`): the page
+// drops that one as older once this frame is there, and a patch would leave it
+// the fields of its old level.
 
 import type { AccessLevel } from "../../contract/access";
 import { entityRoom, SERVER_EVENTS } from "../../contract/names";
@@ -49,20 +54,20 @@ interface Target {
   readonly id: string;
   readonly kind: FrameKind;
   readonly rooms: ReadonlyMap<AccessLevel, string>;
-  /** Behind a cluster adapter, the fields a patch would have carried: the row goes out whole. */
+  /** The fields a patch would have carried, when the row goes out whole instead. */
   readonly patched?: readonly string[];
 }
 
 const WHOLE: FrameKind = Object.freeze({ t: "u" });
 
-/** How a row goes out: as `frameKind` says, but whole instead of a patch behind a cluster adapter. */
+/** How a row goes out: as `frameKind` says, but never as a patch when `whole`. */
 function targetOf(
   id: string,
   kind: FrameKind,
   rooms: ReadonlyMap<AccessLevel, string>,
-  local: boolean,
+  whole: boolean,
 ): Target {
-  return local || kind.t !== "p"
+  return !whole || kind.t !== "p"
     ? { id, kind, rooms }
     : { id, kind: WHOLE, rooms, patched: kind.fields };
 }
@@ -149,7 +154,9 @@ async function emitService(
   for (const [id, touch] of touched) {
     const rooms = occupiedRooms(io, service.name, id, local);
     if (rooms.size > 0) {
-      targets.push(targetOf(id, frameKind(projection, touch, service.versionColumn), rooms, local));
+      const kind = frameKind(projection, touch, service.versionColumn);
+      const whole = !local || hub.subscriptions.isResending(service.name, id);
+      targets.push(targetOf(id, kind, rooms, whole));
     }
   }
   if (targets.length === 0) {

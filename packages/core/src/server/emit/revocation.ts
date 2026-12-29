@@ -56,7 +56,15 @@ type Entries = readonly SubscriptionEntry[];
  */
 const OWED = new WeakMap<EntitySubscription, ReadonlySet<EntitySubscription["level"]>>();
 
-/** Sends the rows a page is `owed`, each given with the record it is owed for: whole, at a new revision. */
+/**
+ * Sends the rows a page is `owed`, each given with the record it is owed for:
+ * whole, at a new revision. A write may reach the page while the row is
+ * read, at a later revision, and the client then drops this one as older. So
+ * until it is sent, that write's frame is whole too (`resending` in
+ * `subscriptions.ts`): either one leaves the page the fields of its level.
+ * While checks of one user keep coming faster than the row is read, the page
+ * gets it once they stop.
+ */
 async function resend(
   hub: Hub,
   socket: QuickdrawServerSocket,
@@ -68,27 +76,34 @@ async function resend(
   if (owed.size === 0 || target?.model === undefined || projection === undefined) {
     return;
   }
-  // Claimed before the read: behind a cluster's counter, no older than any frame the client holds.
-  const rev = await hub.revisions.claim();
-  const rows =
-    (await hub.storage?.findMany(target.model, {
-      where: { id: { in: [...owed.keys()] } },
-      select: projection.select,
-    })) ?? [];
-  for (const row of rows) {
-    const id = typeof row.id === "string" ? row.id : "";
-    const subscription = hub.subscriptions.get(socket, service, id);
-    // Owed for another record by now: a later check answered, and sends the row once it may.
-    if (subscription === undefined || (OWED.has(subscription) && subscription !== owed.get(id))) {
-      continue;
+  const ids = [...owed.keys()];
+  // Before the claim: a flush that takes a later revision finds it.
+  const sent = hub.subscriptions.resending(service, ids);
+  try {
+    // Claimed before the read: behind a cluster's counter, no older than any frame the client holds.
+    const rev = await hub.revisions.claim();
+    const rows =
+      (await hub.storage?.findMany(target.model, {
+        where: { id: { in: ids } },
+        select: projection.select,
+      })) ?? [];
+    for (const row of rows) {
+      const id = typeof row.id === "string" ? row.id : "";
+      const subscription = hub.subscriptions.get(socket, service, id);
+      // Owed for another record by now: a later check answered, and sends the row once it may.
+      if (subscription === undefined || (OWED.has(subscription) && subscription !== owed.get(id))) {
+        continue;
+      }
+      const data = projectRow(projection, row);
+      if (typeof data === "object" && data !== null) {
+        OWED.delete(subscription);
+        const hidden = projection.tiers.hidden(subscription.level);
+        const d = strip(data as Readonly<Record<string, unknown>>, hidden);
+        socket.emit(SERVER_EVENTS.entity, { t: "u", s: service, id, rev, d });
+      }
     }
-    const data = projectRow(projection, row);
-    if (typeof data === "object" && data !== null) {
-      OWED.delete(subscription);
-      const hidden = projection.tiers.hidden(subscription.level);
-      const d = strip(data as Readonly<Record<string, unknown>>, hidden);
-      socket.emit(SERVER_EVENTS.entity, { t: "u", s: service, id, rev, d });
-    }
+  } finally {
+    sent();
   }
 }
 
