@@ -93,6 +93,8 @@ export const TOO_MANY_ROWS = `A socket may subscribe to at most ${MAX_ENTITY_IDS
 export class SubscriptionIndex {
   /** Moves on every access change this process handles; a subscribe that saw it move checks again. */
   accessChanges = 0;
+  /** By service, which access change was the last one of its rows. */
+  readonly #lastChanges = new Map<string, number>();
   readonly #byAnchor = new Map<string, Counts>();
   readonly #byService = new Map<string, Counts>();
   /** Per socket, how many rows it holds subscriptions to. */
@@ -105,6 +107,17 @@ export class SubscriptionIndex {
       count(this.#byAnchor, anchor, socket, by);
       count(this.#byService, serviceOf(anchor), socket, by);
     }
+  }
+
+  /** Counts an access change of the service's rows, which this process handles. */
+  hear(service: string): void {
+    this.accessChanges += 1;
+    this.#lastChanges.set(service, this.accessChanges);
+  }
+
+  /** True when a service one of `anchors` is a row of had an access change after the first `since`. */
+  heardSince(since: number, anchors: readonly string[]): boolean {
+    return anchors.some((anchor) => (this.#lastChanges.get(serviceOf(anchor)) ?? 0) > since);
   }
 
   /** The socket's subscription to a row, or `undefined`. */

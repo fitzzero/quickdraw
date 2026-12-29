@@ -25,7 +25,7 @@
 // (4.1 `src/server/collections.ts:305-318`).
 
 import { SERVER_EVENTS } from "../../contract/names";
-import { settleAll, type RevocationHook } from "../emit/revocation";
+import { recheck, settleAll, type RevocationHook } from "../emit/revocation";
 import { describeError } from "../pipeline/metrics";
 import type { QuickdrawServerSocket } from "../transports/types";
 import { authorizeScopes } from "./access";
@@ -69,7 +69,7 @@ function anchorDeleted(
   return anchor !== undefined && hub.changeLog.removed(anchor.name, scope);
 }
 
-/** Authorizes one socket's subscriptions to one collection again, and applies the answer. */
+/** Authorizes one socket's subscriptions to one collection again (`recheck`), and applies the answers. */
 async function reauthorize(
   hub: CollectionHub,
   socket: QuickdrawServerSocket,
@@ -80,24 +80,36 @@ async function reauthorize(
     return;
   }
   const collection = hub.collections.routes.find(first.s, first.c);
-  const scopes = subscriptions.map(({ scope }) => scope);
-  const allowed = await allowedScopes(hub, socket, collection, scopes);
-  for (const subscription of subscriptions) {
-    const room = roomOf(subscription);
-    // Unsubscribed, subscribed again or authorized again meanwhile: that is newer than this.
-    const current = hub.collections.scopes.get(socket, room) === subscription;
-    if (!socket.connected || !current || anchorDeleted(hub, collection, subscription.scope)) {
-      continue;
-    }
-    const anchors = allowed?.get(subscription.scope);
-    if (anchors !== undefined) {
-      hub.collections.scopes.set(socket, { ...subscription, anchors });
-      continue;
-    }
-    hub.collections.scopes.delete(socket, room);
-    const { s, c, scope } = subscription;
-    socket.emit(SERVER_EVENTS.revoked, { kind: "collection", reason: "access", s, c, scope });
-  }
+  const { scopes } = hub.collections;
+  await recheck(hub, socket, new Map(subscriptions.map((own) => [roomOf(own), own])), {
+    current: (room) => scopes.get(socket, room),
+    look: async (records) => {
+      const asked = [...records.values()].map(({ scope }) => scope);
+      const allowed = await allowedScopes(hub, socket, collection, asked);
+      const found = new Map<string, ScopeSubscription>();
+      for (const [room, record] of records) {
+        const anchors = allowed?.get(record.scope);
+        if (anchors !== undefined) {
+          found.set(room, { ...record, anchors });
+        }
+      }
+      return found;
+    },
+    apply: (answers) => {
+      for (const { key: room, was, next } of answers) {
+        const { s, c, scope } = was;
+        if (anchorDeleted(hub, collection, scope)) {
+          continue;
+        }
+        if (next !== undefined) {
+          scopes.set(socket, next);
+          continue;
+        }
+        scopes.delete(socket, room);
+        socket.emit(SERVER_EVENTS.revoked, { kind: "collection", reason: "access", s, c, scope });
+      }
+    },
+  });
 }
 
 /** Authorizes the given subscriptions again, one engine call per socket and collection. */

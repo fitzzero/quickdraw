@@ -26,7 +26,7 @@ import { QuickdrawError } from "../protocol/errors";
 import { authorizeWatch, type WatchTarget } from "./collections/access";
 import type { CollectionHub } from "./collections/bind";
 import { enterSettled, raceMoved, raceStart, settleJoin, type RaceStart } from "./emit/race";
-import { settleAll, type RevocationHook } from "./emit/revocation";
+import { recheck, settleAll, type RevocationHook } from "./emit/revocation";
 import { describeError } from "./pipeline/metrics";
 import { currentRev } from "./rev";
 import type { TopicIndex, TopicWatch } from "./topicIndex";
@@ -76,25 +76,31 @@ export async function anchorsNow(
   }
 }
 
-/** Authorizes one watch again, and applies the answer. */
+/** Authorizes one watch again (`recheck`), and applies the answer. */
 async function rewatch(
   hub: CollectionHub,
   index: TopicIndex,
   socket: QuickdrawServerSocket,
   watch: TopicWatch,
 ): Promise<void> {
-  const anchors = await anchorsNow(hub, socket, watch);
   const room = topicRoom(watch.s, watch.topic);
-  // Unwatched, watched again or authorized again meanwhile: that is newer than this.
-  if (!socket.connected || index.get(socket, room) !== watch) {
-    return;
-  }
-  if (anchors !== undefined) {
-    index.watch(socket, { ...watch, anchors });
-    return;
-  }
-  index.leave(socket, room);
-  socket.emit(SERVER_EVENTS.changed, { s: watch.s, topic: watch.topic, rev: currentRev() });
+  await recheck(hub, socket, new Map([[room, watch]]), {
+    current: () => index.get(socket, room),
+    look: async () => {
+      const anchors = await anchorsNow(hub, socket, watch);
+      return new Map(anchors === undefined ? [] : [[room, { ...watch, anchors }]]);
+    },
+    apply: (answers) => {
+      for (const { next } of answers) {
+        if (next !== undefined) {
+          index.watch(socket, next);
+          continue;
+        }
+        index.leave(socket, room);
+        socket.emit(SERVER_EVENTS.changed, { s: watch.s, topic: watch.topic, rev: currentRev() });
+      }
+    },
+  });
 }
 
 /** A watch recorded: its record, what it settles against, and whether the client withdrew it since. */

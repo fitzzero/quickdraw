@@ -29,7 +29,8 @@
 // waits for every socket's re-resolution, a failed one included
 // (`settleAll`), before the flush moves on to its frames: one socket's
 // failure must not let a demoted socket receive them (the 5.1 audit's
-// DATA-I1).
+// DATA-I1). All of them check a subscription through `recheck`, which says
+// whose answer counts when two checks of it overlap.
 
 import { SERVER_EVENTS, userRoom } from "../../contract/names";
 import type { AccessChange } from "../access/changes";
@@ -39,7 +40,7 @@ import type { QuickdrawServerSocket } from "../transports/types";
 import type { Hub } from "./hub";
 import { projectRow } from "./projection";
 import { anchorsOf, resolveAccess, subscriberLevel } from "./resolve";
-import type { SubscriptionEntry } from "./subscriptions";
+import type { EntitySubscription, SubscriptionEntry } from "./subscriptions";
 import { strip } from "./tiers";
 
 /** The server-to-server event an access change is broadcast on behind a cluster adapter. */
@@ -47,30 +48,43 @@ export const ACCESS_CHANGED_EVENT = "quickdraw:access-changed";
 
 type Entries = readonly SubscriptionEntry[];
 
-/** Sends rows whose subscriber moved to a level that sees other fields again, whole, at a new revision. */
+/**
+ * By record, a row its page is still to be sent: the levels the page may have
+ * it at, of which one or more see other fields than the record's. The socket
+ * was in each one's room and got its frames, so all of them count until the
+ * row was sent for that record.
+ */
+const OWED = new WeakMap<EntitySubscription, ReadonlySet<EntitySubscription["level"]>>();
+
+/** Sends the rows a page is `owed`, each given with the record it is owed for: whole, at a new revision. */
 async function resend(
   hub: Hub,
   socket: QuickdrawServerSocket,
   service: string,
-  ids: readonly string[],
+  owed: ReadonlyMap<string, EntitySubscription>,
 ): Promise<void> {
   const target = hub.registry.services.get(service);
   const projection = target?.projections.get("entity");
-  if (ids.length === 0 || target?.model === undefined || projection === undefined) {
+  if (owed.size === 0 || target?.model === undefined || projection === undefined) {
     return;
   }
   // Claimed before the read: behind a cluster's counter, no older than any frame the client holds.
   const rev = await hub.revisions.claim();
   const rows =
     (await hub.storage?.findMany(target.model, {
-      where: { id: { in: [...ids] } },
+      where: { id: { in: [...owed.keys()] } },
       select: projection.select,
     })) ?? [];
   for (const row of rows) {
     const id = typeof row.id === "string" ? row.id : "";
     const subscription = hub.subscriptions.get(socket, service, id);
+    // Owed for another record by now: a later check answered, and sends the row once it may.
+    if (subscription === undefined || (OWED.has(subscription) && subscription !== owed.get(id))) {
+      continue;
+    }
     const data = projectRow(projection, row);
-    if (subscription !== undefined && typeof data === "object" && data !== null) {
+    if (typeof data === "object" && data !== null) {
+      OWED.delete(subscription);
       const hidden = projection.tiers.hidden(subscription.level);
       const d = strip(data as Readonly<Record<string, unknown>>, hidden);
       socket.emit(SERVER_EVENTS.entity, { t: "u", s: service, id, rev, d });
@@ -113,21 +127,145 @@ function seesOther(hub: Hub, service: string, a: string, b: string): boolean {
   return group(a) !== group(b);
 }
 
-/** The levels of `entries` resolved again, or `undefined` when there is no principal or the lookup failed. */
-async function resolveAgain(
+/** What overlapping checks of one subscription share, whichever record it has now. */
+interface Order {
+  /** How many of them began. */
+  begun: number;
+  /** Of those that answered, the one that began last. */
+  answered: number;
+  /** Which of them is the last second look; 0 without one. */
+  second: number;
+}
+
+/**
+ * By record, the order of its checks. A check that keeps a subscription
+ * records it anew, and the order goes with it only while a later check is
+ * out. Without it an older check that is still out is dropped, and a
+ * subscription nobody checks takes no memory here.
+ */
+const ORDERS = new WeakMap<object, Order>();
+
+/** A subscription's record: the rows its access is derived from (`anchorKey`s). */
+interface Anchored {
+  readonly anchors?: readonly string[];
+}
+
+/** What a check found of a subscription. */
+export interface Answer<R> {
+  readonly key: string;
+  /** Its record until now. */
+  readonly was: R;
+  /** The record it gets, or `undefined` when it is over. */
+  readonly next: R | undefined;
+  /** A second look is out, and it may be over then: tell its page nothing yet. */
+  readonly waits: boolean;
+}
+
+/** One kind of subscription of a socket, each under a key (a row's id, a room), as a check reads and changes it. */
+export interface Checked<R extends Anchored> {
+  /** The socket's record of the subscription now, or `undefined` once it ended. */
+  readonly current: (key: string) => R | undefined;
+  /**
+   * Looks the subscriptions up: the new record of each that stays. One it
+   * leaves out is over, each of them after a lookup that failed. Never rejects.
+   */
+  readonly look: (records: ReadonlyMap<string, R>) => Promise<ReadonlyMap<string, R>>;
+  /** Applies the answers that count, before it returns; only what it sends may take longer. */
+  readonly apply: (answers: readonly Answer<R>[]) => void | Promise<void>;
+}
+
+/** Begins a check of the subscription recorded as `record`: its order, and the check's place in it. */
+function begin(record: object): { readonly order: Order; readonly turn: number } {
+  const order = ORDERS.get(record) ?? { begun: 0, answered: 0, second: 0 };
+  ORDERS.set(record, order);
+  order.begun += 1;
+  return { order, turn: order.begun };
+}
+
+/** True when `next` hangs on a row `was` did not, of a service with an access change since the first `since`. */
+function missed(hub: Hub, since: number, was: Anchored, next: Anchored): boolean {
+  const before = was.anchors ?? [];
+  const added = (next.anchors ?? []).filter((anchor) => !before.includes(anchor));
+  return added.length > 0 && hub.subscriptions.heardSince(since, added);
+}
+
+/**
+ * Checks a socket's subscriptions of one kind, looked up together, and
+ * applies the answers that count. A flush's changes wait for the flush
+ * before, but one another node broadcast, a reload of grants or a write an
+ * `onAccessChanged` listener makes waits for nothing, so checks of one
+ * subscription overlap, and may answer in another order than they began in. A
+ * check reads what is stored when it begins or later, and a change begins one
+ * of each subscription it finds, so the last one to begin is new enough:
+ *
+ * - An answer counts unless a check that began later has answered. None waits
+ *   for another, so one that never answers holds up nobody else's.
+ * - A change finds subscriptions by the rows they are recorded under. A check
+ *   that finds one on another row (a task that moved to another project)
+ *   records it there, and looks again when that row may have changed since
+ *   the check began. Its answer is in force at once, but it tells the page
+ *   nothing until the second look or a later check has answered: the
+ *   subscription may be over by then.
+ *
+ * A subscription that ended meanwhile, or that the client made anew, is left
+ * alone: a subscribe settles its own races (`race.ts`).
+ */
+export async function recheck<R extends Anchored>(
+  hub: Hub,
+  socket: QuickdrawServerSocket,
+  records: ReadonlyMap<string, R>,
+  kind: Checked<R>,
+): Promise<void> {
+  // Both before the lookup: what counts is when a check began.
+  const since = hub.subscriptions.accessChanges;
+  const turns = [...records].map(([key, record]) => ({ key, ...begin(record) }));
+  const found = await kind.look(records);
+  const answers: Answer<R>[] = [];
+  const again = new Map<string, R>();
+  for (const { key, order, turn } of socket.connected ? turns : []) {
+    const was = kind.current(key);
+    // Ended, made anew by the client, or answered by a check that began later.
+    if (was === undefined || ORDERS.get(was) !== order || order.answered > turn) {
+      continue;
+    }
+    order.answered = turn;
+    const next = found.get(key);
+    if (next !== undefined && missed(hub, since, was, next)) {
+      again.set(key, next);
+      // It begins below, in this tick.
+      order.second = order.begun + 1;
+    }
+    // Nobody needs the order any more once the last one to begin has answered.
+    if (next !== undefined && turn < order.begun) {
+      ORDERS.set(next, order);
+    }
+    answers.push({ key, was, next, waits: next !== undefined && turn < order.second });
+  }
+  const applied = kind.apply(answers);
+  await (again.size > 0 ? settleAll([applied, recheck(hub, socket, again, kind)]) : applied);
+}
+
+/** The rows `ids` that stay, each at the level and anchors it has now: none without a principal, or after a failed lookup. */
+async function lookRows(
   hub: Hub,
   socket: QuickdrawServerSocket,
   service: string,
-  entries: Entries,
-) {
+  ids: readonly string[],
+): Promise<Map<string, EntitySubscription>> {
   const { principal } = socket.data;
   const target = hub.registry.services.get(service);
+  const found = new Map<string, EntitySubscription>();
   if (principal === null || target === undefined) {
-    return undefined;
+    return found;
   }
-  const ids = entries.map((entry) => entry.id);
   try {
-    return await resolveAccess(hub, target, principal, ids);
+    const access = await resolveAccess(hub, target, principal, ids);
+    for (const id of ids) {
+      const level = subscriberLevel(access, id);
+      if (level !== undefined) {
+        found.set(id, { level, anchors: anchorsOf(access, service, id) });
+      }
+    }
   } catch (error) {
     hub.logger.error(
       "Resolving subscribers' access again failed; their subscriptions are revoked",
@@ -137,11 +275,11 @@ async function resolveAgain(
         error: describeError(error),
       },
     );
-    return undefined;
   }
+  return found;
 }
 
-/** Resolves one socket's subscriptions to one service again, and applies the new levels. */
+/** Checks one socket's subscriptions to one service, and applies the new levels. */
 async function reresolve(
   hub: Hub,
   socket: QuickdrawServerSocket,
@@ -149,24 +287,30 @@ async function reresolve(
   entries: Entries,
   trustLog: boolean,
 ): Promise<void> {
-  const access = await resolveAgain(hub, socket, service, entries);
-  const moved: string[] = [];
-  for (const { id, subscription } of entries) {
-    // Unsubscribed, subscribed again or resolved again meanwhile: that is newer than this.
-    if (!socket.connected || hub.subscriptions.get(socket, service, id) !== subscription) {
-      continue;
-    }
-    const level = access === undefined ? undefined : subscriberLevel(access, id);
-    if (access === undefined || level === undefined) {
-      revoke(hub, socket, { service, id }, trustLog);
-      continue;
-    }
-    hub.subscriptions.set(socket, service, id, { level, anchors: anchorsOf(access, service, id) });
-    if (seesOther(hub, service, level, subscription.level)) {
-      moved.push(id);
-    }
-  }
-  await resend(hub, socket, service, moved);
+  const records = new Map(entries.map(({ id, subscription }) => [id, subscription]));
+  await recheck(hub, socket, records, {
+    current: (id) => hub.subscriptions.get(socket, service, id),
+    look: async (asked) => await lookRows(hub, socket, service, [...asked.keys()]),
+    apply: async (answers) => {
+      const owed = new Map<string, EntitySubscription>();
+      for (const { key: id, was, next, waits } of answers) {
+        if (next === undefined) {
+          revoke(hub, socket, { service, id }, trustLog);
+          continue;
+        }
+        hub.subscriptions.set(socket, service, id, next);
+        // Against the record until now, not the one this check began with: another may have moved it.
+        const levels = new Set(OWED.get(was)).add(was.level);
+        if ([...levels].some((level) => seesOther(hub, service, next.level, level))) {
+          OWED.set(next, levels);
+          if (!waits) {
+            owed.set(id, next);
+          }
+        }
+      }
+      await resend(hub, socket, service, owed);
+    },
+  });
 }
 
 /**
@@ -280,7 +424,7 @@ export interface RevocationHook {
 export function createRevocation(hub: Hub, hooks: readonly RevocationHook[] = []): Revocation {
   return Object.freeze({
     async changed(change: BroadcastChange, remote: boolean): Promise<void> {
-      hub.subscriptions.accessChanges += 1;
+      hub.subscriptions.hear(change.service);
       const others =
         !remote && hub.io !== undefined && !hub.probe.local()
           ? broadcastChange(hub, withRowState(hub, change))
