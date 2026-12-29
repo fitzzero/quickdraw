@@ -414,7 +414,7 @@ export function buildService(
     channels: compileChannels(checked, definition.channels, data.kinds, fail),
     streams: compileStreams(
       checked,
-      { model: data.model, hasPolicy: data.access !== undefined },
+      { model: data.model, hasPolicy: data.access !== undefined, kinds: data.kinds },
       definition.streams,
       fail,
     ),

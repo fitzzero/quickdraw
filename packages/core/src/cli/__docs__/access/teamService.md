@@ -181,14 +181,15 @@ Feeds of items the server appends; a subscriber starts from the stream's seed.
 
 ### `feed`
 
-| Option   | Value                                            |
-| -------- | ------------------------------------------------ |
-| Item     | `string`                                         |
-| Scope    | one global feed                                  |
-| Seed     | computed by the service when a socket subscribes |
-| Volatile | no                                               |
-| Access   | `{ room: { prefix: "team:" } }`                  |
-| Checked  | in development only (`validate: "development"`)  |
+| Option          | Value                                            |
+| --------------- | ------------------------------------------------ |
+| Item            | `string`                                         |
+| Scope           | one global feed                                  |
+| Seed            | computed by the service when a socket subscribes |
+| Volatile        | no                                               |
+| Access          | `{ room: { prefix: "team:" } }`                  |
+| Principal kinds | `user`: every other kind is refused              |
+| Checked         | in development only (`validate: "development"`)  |
 
 ## Channels
 
@@ -196,10 +197,11 @@ Fire-and-forget messages from clients, dropped over the rate.
 
 ### `cursor`
 
-| Option   | Value                                                       |
-| -------- | ----------------------------------------------------------- |
-| Payload  | `{ x: number }`                                             |
-| Rate     | 30 a second per socket (default)                            |
-| Burst    | 60 (default)                                                |
-| Requires | the sending socket in the app room `lobby`                  |
-| Access   | `{ service: "Read" }`: a service-wide grant of Read or more |
+| Option          | Value                                                       |
+| --------------- | ----------------------------------------------------------- |
+| Payload         | `{ x: number }`                                             |
+| Rate            | 30 a second per socket (default)                            |
+| Burst           | 60 (default)                                                |
+| Requires        | the sending socket in the app room `lobby`                  |
+| Access          | `{ service: "Read" }`: a service-wide grant of Read or more |
+| Principal kinds | `agent`: every other kind is refused                        |

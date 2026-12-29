@@ -1,6 +1,6 @@
 // `snapshotAccessMatrix` (RFC 0003 section 13): who may call what, for every
-// method, entity subscribe and collection scope of an app's services and
-// every principal, recorded once in a file beside the test and compared on
+// method, entity subscribe and collection scope of an app's services, every
+// stream with `kinds` of its own, and every principal, recorded once in a file beside the test and compared on
 // every later run, so a changed cell fails until someone accepts it.
 // `describeAccessMatrix` pins hand-written cases of one service; a
 // migration, a policy refactor or a new principal kind wants the whole
@@ -16,7 +16,7 @@
 //   });
 //
 // Each principal, and an anonymous caller, runs in turn: every entity
-// subscribe and collection scope over a socket of its own, then every query,
+// subscribe, collection scope and such stream over a socket of its own, then every query,
 // then every mutation, in process, each with a real input: the app's
 // (`inputs`), or one made from the input's JSON Schema with the cell's row
 // where the method's access form reads it (`accessInputs.ts`). A mutation
@@ -97,7 +97,7 @@ export interface AccessSnapshotOptions<P, Fixture, Name extends string> {
    * The row each service's cells are about, by service name: a row id, or
    * named variants (`{ own: p1, other: p2 }`), each a row of its own in the
    * snapshot. It must name every service whose rows a method's form, an
-   * entity subscribe or a collection scope of the matrix reads.
+   * entity subscribe, a collection scope or a stream of the matrix reads.
    */
   readonly rows: (fixture: Fixture) => AccessRows;
   /**
@@ -135,6 +135,9 @@ export interface AccessSnapshotReport {
   readonly inconclusive: readonly string[];
 }
 
+/** The scope of a feed whose stream's form reads no row, on a service `rows` names none of. */
+const PLACEHOLDER_SCOPE = "scope";
+
 type MethodFunction = (input: unknown) => Promise<unknown>;
 
 /** The outcomes of a mutation the pipeline refused before its handler ran: no reset follows them. */
@@ -158,6 +161,7 @@ interface Run<P extends Principal, Fixture> {
   readonly methods: Cells;
   readonly subscriptions: Cells;
   readonly collections: Cells;
+  readonly streams: Cells;
   readonly inconclusive: string[];
 }
 
@@ -305,6 +309,25 @@ async function subscribeScopes<P extends Principal, Fixture>(
   }
 }
 
+/** Every stream feed of the matrix over `connection`, one `qd:stream:sub` each. */
+async function subscribeFeeds<P extends Principal, Fixture>(
+  run: Run<P, Fixture>,
+  connection: TestConnection,
+  name: string,
+): Promise<void> {
+  for (const row of run.plan.feeds) {
+    const id =
+      row.rowService === undefined ? undefined : rowIdOf(run.rows, row.rowService, row.variant);
+    const frame = {
+      s: row.service,
+      stream: row.stream,
+      ...(row.scoped && { scope: id ?? PLACEHOLDER_SCOPE }),
+    };
+    const reply: unknown = await emitWithAck(connection.socket, "qd:stream:sub", frame);
+    record(run.streams, row.key, name, outcomeOfReply(reply, "qd:stream:sub"));
+  }
+}
+
 /** The code a refused connection carries (its `connect_error` data), if it carries one. */
 function refusalCode(error: unknown): AccessOutcome | undefined {
   const data: unknown =
@@ -313,7 +336,7 @@ function refusalCode(error: unknown): AccessOutcome | undefined {
   return typeof code === "string" ? (code as AccessOutcome) : undefined;
 }
 
-/** Records `code` for every subscribe and scope of one principal: its socket was refused. */
+/** Records `code` for every subscribe, scope and feed of one principal: its socket was refused. */
 function refuseAll<P extends Principal, Fixture>(
   run: Run<P, Fixture>,
   name: string,
@@ -327,14 +350,18 @@ function refuseAll<P extends Principal, Fixture>(
   for (const row of run.plan.scopes) {
     record(run.collections, row.key, name, code);
   }
+  for (const row of run.plan.feeds) {
+    record(run.streams, row.key, name, code);
+  }
 }
 
-/** The subscribes and scopes of one principal, over a socket of its own. */
+/** The subscribes, scopes and feeds of one principal, over a socket of its own. */
 async function subscribeAll<P extends Principal, Fixture>(
   run: Run<P, Fixture>,
   name: string,
 ): Promise<void> {
-  if (run.plan.subscribes.length === 0 && run.plan.scopes.length === 0) {
+  const { subscribes, scopes, feeds } = run.plan;
+  if (subscribes.length + scopes.length + feeds.length === 0) {
     return;
   }
   let connection: TestConnection;
@@ -351,6 +378,7 @@ async function subscribeAll<P extends Principal, Fixture>(
   try {
     await subscribeEntities(run, connection, name);
     await subscribeScopes(run, connection, name);
+    await subscribeFeeds(run, connection, name);
   } finally {
     connection.close();
   }
@@ -375,6 +403,7 @@ function snapshotOf<P extends Principal, Fixture>(
     methods: rowsOf(run.methods),
     subscriptions: rowsOf(run.subscriptions),
     collections: rowsOf(run.collections),
+    ...(run.streams.size > 0 && { streams: rowsOf(run.streams) }),
     excluded: run.plan.excluded,
   };
 }
@@ -396,8 +425,8 @@ function checkOptions(options: unknown): void {
 /**
  * Records who may call what through `app` (from `createTestApp`): every
  * method of `services` (default: every service the app serves), each
- * entity subscribe (`qd:sub`) and each collection scope (`qd:col:sub`), as
- * every principal and anonymously, against the rows `reset` seeds, and
+ * entity subscribe (`qd:sub`), each collection scope (`qd:col:sub`) and
+ * each stream with `kinds` of its own (`qd:stream:sub`), as every principal and anonymously, against the rows `reset` seeds, and
  * compares the matrix with the snapshot file beside the test
  * (`__access__/<test file>.json`, keys sorted: commit it).
  *
@@ -448,6 +477,7 @@ export async function snapshotAccessMatrix<
     methods: new Map(),
     subscriptions: new Map(),
     collections: new Map(),
+    streams: new Map(),
     inconclusive: [],
   };
   for (const name of principals.keys()) {

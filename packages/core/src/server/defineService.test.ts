@@ -606,6 +606,42 @@ describe("principal kinds", () => {
   });
 });
 
+describe("a stream's and a channel's kinds", () => {
+  const live = defineContract("liveService", {
+    methods: {},
+    streams: {
+      asks: { item: z.string(), access: "authenticated" },
+      ticks: { item: z.number(), access: "public" },
+    },
+    channels: { wave: { payload: z.string(), requires: { room: "lobby" } } },
+  });
+  const app = initQuickdraw<{ principal: AppPrincipal }>({ kinds: ["user", "agent"] });
+  const define = (kinds: { stream?: unknown; ticks?: unknown; channel?: unknown }) =>
+    (app.defineService as unknown as (contract: unknown, definition: unknown) => AnyService)(live, {
+      methods: {},
+      streams: { asks: { kinds: kinds.stream }, ticks: { kinds: kinds.ticks } },
+      channels: { wave: { kinds: kinds.channel, handler: () => undefined } },
+    });
+
+  it("are their own, else their service's", () => {
+    const service = define({ stream: ["user"], channel: ["agent"] });
+    expect(service.streams.get("asks")?.kinds).toEqual(["user"]);
+    expect(service.streams.get("ticks")?.kinds).toEqual(["user", "agent"]);
+    expect([...(service.channels.get("wave")?.kinds ?? [])]).toEqual(["agent"]);
+    expect([...(define({}).channels.get("wave")?.kinds ?? [])]).toEqual(["user", "agent"]);
+  });
+
+  it("only narrow their service's, and a public stream takes none", () => {
+    const wider = `kinds may only narrow the kinds its service admits (user, agent), and "runner" is not one of them`;
+    expect(() => define({ stream: ["runner"] })).toThrow(`streams.asks: ${wider}`);
+    expect(() => define({ channel: ["runner"] })).toThrow(`channel "wave": ${wider}`);
+    expect(() => define({ stream: [] })).toThrow("streams.asks: kinds must be a non-empty list");
+    expect(() => define({ ticks: ["user"] })).toThrow(
+      'streams.ticks: the stream is "public", so kinds cannot narrow who may subscribe',
+    );
+  });
+});
+
 describe("createRegistry", () => {
   const empty = defineContract("emptyService", {
     methods: { ping: query({ input: z.undefined(), output: z.literal("pong") }) },

@@ -829,7 +829,13 @@ export const taskService = qd.defineService(task, {
   `"public"` method takes no `kinds` of its own: a refused caller would call
   it signed out. A service's list also holds for its entity, collection,
   topic and stream subscriptions, and its channels drop the messages of
-  other kinds.
+  other kinds. One stream or channel narrows it further with `kinds` of its
+  own: `streams: { requests: { kinds: ["user"] } }`, and
+  `channels: { answer: { kinds: ["user"], handler } }`. A `"public"` stream
+  takes none, and in a stream open to an app room, the method that joins the
+  room says whether a signed-out socket gets in. A collection has no list of
+  its own: its rows also go out by `qd:sub`, which only the service's list
+  guards.
 - `initQuickdraw({ defaultKinds })` is what a service without `kinds`
   takes, within the app's `kinds`; it is `kinds` when left out. An app
   with machine credentials admits them in `kinds` and leaves them out of
@@ -3477,7 +3483,7 @@ export function TaskRoom({
   node's sockets: count with `subscribers`.
   A host-served stream's handle refuses it, as it refuses `push`: only the
   host's client knows who subscribes.
-- A service's `streams: { <name>: { seed, validate } }` (type
+- A service's `streams: { <name>: { seed, kinds, validate } }` (type
   `StreamImplementation`) computes a stream's seed per subscriber, `seed: (scope, ctx) => items` (the current state,
   where the items that follow are deltas; on whichever node the subscriber
   is on, under its principal, in the tick it joins the feed; a contract
@@ -4682,7 +4688,9 @@ give the matrix a principal of each kind it refuses.
 `snapshotAccessMatrix(app, { principals, reset, rows })` records the whole
 matrix instead of chosen cases: every method of the app's services (or of
 `services`), each entity subscribe (`qd:sub`) and each collection scope
-(`qd:col:sub`), as every principal and anonymously. The first run writes the
+(`qd:col:sub`), as every principal and anonymously. A stream that declares
+`kinds` of its own is in it too (`qd:stream:sub`), unless an app room decides
+who may subscribe: the matrix joins none. The first run writes the
 outcomes to `__access__/<test file>.json` beside the test, and every later
 run compares its matrix with that file, so each changed cell is a decision
 someone made. Commit the file. Use it to pin a service's table, and before

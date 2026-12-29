@@ -112,6 +112,17 @@ places of that change in an app, or makes the edit.
   and the traces have each call's whole time either way, and `stallWatchdog`
   still warns of a handler that blocks the process. A log filter for such a
   method can go.
+- **A stream and a channel say which kinds of principal they're for.** `kinds`
+  in `defineService`'s `streams: { requests: { kinds: ["user"] } }` and
+  `channels: { answer: { kinds: ["user"], handler } }` narrows the service's
+  list, by the rules a method's `kinds` has. An agent's token that subscribes
+  gets `FORBIDDEN` before the stream's `access` is asked, whatever its grants,
+  and its messages on such a channel are dropped. A check of
+  `ctx.principal.kind` in a stream's `seed` can go. An access snapshot
+  (`snapshotAccessMatrix`) gets a row for a stream as soon as it declares
+  `kinds`, but not for one that is open to an app room, and `quickdraw-docs
+--services` names the kinds. Without `kinds`, the service's list holds, and
+  snapshots and pages are as before.
 
 ### Fixed
 

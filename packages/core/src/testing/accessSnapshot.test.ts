@@ -428,6 +428,68 @@ describe("snapshotAccessMatrix", { timeout: 30_000 }, () => {
     expect(message).toContain("  principal bo: kind user → kind agent");
   });
 
+  it("has a row for a stream once it declares kinds, and shows who they keep out", async () => {
+    const doorContract = defineContract("doorService", {
+      methods: {},
+      streams: {
+        knocks: {
+          item: z.string(),
+          scope: "projectId",
+          access: { scope: "Read", of: projectContract },
+        },
+        visits: { item: z.string(), access: "authenticated" },
+        rings: { item: z.string(), access: { room: "hall" } },
+      },
+    });
+    const define = (kinds?: string[]) =>
+      qd.defineService(doorContract, {
+        model: "project",
+        methods: {},
+        ...(kinds !== undefined && {
+          streams: { knocks: { kinds }, visits: { kinds }, rings: { kinds } },
+        }),
+      });
+    const callers = {
+      ...matrix,
+      principals: (board: Fixture) => ({
+        ada: { userId: board.ada, kind: "user" },
+        agent: { userId: board.ada, kind: "agent" },
+        ed: { userId: board.ed, kind: "user" },
+      }),
+    };
+    const run = async (kinds?: string[]) => {
+      const service = define(kinds);
+      const app = await start([projectService, service]);
+      return await snapshotAccessMatrix(app, { ...callers, rows: rowsOfP1, services: [service] });
+    };
+    const rowsOfP1 = (board: Fixture) => ({ projectService: board.p1 });
+    // Without kinds of its own no stream is in the file, as before there were any.
+    await run();
+    expect(stored()).not.toHaveProperty("streams");
+    expect((await run(["user", "agent"])).change).toBe("updated");
+    const closed = await failure(run(["user"]));
+    expect(closed).toContain("2 cells differ");
+    expect(closed).toContain(
+      "  qd:stream:sub doorService.knocks as agent: ok → FORBIDDEN (closes access)",
+    );
+    vi.stubEnv("QD_UPDATE_ACCESS_SNAPSHOT", "1");
+    await run(["user"]);
+    expect(stored().streams).toEqual({
+      "doorService.knocks": {
+        ada: "ok",
+        agent: "FORBIDDEN",
+        ed: "FORBIDDEN",
+        anonymous: "UNAUTHENTICATED",
+      },
+      "doorService.visits": {
+        ada: "ok",
+        agent: "FORBIDDEN",
+        ed: "ok",
+        anonymous: "UNAUTHENTICATED",
+      },
+    });
+  });
+
   it("writes added and removed cells locally, and fails on them, or on a missing file, under CI", async () => {
     const tasks = defineTasks();
     const app = await start([projectService, tasks, memberService]);

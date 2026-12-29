@@ -2,8 +2,8 @@
 // matrix is compared with the stored one: the cells whose outcome changed
 // (each marked when it opens or closes access), the principals whose kind
 // changed, and the rows, principals and cells only one side has. A row of a
-// section is one method, entity subscribe or collection scope (with its row
-// variant), and holds one outcome per principal.
+// section is one method, entity subscribe, collection scope or stream feed
+// (with its row variant), and holds one outcome per principal.
 
 import type { ErrorCode } from "../protocol/errors";
 
@@ -16,7 +16,7 @@ export type AccessOutcome = "ok" | ErrorCode;
  */
 export type AccessSnapshotPrincipal = { readonly kind: string | null } | null;
 
-/** One row of the matrix (a method, subscribe or scope, with its row variant): an outcome per principal. */
+/** One row of the matrix (a method, subscribe, scope or feed, with its row variant): an outcome per principal. */
 export type AccessSnapshotRow = Readonly<Record<string, AccessOutcome>>;
 
 /** The contents of an access snapshot file. */
@@ -30,12 +30,17 @@ export interface AccessSnapshot {
   readonly subscriptions: Readonly<Record<string, AccessSnapshotRow>>;
   /** Collection scopes (`qd:col:sub`): `<service>.<collection>`, plus ` (<variant>)` (`(self)` for a `"self"` scope). */
   readonly collections: Readonly<Record<string, AccessSnapshotRow>>;
+  /**
+   * Stream feeds (`qd:stream:sub`): `<service>.<stream>`, plus ` (<variant>)`,
+   * for the streams that declare `kinds` of their own. Absent without one.
+   */
+  readonly streams?: Readonly<Record<string, AccessSnapshotRow>>;
   /** The methods left out with `exclude`, as `<service>.<method>`. */
   readonly excluded: readonly string[];
 }
 
 /** The sections of a snapshot that hold cells. */
-export const ACCESS_SECTIONS = ["methods", "subscriptions", "collections"] as const;
+export const ACCESS_SECTIONS = ["methods", "subscriptions", "collections", "streams"] as const;
 
 /** A section of a snapshot that holds cells. */
 export type AccessSection = (typeof ACCESS_SECTIONS)[number];
@@ -45,6 +50,7 @@ const SECTION_PREFIX: Readonly<Record<AccessSection, string>> = Object.freeze({
   methods: "",
   subscriptions: "qd:sub ",
   collections: "qd:col:sub ",
+  streams: "qd:stream:sub ",
 });
 
 /** One cell that differs between the stored snapshot and the run. */
@@ -138,13 +144,14 @@ export function compareAccessSnapshots(
   const rowsAdded: string[] = [];
   const rowsRemoved: string[] = [];
   for (const section of ACCESS_SECTIONS) {
-    const rowsBefore = new Set(Object.keys(before[section]));
-    const rowsAfter = new Set(Object.keys(after[section]));
+    const [was, is] = [before[section] ?? {}, after[section] ?? {}];
+    const rowsBefore = new Set(Object.keys(was));
+    const rowsAfter = new Set(Object.keys(is));
     const prefix = SECTION_PREFIX[section];
     rowsAdded.push(...only(rowsAfter, rowsBefore).map((row) => prefix + row));
     rowsRemoved.push(...only(rowsBefore, rowsAfter).map((row) => prefix + row));
     for (const row of [...rowsAfter].filter((key) => rowsBefore.has(key)).sort()) {
-      const sides = { before: before[section][row] ?? {}, after: after[section][row] ?? {} };
+      const sides = { before: was[row] ?? {}, after: is[row] ?? {} };
       differing.push(...compareRow(section, row, sides, shared));
     }
   }

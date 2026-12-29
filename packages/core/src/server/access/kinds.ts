@@ -3,8 +3,8 @@
 // service's methods and subscribe to its live data. `kinds` sits beside
 // `access`, never inside a form, at three levels that only narrow:
 // `initQuickdraw({ kinds })` for every service the instance defines,
-// `defineService(contract, { kinds })` within it, and a method's `kinds`
-// within its service's. A level that declares none takes the list above it;
+// `defineService(contract, { kinds })` within it, and a method's, a stream's
+// or a channel's `kinds` within its service's. A level that declares none takes the list above it;
 // `undefined` all the way up admits every kind.
 //
 // The check runs before the access form and outside the access engine, so an
@@ -13,13 +13,14 @@
 // someone's Admin is exactly what it stops. A principal without a kind, or of
 // a kind the list does not name, gets `FORBIDDEN`. An anonymous caller
 // passes, and the form decides, as it always did (`UNAUTHENTICATED` where it
-// needs a principal); that is why a `"public"` method may not declare kinds
-// of its own: a caller of a refused kind would call it signed out.
+// needs a principal); that is why a `"public"` method or stream may not declare
+// kinds of its own: a caller of a refused kind would call it signed out.
 //
 // Calls check their method's list in the pipeline, whatever the transport.
 // `qd:sub`, `qd:col:sub`, `qd:watch` and `qd:stream:sub` check their
-// service's list, and a channel drops the message of a socket of another
-// kind, against a set made when the service is defined. A socket's kind is
+// service's list, `qd:stream:sub` its stream's too, and a channel drops the
+// message of a socket of another kind, against a set made when the service is
+// defined. A socket's kind is
 // set at its handshake and grant pushes keep it, so nothing is ever revoked
 // for a kind.
 
