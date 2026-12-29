@@ -4030,6 +4030,9 @@ const picker = new URL(started.headers.get("location") ?? ""); // here: \`new UR
 const header = started.headers.get("Location");
 const again = new URL(header); // here
 const right = new URL(header, url);
+await fetch(chosen.headers.get("location"), { redirect: "manual" }); // here: \`fetch\` of a redirect
+await fetch(new URL(chosen.headers.get("location"), url));
+await fetch(right);
 expect(header).toMatch(/^http:\\/\\/localhost:\\d+\\/auth\\/mock\\/provider\\/authorize\\?/u); // here: expects the API's address
 expect(header).toMatch(/^\\/auth\\/mock\\/provider\\/authorize\\?/u);
 expect(picker.origin + picker.pathname).toBe(\`\${url}/auth/mock/provider/authorize\`); // here
