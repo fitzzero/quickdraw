@@ -13,7 +13,9 @@
 //    the change log on): join the scope's room, then answer the buffered
 //    deltas since `since` when the buffer covers it. Joining first means a
 //    change recorded after the buffer is read reaches the socket as a frame;
-// 5. otherwise read the first page, then join;
+// 5. otherwise read the first page, then join. Either way the socket joins
+//    once access stood still: what changed while the subscribe ran is settled
+//    first, as in step 6, so no frame reaches it of a scope it lost;
 // 6. settle the races: an access change while the subscribe ran (or a
 //    replaced principal: new grants) authorizes again, with the socket's
 //    principal as it is then, never the one the subscribe began with (the
@@ -26,7 +28,8 @@
 //    and is read again for the principal last authorized. Then, while access
 //    keeps changing, the scope is authorized again, at most `MAX_RECHECKS`
 //    times, and refused when its anchors were still moving. A subscription
-//    the subscribe recorded and revocation ended meanwhile is `FORBIDDEN`.
+//    the subscribe recorded and revocation ended meanwhile is `FORBIDDEN`,
+//    also one revocation, or another subscribe, had recorded anew before.
 //
 // Every page of a self scope on a service with a policy, cursor pages too,
 // is filtered by that policy for the subscriber (`selfAccess.ts`).
@@ -69,8 +72,14 @@ interface Attempt {
   checkedAt: number;
   /** How often the socket had unsubscribed from the scope when the subscribe began. */
   readonly unsubscribes: number;
+  /** The rows the scope's access is derived from, when the subscribe last authorized it. */
+  anchors: readonly string[];
   /** The subscription this subscribe recorded, while it manages it. */
   record: ScopeSubscription | undefined;
+  /** Whether someone else recorded the subscription anew since: theirs to change. */
+  taken: boolean;
+  /** How often `settleAccess` authorized the scope again so far. */
+  rounds: number;
   /** Whether the last recheck gave the scope new anchors. */
   moving: boolean;
 }
@@ -96,8 +105,8 @@ function isOwn(attempt: Attempt): boolean {
 }
 
 /** Joins the scope's room, unless the socket has gone or the client unsubscribed meanwhile. */
-function join(attempt: Attempt, anchors: readonly string[]): void {
-  const { hub, socket, request, room } = attempt;
+function join(attempt: Attempt): void {
+  const { hub, socket, request, room, anchors } = attempt;
   if (
     !socket.connected ||
     hub.collections.scopes.unsubscribes(socket, room) !== attempt.unsubscribes
@@ -122,14 +131,16 @@ function leave(attempt: Attempt): void {
 /**
  * The subscription this subscribe recorded is no longer the socket's: ended
  * by revocation (or a disconnect), which is `FORBIDDEN` unless the client
- * unsubscribed, or replaced by a newer authorization, which stands.
+ * unsubscribed, or replaced by a newer authorization, which stands for as
+ * long as nobody ends it before the answer goes out.
  */
 function releaseTaken(attempt: Attempt): void {
-  if (attempt.record === undefined || isOwn(attempt)) {
+  if ((attempt.record === undefined && !attempt.taken) || isOwn(attempt)) {
     return;
   }
   const { hub, socket, room } = attempt;
   attempt.record = undefined;
+  attempt.taken = true;
   const ended = hub.collections.scopes.get(socket, room) === undefined;
   if (ended && hub.collections.scopes.unsubscribes(socket, room) === attempt.unsubscribes) {
     throw forbidden();
@@ -170,6 +181,7 @@ async function recheckAccess(attempt: Attempt): Promise<void> {
     leave(attempt);
     throw forbidden();
   }
+  attempt.anchors = anchors;
   releaseTaken(attempt);
   const { record } = attempt;
   if (record !== undefined && !sameAnchors(record.anchors, anchors)) {
@@ -180,11 +192,16 @@ async function recheckAccess(attempt: Attempt): Promise<void> {
   }
 }
 
-/** Step 6, once the reads are done: authorize again while access keeps changing, at most `MAX_RECHECKS` times. */
-async function settleRaces(attempt: Attempt): Promise<void> {
-  for (let round = 0; round < MAX_RECHECKS && accessMoved(attempt); round += 1) {
+/** Authorizes again while access keeps changing, at most `MAX_RECHECKS` times in one subscribe. */
+async function settleAccess(attempt: Attempt): Promise<void> {
+  for (; attempt.rounds < MAX_RECHECKS && accessMoved(attempt); attempt.rounds += 1) {
     await recheckAccess(attempt);
   }
+}
+
+/** Step 6, once the reads are done. */
+async function settleRaces(attempt: Attempt): Promise<void> {
+  await settleAccess(attempt);
   if (accessMoved(attempt) && attempt.moving) {
     // Access changed during the last check too, and the scope's anchors moved: they may have missed it.
     leave(attempt);
@@ -270,14 +287,12 @@ async function rereadAt(
 }
 
 /** Steps 4 to 6. */
-async function answer(
-  attempt: Attempt,
-  anchors: readonly string[],
-): Promise<CollectionSubscribeReply> {
+async function answer(attempt: Attempt): Promise<CollectionSubscribeReply> {
   const { hub, request, room } = attempt;
   const group = groupOf(request.s, request.c);
   if (request.since !== undefined && usableChangeLog(hub) !== undefined) {
-    join(attempt, anchors);
+    await settleAccess(attempt);
+    join(attempt);
     const replay = hub.collections.buffer.since(room, request.since, group);
     if (replay !== undefined) {
       await recheckAccess(attempt);
@@ -292,9 +307,11 @@ async function answer(
   const claimed = pageRev(attempt);
   const rev = typeof claimed === "number" ? claimed : await claimed;
   let page = await pageOf(attempt, rev);
-  join(attempt, anchors);
+  await settleAccess(attempt);
+  join(attempt);
   await recheckAccess(attempt);
-  const again = attempt.record === undefined ? undefined : await rereadAt(attempt, rev, under);
+  const joined = attempt.record !== undefined || attempt.taken;
+  const again = joined ? await rereadAt(attempt, rev, under) : undefined;
   if (again !== undefined) {
     page = await pageOf(attempt, again);
   }
@@ -336,7 +353,10 @@ export async function subscribeScope(
     room,
     checkedAt: hub.subscriptions.accessChanges,
     unsubscribes: hub.collections.scopes.begin(socket, room),
+    anchors: [],
     record: undefined,
+    taken: false,
+    rounds: 0,
     moving: false,
   };
   try {
@@ -344,10 +364,11 @@ export async function subscribeScope(
     if (anchors === undefined) {
       throw forbidden();
     }
+    attempt.anchors = anchors;
     if (request.cursor !== undefined) {
       return await pageOf(attempt, await pageRev(attempt));
     }
-    return await answer(attempt, anchors);
+    return await answer(attempt);
   } catch (error) {
     leave(attempt);
     throw error;

@@ -19,7 +19,8 @@
 //   the same guarantee; one that returns a promise may also see items pushed
 //   while it runs, which then arrive both ways. What it returns is checked
 //   against the item schema, and what it throws (or a mismatch) answers the
-//   subscribe and takes the socket out of the feed.
+//   subscribe and takes the socket out of the feed. A feed that was revoked
+//   while it ran is answered `FORBIDDEN`.
 // - An unsubscribe that arrives while a subscribe of the same feed is being
 //   authorized stops it from joining. A subscribe that did not join is
 //   answered `{ ok: true, seed: [] }`: nobody reads that seed.
@@ -192,9 +193,18 @@ export async function subscribeFeed(
         () => withdrawn(state, socket, target, unsubscribes),
       );
     }
+    if (held === undefined) {
+      return { ok: true, seed: [] };
+    }
+    // The tick the socket joined the feed's room.
+    const reply = await seedOf(state, socket, target, held);
+    // Revocation may have ended the feed while the service computed the seed.
+    enterSettled(
+      () => state.index.get(socket, room),
+      () => withdrawn(state, socket, target, unsubscribes),
+    );
+    return reply;
   } finally {
     state.pending.end(socket, [room]);
   }
-  // The tick the socket joined the feed's room.
-  return held === undefined ? { ok: true, seed: [] } : await seedOf(state, socket, target, held);
 }

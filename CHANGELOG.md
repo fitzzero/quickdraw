@@ -191,6 +191,12 @@ places of that change in an app, or makes the edit.
   moment. Without an overlap a change costs the lookups it did. Only what moved
   to another parent, such as a task to another project, is looked up once more
   when access to such parents changed meanwhile.
+- **A subscribe answers with what holds when it answers.** Access that changes
+  while a row, a list or a stream's computed seed is on its way to a page counts
+  for the answer: the page gets the fields of the level it has then, or
+  `FORBIDDEN`, and enters a row's or a list's room at that level. That holds for a
+  page that asks for a row twice, or lets go of it meanwhile, and in a cluster.
+  A subscribe that no change overlaps costs the reads it did.
 
 ## [5.3.0] - 2026-12-26
 
