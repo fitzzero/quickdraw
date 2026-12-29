@@ -19,9 +19,9 @@ places of that change in an app, or makes the edit.
 ### Client
 
 - **An app without React has rooms and queries too, on `./client/core`.** Each
-  function takes the live store and a target typed by its contract, calls a
-  listener with what the hook would return, and gives back something with
-  `release()`. Both run the same code.
+  function takes the live store and a target typed by its contract, and runs
+  the hook's own code. What shows something calls a listener with what the hook
+  would return, until `release()`.
   - `holdQuery(live, { contract, method, input }, listener)` is `useQuery` with
     the contract's `watch`: it asks again when what the query watches changes,
     when the user's grants do and after a lost connection, one question at a

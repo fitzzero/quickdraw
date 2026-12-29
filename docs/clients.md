@@ -36,12 +36,11 @@ or a worker installs only `socket.io-client`; it also holds peer links,
 host mode and the auth helpers, and `./client` re-exports all of it.
 
 What the hooks do, that entry does without React, typed from the same
-contracts and through the same code. `liveStoreOf(connection)`, made before
-`connection.open()`, is the connection's live store. The functions below take
-it and a target, `holdEntity(live, { contract, id }, listener)` for example;
-they call the listener with what the hook would return, first once they have
-returned and then whenever that changes, and hand back something with
-`release()`.
+contracts and through the same code. `callMethod` takes the connection. The
+others take its live store, `liveStoreOf(connection)`, made before
+`connection.open()`, and a target: `holdEntity(live, { contract, id },
+listener)`. A listener gets what the hook would return, first once the
+function has returned and then whenever that changes, until `release()`.
 
 | To                                                    | With React                                | Without React                                           |
 | ----------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
