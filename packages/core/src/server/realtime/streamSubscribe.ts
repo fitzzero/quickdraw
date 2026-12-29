@@ -59,7 +59,7 @@ export interface StreamState {
   readonly pending: PendingKeys;
 }
 
-/** A subscribe recorded: its record, what it settles against, and the unsubscribes when it began. */
+/** A subscribe recorded: its record, what it settles against, and the unsubscribes when it was asked for. */
 interface Held {
   readonly own: StreamSubscription;
   readonly start: RaceStart;
@@ -92,7 +92,7 @@ function holdFeed(
   return own;
 }
 
-/** True when the client unsubscribed from the feed since the subscribe began, or the socket went. */
+/** True when the client unsubscribed from the feed since it asked for it, or the socket went. */
 function withdrawn(
   state: StreamState,
   socket: QuickdrawServerSocket,
@@ -169,42 +169,39 @@ async function seedOf(
  * Answers one `qd:stream:sub` of `target` (the module header). Rejects with
  * the authorization's refusal, `FORBIDDEN` for one that lost access while
  * it was answered, `CONFLICT` past the socket's feeds, or what a computed
- * seed throws.
+ * seed throws. `unsubscribes` is how often the client had unsubscribed from
+ * the feed when it asked.
  */
 export async function subscribeFeed(
   state: StreamState,
   socket: QuickdrawServerSocket,
   target: StreamTarget,
+  unsubscribes: number,
 ): Promise<SeedReply> {
   const { room } = target;
-  const unsubscribes = state.pending.begin(socket, [room]).get(room) ?? 0;
   const start = raceStart(state.hub, socket);
   let held: StreamSubscription | undefined;
-  try {
-    await authorizeStream(state.hub, socket, target);
-    const anchors = await streamAnchors(state.hub, socket, target);
-    held = holdFeed(state, socket, target, [anchors, unsubscribes]);
-    if (held !== undefined && raceMoved(state.hub, socket, start)) {
-      held = await settleFeed(state, socket, target, { own: held, start, unsubscribes });
-    }
-    if (held !== undefined) {
-      held = enterSettled(
-        () => state.index.join(socket, room),
-        () => withdrawn(state, socket, target, unsubscribes),
-      );
-    }
-    if (held === undefined) {
-      return { ok: true, seed: [] };
-    }
-    // The tick the socket joined the feed's room.
-    const reply = await seedOf(state, socket, target, held);
-    // Revocation may have ended the feed while the service computed the seed.
-    enterSettled(
-      () => state.index.get(socket, room),
+  await authorizeStream(state.hub, socket, target);
+  const anchors = await streamAnchors(state.hub, socket, target);
+  held = holdFeed(state, socket, target, [anchors, unsubscribes]);
+  if (held !== undefined && raceMoved(state.hub, socket, start)) {
+    held = await settleFeed(state, socket, target, { own: held, start, unsubscribes });
+  }
+  if (held !== undefined) {
+    held = enterSettled(
+      () => state.index.join(socket, room),
       () => withdrawn(state, socket, target, unsubscribes),
     );
-    return reply;
-  } finally {
-    state.pending.end(socket, [room]);
   }
+  if (held === undefined) {
+    return { ok: true, seed: [] };
+  }
+  // The tick the socket joined the feed's room.
+  const reply = await seedOf(state, socket, target, held);
+  // Revocation may have ended the feed while the service computed the seed.
+  enterSettled(
+    () => state.index.get(socket, room),
+    () => withdrawn(state, socket, target, unsubscribes),
+  );
+  return reply;
 }

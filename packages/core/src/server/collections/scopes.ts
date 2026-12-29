@@ -180,7 +180,7 @@ export class ScopeIndex {
     return previous;
   }
 
-  /** A `qd:col:sub` of the scope begins; returns how often it was unsubscribed from so far. */
+  /** A `qd:col:sub` of the scope arrived; returns how often it was unsubscribed from so far. */
   begin(socket: QuickdrawServerSocket, room: string): number {
     return this.#pending.begin(socket, [room]).get(room) ?? 0;
   }

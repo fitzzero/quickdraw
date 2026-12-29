@@ -78,6 +78,12 @@ export interface SubscribeRequest {
   readonly held: ReadonlyMap<string, Revision>;
 }
 
+/** A `qd:sub` whose turn came. */
+interface SubscribeAsk extends SubscribeRequest {
+  /** Per id, how often the socket had unsubscribed from it when the frame arrived. */
+  readonly unsubscribes: ReadonlyMap<string, number>;
+}
+
 /** One answered id: its level and anchors, the row read (none for "not modified", or not read yet), and the revision. */
 interface Answer {
   readonly access: EntitySubscription;
@@ -95,7 +101,7 @@ interface Batch {
   checkedAt: number;
   /** The socket's principal when the batch last resolved access. */
   resolvedWith: QuickdrawServerSocket["data"]["principal"];
-  /** Per id, how often the socket had unsubscribed from it when the batch began. */
+  /** Per id, how often the socket had unsubscribed from it when the batch's frame arrived. */
   readonly unsubscribes: ReadonlyMap<string, number>;
   /** Per id, the socket's subscription when the batch began, if it had one. */
   readonly before: ReadonlyMap<string, EntitySubscription | undefined>;
@@ -158,7 +164,7 @@ function isOwn(batch: Batch, id: string): boolean {
 /**
  * True once the batch may not put the socket in the row's room any more: the
  * socket is gone (indexed after its disconnect, it would stay in the index
- * forever), or the client unsubscribed from the row since the batch began.
+ * forever), or the client unsubscribed from the row since it asked.
  */
 function withdrawn(batch: Batch, id: string): boolean {
   const { hub, socket, target } = batch;
@@ -533,7 +539,7 @@ export async function subscribe(
   hub: Hub,
   socket: QuickdrawServerSocket,
   target: LiveService,
-  request: SubscribeRequest,
+  request: SubscribeAsk,
 ): Promise<EntityResult[]> {
   const { principal } = socket.data;
   if (principal === null) {
@@ -549,7 +555,7 @@ export async function subscribe(
     principal,
     checkedAt: hub.subscriptions.accessChanges,
     resolvedWith: principal,
-    unsubscribes: hub.subscriptions.begin(socket, service, request.ids),
+    unsubscribes: request.unsubscribes,
     before: new Map(request.ids.map((id) => [id, hub.subscriptions.get(socket, service, id)])),
     denied: new Set(),
     refused: new Set(),
@@ -570,7 +576,6 @@ export async function subscribe(
     throw error;
   } finally {
     batch.answered();
-    hub.subscriptions.end(socket, service, request.ids);
   }
   return request.ids.map((id) => resultOf(batch, id));
 }

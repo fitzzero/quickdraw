@@ -58,6 +58,12 @@ import { readPage } from "./snapshot";
 
 export type { ScopeRequest } from "./scopes";
 
+/** A `qd:col:sub` whose turn came. */
+interface ScopeAsk extends ScopeRequest {
+  /** How often the socket had unsubscribed from the scope when the frame arrived. */
+  readonly unsubscribes: number;
+}
+
 interface Attempt {
   readonly hub: CollectionHub;
   readonly storage: NonNullable<CollectionHub["storage"]>;
@@ -71,7 +77,7 @@ interface Attempt {
   readonly room: string;
   /** The access changes the process had seen when the subscribe last authorized the scope. */
   checkedAt: number;
-  /** How often the socket had unsubscribed from the scope when the subscribe began. */
+  /** How often the socket had unsubscribed from the scope when the subscribe's frame arrived. */
   readonly unsubscribes: number;
   /** The rows the scope's access is derived from, when the subscribe last authorized it. */
   anchors: readonly string[];
@@ -358,7 +364,7 @@ export async function subscribeScope(
   hub: CollectionHub,
   socket: QuickdrawServerSocket,
   collection: BoundCollection,
-  request: ScopeRequest,
+  request: ScopeAsk,
 ): Promise<CollectionSubscribeReply> {
   const { principal } = socket.data;
   const { storage } = hub;
@@ -380,7 +386,7 @@ export async function subscribeScope(
     request,
     room,
     checkedAt: hub.subscriptions.accessChanges,
-    unsubscribes: hub.collections.scopes.begin(socket, room),
+    unsubscribes: request.unsubscribes,
     anchors: [],
     record: undefined,
     taken: false,
@@ -400,7 +406,5 @@ export async function subscribeScope(
   } catch (error) {
     leave(attempt);
     throw error;
-  } finally {
-    hub.collections.scopes.end(socket, room);
   }
 }

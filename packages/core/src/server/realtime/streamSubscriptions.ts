@@ -10,7 +10,7 @@
 // from joining it; Socket.IO empties a socket's rooms when it disconnects.
 
 import { CLIENT_EVENTS } from "../../contract/names";
-import { answerEvent, answerNow, onDisconnect } from "../emit/answer";
+import { answerEvent, answerNow, onDisconnect, takeAsk } from "../emit/answer";
 import type { Hub } from "../emit/hub";
 import { PendingKeys } from "../emit/pending";
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
@@ -43,12 +43,17 @@ export function streamSubscriptions(
 ): (socket: QuickdrawServerSocket, context: SocketContext) => void {
   const state: StreamState = { hub, seeds, index, pending: new PendingKeys() };
   return (socket, context) => {
-    answerEvent(
-      socket,
-      context,
-      CLIENT_EVENTS.streamSub,
-      async (frame) =>
-        await subscribeFeed(state, socket, streamTarget(hub, frame, CLIENT_EVENTS.streamSub)),
+    answerEvent(socket, context, CLIENT_EVENTS.streamSub, (frame) =>
+      takeAsk(
+        () => streamTarget(hub, frame, CLIENT_EVENTS.streamSub),
+        {
+          begin: ({ room }) => state.pending.begin(socket, [room]).get(room) ?? 0,
+          end: ({ room }) => {
+            state.pending.end(socket, [room]);
+          },
+        },
+        async (target, unsubscribes) => await subscribeFeed(state, socket, target, unsubscribes),
+      ),
     );
     socket.on(CLIENT_EVENTS.streamUnsub, (frame: unknown, ack: unknown) => {
       answerNow(socket, context, CLIENT_EVENTS.streamUnsub, ack, () =>

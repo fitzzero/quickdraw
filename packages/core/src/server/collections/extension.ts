@@ -23,7 +23,7 @@
 
 import { CLIENT_EVENTS } from "../../contract/names";
 import { checkKind } from "../access/kinds";
-import { answerEvent, answerNow, onDisconnect } from "../emit/answer";
+import { answerEvent, answerNow, onDisconnect, takeAsk, type Ask } from "../emit/answer";
 import type { CollectionReadRecorder } from "../pipeline/metrics";
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
 import type { CollectionHub } from "./bind";
@@ -35,6 +35,7 @@ import {
   servedCollection,
   unsubscribeScope,
 } from "./requests";
+import { roomOf } from "./scopes";
 import { subscribeScope } from "./subscribe";
 
 /**
@@ -47,26 +48,34 @@ export function collectionSubscriptions(
   recorder?: CollectionReadRecorder,
 ): (socket: QuickdrawServerSocket, context: SocketContext) => void {
   return (socket, context) => {
-    const answer = (
-      event: string,
-      read: "sub" | "items",
-      work: (frame: unknown) => Promise<unknown>,
-    ): void => {
+    const answer = (event: string, read: "sub" | "items", take: (frame: unknown) => Ask): void => {
       if (recorder === undefined) {
-        answerEvent(socket, context, event, work);
+        answerEvent(socket, context, event, take);
       } else {
-        answerCollectionRead(hub, recorder, socket, context, event, read, work);
+        answerCollectionRead(hub, recorder, socket, context, event, read, take);
       }
     };
-    answer(CLIENT_EVENTS.collectionSub, "sub", async (frame) => {
-      const request = readSubscribe(frame);
-      const { collection } = servedCollection(hub, socket, request);
-      checkKind(collection.service.kinds, socket.data.principal, collection.service.name);
-      return await subscribeScope(hub, socket, collection, request);
-    });
-    answer(CLIENT_EVENTS.collectionItems, "items", async (frame) => {
-      return await loadItems(hub, socket, readItemsRequest(frame));
-    });
+    const { scopes } = hub.collections;
+    answer(CLIENT_EVENTS.collectionSub, "sub", (frame) =>
+      takeAsk(
+        () => readSubscribe(frame),
+        {
+          begin: (request) => scopes.begin(socket, roomOf(request)),
+          end: (request) => {
+            scopes.end(socket, roomOf(request));
+          },
+        },
+        async (request, unsubscribes) => {
+          const { collection } = servedCollection(hub, socket, request);
+          checkKind(collection.service.kinds, socket.data.principal, collection.service.name);
+          return await subscribeScope(hub, socket, collection, { ...request, unsubscribes });
+        },
+      ),
+    );
+    answer(CLIENT_EVENTS.collectionItems, "items", (frame) => ({
+      work: async () => await loadItems(hub, socket, readItemsRequest(frame)),
+      end: () => undefined,
+    }));
     socket.on(CLIENT_EVENTS.collectionUnsub, (frame: unknown, ack: unknown) => {
       answerNow(socket, context, CLIENT_EVENTS.collectionUnsub, ack, () =>
         unsubscribeScope(hub, socket, frame),

@@ -126,7 +126,7 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map(async (app) => await app.close()));
 });
 
-async function serve() {
+async function serve(limits?: { readonly maxInFlight: number }) {
   const { storage } = recordingStorage(h.storage, async (read) => {
     const members = read.model === "projectMember";
     if (!members && !isTaskRowRead(read)) {
@@ -147,6 +147,7 @@ async function serve() {
     db: h.db,
     storage,
     auth: { loadServiceAccess: () => ({}) },
+    ...(limits === undefined ? {} : { limits: { subscriptions: limits } }),
   });
   apps.push(app as unknown as TestApp);
   /** A tracked write, through with all it does to subscriptions, unless its checks wait for `gate`. */
@@ -640,5 +641,49 @@ describe("a subscribe to a stream answers with what holds when it answers", () =
     atSeed = desk.role("Read");
     expect(await feed(page)).toEqual({ ok: true, seed: ["now"] });
     expect(page.rooms()).toHaveLength(1);
+  });
+});
+
+describe("a subscribe that waits for its turn hears that the page let go", () => {
+  /** What T1's page asks for and lets go of, and the room it is in between. */
+  const asks = () =>
+    [
+      ["qd:sub", "qd:unsub", { ids: [board.t1] }, `qd:e:deskService:${board.t1}@Moderate`],
+      ["qd:col:sub", "qd:col:unsub", { c: "byLabel", scope: label }, "qd:c:"],
+      ["qd:watch", "qd:unwatch", { topic: `byLabel:${label}` }, "qd:t:"],
+      ["qd:stream:sub", "qd:stream:unsub", { stream: "feed", scope: label }, "qd:s:"],
+    ] as const;
+
+  it.each([
+    ["a row", 0],
+    ["a list", 1],
+    ["a topic", 2],
+    ["a feed", 3],
+  ])("of %s", async (_what, index) => {
+    const [ask, letGo, rest, room] = asks()[index] ?? asks()[0];
+    const frame = { s: "deskService", ...rest };
+    const desk = await serve({ maxInFlight: 1 });
+    const page = await openPage(desk);
+    const gate = deferred();
+    steps = [() => gate.promise];
+    // T3's read has the only turn; the others wait for theirs.
+    const first = page.sub([t3]);
+    await vi.waitFor(() => {
+      expect(own).toHaveLength(1);
+    });
+    const second = emitWithAck(page.socket, ask, frame);
+    expect(await emitWithAck(page.socket, letGo, frame)).toEqual({ ok: true });
+    gate.resolve();
+    expect(await first).toEqual(["given"]);
+    expect(await second).toMatchObject({ ok: true });
+    const others = () => page.rooms().filter((name) => !name.includes(t3));
+    expect(others()).toEqual([]);
+    // In one tick, with nothing before it: the last of the three counts.
+    const again = [ask, letGo, ask].map((event) => emitWithAck(page.socket, event, frame));
+    expect(await Promise.all(again)).toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
+    expect(others()).toEqual([expect.stringContaining(room)]);
+    const gone = [ask, letGo].map((event) => emitWithAck(page.socket, event, frame));
+    await Promise.all(gone);
+    expect(others()).toEqual([]);
   });
 });

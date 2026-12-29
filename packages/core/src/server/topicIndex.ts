@@ -223,7 +223,7 @@ export class TopicIndex {
     void socket.leave(room);
   }
 
-  /** A `qd:watch` of the topic begins; returns how often it was unwatched so far. */
+  /** A `qd:watch` of the topic arrived; returns how often it was unwatched so far. */
   begin(socket: QuickdrawServerSocket, room: string): number {
     return this.#pending.begin(socket, [room]).get(room) ?? 0;
   }

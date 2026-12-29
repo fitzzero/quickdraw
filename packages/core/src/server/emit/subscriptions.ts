@@ -245,7 +245,7 @@ export class SubscriptionIndex {
     return previous;
   }
 
-  /** A `qd:sub` batch of these rows begins; returns how often each was unsubscribed from so far. */
+  /** A `qd:sub` batch of these rows arrived; returns how often each was unsubscribed from so far. */
   begin(
     socket: QuickdrawServerSocket,
     service: string,
