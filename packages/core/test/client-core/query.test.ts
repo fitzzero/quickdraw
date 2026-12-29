@@ -404,4 +404,26 @@ describe("refresh() of a held row", () => {
     await row.refresh();
     expect(heard).toEqual([undefined, "T1", "Meanwhile"]);
   });
+
+  it("is answered for whoever signed in meanwhile, who sees nothing of the last user's row", async () => {
+    const { app, board } = await start();
+    const live = lives.as(app, board.ada);
+    const heard: core.EntitySnapshot<{ title: string }>[] = [];
+    const row = core.holdEntity(live, { contract: taskContract, id: board.t1 }, (shown) => {
+      heard.push(shown);
+    });
+    await vi.waitFor(() => expect(row.current().data?.title).toBe("T1"));
+    const refreshed = row.refresh();
+    live.connection.setAuth({ principal: as(board.ed) });
+    expect(row.current()).toMatchObject({ data: undefined, isLoading: true });
+    await refreshed;
+    expect(row.current()).toMatchObject({ data: undefined, error: { code: "FORBIDDEN" } });
+    await tick(50);
+    expect(heard.map(({ data, error }) => data?.title ?? error?.code)).toEqual([
+      undefined,
+      "T1",
+      undefined,
+      "FORBIDDEN",
+    ]);
+  });
 });
