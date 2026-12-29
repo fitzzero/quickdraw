@@ -888,11 +888,11 @@ export const taskService = qd.defineService(task, {
   that carries none: at a socket's handshake, for each HTTP call, and for
   an in-process caller (`qd.caller`) at its first call. With
   `auth.serviceAccessSource: { model: "user", column: "serviceAccess" }`, a
-  tracked write to that column refreshes the user's open sockets
-  (`qd:access`), and in-process callers load the grants again. A socket that
-  connects while its user's grants change can load them twice, and behind a
-  cluster adapter every node with a socket of the user loads them after a
-  change: pass `loadServiceAccess` on every node, and let it read the
+  tracked write to that column refreshes the user's open sockets, whose pages
+  then hear of it from their own server (`qd:access`), and in-process callers
+  load the grants again. A socket that connects while its user's grants change
+  can load them twice, and behind a cluster adapter every node with a socket of
+  the user loads them after a change: pass `loadServiceAccess` on every node, and let it read the
   database that takes the writes ([docs/deploying.md](https://github.com/fitzzero/quickdraw/blob/main/docs/deploying.md),
   "What holds across nodes").
 - Policies: `owner(field)`, `jsonAcl(field, { owner? })`,
@@ -1528,7 +1528,8 @@ nodes, so their rooms hear `left`, and waits for that presence work (at most
 `cluster.timeoutMs`), so the app can close its Valkey clients next.
 `handleSignals: true` calls it on SIGTERM and SIGINT. `server.rotate({ withinMs })` asks clients to reconnect
 within a window; `server.access.refresh(userId)` reloads a user's grants,
-pushes `qd:access` and resolves the user's entity subscriptions again;
+puts them in force on every server, each of which then pushes `qd:access` to
+its own pages of that user, and resolves the user's entity subscriptions again;
 `server.access.disconnectUser(userId, { sessionId? })` ends a user's (or one
 session's) sockets, on every node behind a cluster adapter.
 

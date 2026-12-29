@@ -1,8 +1,9 @@
 // A page that was refused, while its user is given the right on another node
-// behind a real Valkey, with the real React client: the other node's notice
-// (`qd:access`) reaches the page before the page's own node has read the
-// grants, so what the page loads on it is refused again. It opens by itself
-// once its node holds the right (`src/server/transports/grants.ts`).
+// behind a real Valkey, with the real React client. The page hears of it
+// (`qd:access`) from its own node, once that has read the grants, and not
+// from the node that reloaded them: what it loaded on an earlier notice would
+// be refused again. So it opens by itself, and asks once
+// (`src/server/transports/grants.ts`).
 
 import { screen } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -17,6 +18,7 @@ import {
 } from "../../src/server/collections/__tests__/fixture";
 import { projectService } from "../../src/server/emit/__tests__/live";
 import type { ServiceGrants } from "../../src/server/index";
+import { frames, settle } from "../../src/server/realtime/__tests__/fixture";
 import { renderWithQuickdraw } from "../../src/testing/client";
 import type * as Testing from "../../src/testing/createTestApp";
 import { startNode, stopNodes, type ClusterNode, type CreateTestApp } from "./nodes";
@@ -90,16 +92,25 @@ it("opens by itself once its own node holds the right", async () => {
   await screen.findByText("list FORBIDDEN");
   await screen.findByText("task FORBIDDEN");
   const before = refused;
+  // Another page of theirs on the same node, as the wire sees it.
+  const raw = await own.app.connect(as(board.di, {}));
+  const told = frames<{ serviceAccess: ServiceGrants }>(raw, "qd:access");
   const refreshed = writer.app.server.access.refresh(board.di);
-  // The page loaded again on the writer's notice, and its own node still refused it.
   await vi.waitFor(() => {
-    expect(refused).toBeGreaterThan(before);
     expect(reads).toHaveLength(1);
   });
-  await screen.findByText("task FORBIDDEN");
+  // The writer's own work is long done; a notice of its would be here by now.
+  await new Promise((resolve) => {
+    setTimeout(resolve, 200);
+  });
+  await settle(raw);
+  expect(told).toEqual([]);
   reads[0]?.resolve(ADMIN);
   await refreshed;
   await screen.findByText("list total 1");
   await screen.findByText("task T2");
+  expect(refused).toBe(before);
+  await settle(raw);
+  expect(told).toEqual([{ serviceAccess: ADMIN }]);
   view.unmount();
 });

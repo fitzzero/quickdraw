@@ -3,13 +3,14 @@
 //
 // - `qd:rotate`: every client reconnects within a jitter window;
 // - `server.access.refresh(userId)`: the user's grants are reloaded, put in
-//   the principal of their sockets, sent to them as `qd:access`, and their
+//   the principal of their sockets, told to their pages (`qd:access`), and their
 //   entity subscriptions are resolved again (a lost `Admin` grant can end
 //   them). Behind a cluster adapter the reloaded grants are broadcast, so
-//   every node updates its own sockets of the user. Messages about one user
-//   can arrive in another order than they were sent in, so one only ever
-//   takes grants away, at once; what a user is given a node reads itself
-//   (`auth.loadServiceAccess`), and ends with the newest read (`grants.ts`);
+//   every node updates its own sockets of the user and tells their pages.
+//   Messages about one user can arrive in another order than they were sent
+//   in, so one only ever takes grants away, at once; what a user is given a
+//   node reads itself (`auth.loadServiceAccess`), and ends with the newest
+//   read (`grants.ts`);
 // - `server.access.disconnectUser(userId, { sessionId? })`: the user's
 //   sockets (of one session) are disconnected, on every node.
 //
