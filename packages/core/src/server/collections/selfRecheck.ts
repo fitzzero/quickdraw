@@ -144,7 +144,9 @@ async function resetScope(
 /**
  * Sends `removed` for row `id` to one self scope when any of its owner's
  * principals here is below `access` on it, unless a `via` scope no longer
- * links it. Never throws: a failure resets the scope.
+ * links it: at a revision claimed before it asks, so that whichever check
+ * answers last, on whichever node, the newest one decides. Never throws: a
+ * failure resets the scope.
  */
 async function removeUnreadable(
   hub: CollectionHub,
@@ -155,6 +157,8 @@ async function removeUnreadable(
 ): Promise<void> {
   const s = collection.service.name;
   try {
+    // Before the lookups: what was written after it, the row's own next frame too, is newer.
+    const rev = await hub.revisions.claim();
     if (!(await stillLinked(hub, collection, scope, id))) {
       return;
     }
@@ -163,7 +167,6 @@ async function removeUnreadable(
       owners.map(async (owner) => await hub.policies.levelsFor(s, owner, [id])),
     );
     if (levels.some((of) => !meetsLevel(of.get(id), collection.access))) {
-      const rev = await hub.revisions.claim();
       sendFrame(hub, io, collection, scope, rev, [{ t: "removed", id }], { local: true });
     }
   } catch (error) {

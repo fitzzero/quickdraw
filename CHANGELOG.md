@@ -197,6 +197,9 @@ places of that change in an app, or makes the edit.
   `FORBIDDEN`, and enters a row's or a list's room at that level. That holds for a
   page that asks for a row twice, or lets go of it meanwhile, and in a cluster.
   A subscribe that no change overlaps costs the reads it did.
+- **A row stays in a person's own list, whichever server's check answers last.**
+  In a cluster, when somebody leaves a project and is back at once, their
+  `scopeAccess: "self"` list ends with the rows that they may see.
 
 ## [5.3.0] - 2026-12-26
 

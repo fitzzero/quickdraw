@@ -10,16 +10,25 @@
 //   P2       ed      -              -
 //   T1 in P1, T2 in P2
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { inCluster } from "../../../test/cluster/mode";
 import type { PrismaClient } from "../../../test/prisma/setup";
-import { defineContract, via, type CollectionFrame } from "../../index";
+import { applyFrames, applySnapshot } from "../../client/live/collectionStore";
+import { defineContract, via, type CollectionFrame, type CollectionSnapshot } from "../../index";
 import { createHarness, pauseNext, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
+import { deferred, type Deferred } from "../__tests__/fixtures";
 import { as, projectMembers, seedBoard, type Board } from "../access/__tests__/board";
-import { projectService, qd } from "../emit/__tests__/live";
-import { anyOf, jsonAcl, type AnyService, type Principal, type ServiceGrants } from "../index";
+import { projectService, qd, recordingStorage } from "../emit/__tests__/live";
+import {
+  anyOf,
+  jsonAcl,
+  type AnyService,
+  type Principal,
+  type ServiceGrants,
+  type StorageAdapter,
+} from "../index";
 import { peeredCluster } from "../transports/__tests__/harness";
 import {
   colItems,
@@ -29,6 +38,20 @@ import {
   labelService,
   receiveScopes,
 } from "./__tests__/fixture";
+
+/** Projects by owner, readable by members only. */
+const ownedContract = defineContract("ownedService", {
+  entity: z.object({ id: z.string(), name: z.string(), ownerId: z.string() }),
+  methods: {},
+  collections: { mine: { scope: "ownerId", item: "entity", order: [["id", "asc"]] } },
+});
+
+const ownedService = qd.defineService(ownedContract, {
+  model: "project",
+  access: projectMembers,
+  collections: { mine: { scopeAccess: "self" } },
+  methods: {},
+});
 
 let h: Harness;
 let board: Board;
@@ -54,6 +77,7 @@ afterEach(async () => {
 interface StartOptions {
   readonly services?: readonly AnyService[];
   readonly socket?: Parameters<typeof createTestApp>[0]["socket"];
+  readonly storage?: StorageAdapter;
   readonly loadServiceAccess?: (userId: string) => ServiceGrants;
 }
 
@@ -63,6 +87,7 @@ async function start(options: StartOptions = {}) {
     services: [...fixture, ...(options.services ?? [])] as unknown as typeof fixture,
     db: h.db,
     ...(options.socket === undefined ? {} : { socket: options.socket }),
+    ...(options.storage === undefined ? {} : { storage: options.storage }),
     ...(options.loadServiceAccess === undefined
       ? {}
       : { auth: { loadServiceAccess: options.loadServiceAccess } }),
@@ -249,18 +274,7 @@ describe("access changes and a self scope", () => {
   });
 
   it("removes a row of a column scope its user's membership of the row no longer reaches", async () => {
-    // Projects by owner, readable by members only: ada owns P1 and joins it as a reader.
-    const ownedContract = defineContract("ownedService", {
-      entity: z.object({ id: z.string(), name: z.string(), ownerId: z.string() }),
-      methods: {},
-      collections: { mine: { scope: "ownerId", item: "entity", order: [["id", "asc"]] } },
-    });
-    const ownedService = qd.defineService(ownedContract, {
-      model: "project",
-      access: projectMembers,
-      collections: { mine: { scopeAccess: "self" } },
-      methods: {},
-    });
+    // ada owns P1 and joins it as a reader.
     await h.prisma.projectMember.create({
       data: { projectId: board.p1, userId: board.ada, role: "Read" },
     });
@@ -439,4 +453,64 @@ describe.skipIf(inCluster())("a self scope behind a cluster adapter", () => {
     expect(deltas.filter((delta) => delta.t !== "removed")).toEqual([]);
     expect(JSON.stringify(cy.scopes.frames)).not.toContain("Confidential rename");
   });
+
+  it.each(["the older", "the newer"])(
+    "keeps a row its user may see, when %s of two servers' checks answers first",
+    async (first) => {
+      const membership = { projectId: board.p1, userId: board.ada };
+      await h.prisma.projectMember.create({ data: { ...membership, role: "Read" } });
+      // The checks that begin while a gate is set wait for it, with what they have read.
+      let gate: Deferred<void> | undefined;
+      let waiting = 0;
+      const { storage } = recordingStorage(h.storage, async (read) => {
+        const own = read.model === "projectMember" ? gate : undefined;
+        waiting += own === undefined ? 0 : 1;
+        await own?.promise;
+      });
+      const cluster = peeredCluster();
+      const serve = async (): Promise<App> => {
+        const app = await start({
+          services: [ownedService],
+          storage,
+          socket: { adapter: cluster.adapter },
+        });
+        cluster.servers.push(app.server.io);
+        return app;
+      };
+      const here = await serve();
+      const there = await serve();
+      const ada = await connect(here, as(board.ada));
+      const page = (await emitWithAck(ada.connection.socket, "qd:col:sub", {
+        s: "ownedService",
+        c: "mine",
+        scope: board.ada,
+      })) as CollectionSnapshot;
+      const older = deferred();
+      gate = older;
+      const left = write(there, (db) => db.projectMember.deleteMany({ where: membership }));
+      await vi.waitFor(() => {
+        expect(waiting).toBeGreaterThan(0);
+      });
+      gate = undefined;
+      if (first === "the older") {
+        older.resolve();
+        await left;
+      }
+      // Back, with a change of the row itself.
+      await write(here, async (db) => {
+        await db.projectMember.create({ data: { ...membership, role: "Read" } });
+        await db.project.update({ where: { id: board.p1 }, data: { name: "Renamed" } });
+      });
+      older.resolve();
+      await left;
+      await ada.scopes.settle();
+      // By the client's own rules.
+      const shape = { order: [["id", "asc"]] } as const;
+      const loaded = applySnapshot(null, { ...page, clamped: page.clamped === true }, shape);
+      const { state } = applyFrames(loaded, ada.scopes.frames, shape);
+      expect([...state.byId.values()]).toEqual([
+        { id: board.p1, name: "Renamed", ownerId: board.ada },
+      ]);
+    },
+  );
 });
