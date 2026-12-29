@@ -94,6 +94,8 @@ interface CallState extends ExecuteCall {
   sharedData: SharedData | undefined;
   /** The call's time limit, once the call is admitted. */
   timeoutMs: number | undefined;
+  /** The method's own `slowMs`, once it is known. */
+  slowMs: number | undefined;
   /**
    * True once the call answered `TIMEOUT` at its own time limit (not one its
    * handler threw): the run it started may go on, and commit, unanswered.
@@ -192,6 +194,7 @@ async function settle(pipeline: Pipeline, call: CallState): Promise<DispatchResu
   try {
     const target = lookup(pipeline.settings.registry, call.request);
     call.kind = target.method.kind;
+    call.slowMs = target.method.slowMs;
     // Only a query can be cancelled.
     const cancel = target.method.kind === "query" ? call.request.signal : undefined;
     throwIfCancelled(cancel);
@@ -375,6 +378,7 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
       source: undefined,
       sharedData: undefined,
       timeoutMs: undefined,
+      slowMs: undefined,
       timedOut: false,
     };
     const result = await settle(pipeline, call);
@@ -393,6 +397,7 @@ export function createPipeline(settings: PipelineSettings): Dispatch {
     settings.record(record, {
       error: result.ok ? undefined : result.error,
       userId: request.principal?.userId,
+      slowMs: call.slowMs,
     });
     settings.loops.call(request, record.outcome);
     return result;

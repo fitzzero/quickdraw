@@ -298,6 +298,29 @@ describe("a slow call's log entry", () => {
     expect(quick.logger.entries[0]?.message).toMatch(/^taskService\.count ok in \d+ ms$/);
   });
 
+  it("goes by the method's own slowMs: a wait within it is no news, and one beyond it is", async () => {
+    const waiting = (slowMs: number, waitMs: number) => {
+      const service = counting({ slowMs, handler: () => pause(waitMs).then(() => 1) });
+      const records: CallRecord[] = [];
+      return {
+        ...setup([service], { slowMs: 10, onCall: (record) => records.push(record) }),
+        records,
+      };
+    };
+    const patient = waiting(60_000, 40);
+    await patient.call({ method: "count", input });
+    expect(patient.logger.entries.map(({ level, message }) => [level, message])).toEqual([
+      ["debug", expect.stringMatching(/^taskService\.count ok in \d+ ms$/)],
+    ]);
+    // What reports every call still has it, with its whole time.
+    expect(patient.records[0]?.durationMs).toBeGreaterThan(30);
+    const beyond = waiting(20, 60);
+    await beyond.call({ method: "count", input });
+    expect(beyond.logger.at("warn").map((entry) => entry.message)).toEqual([
+      expect.stringMatching(/^taskService\.count ok in \d+ ms \(handler \d+ ms\)$/),
+    ]);
+  });
+
   it("names it for a slow call that failed too", async () => {
     const service = counting({ handler: () => pause(2_000).then(() => 1) });
     const { call, logger } = setup([service], { slowMs: 0, limits: { callTimeoutMs: 200 } });

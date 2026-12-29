@@ -91,8 +91,8 @@ export const taskService = qd.defineService(task, {
   `@fitzzero/quickdraw-core/prisma`, applied as the last extension.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
-  quickdraw-access.md), `timeoutMs`, and for queries `share` (`"caller"` or
-  `"all"`), `ttlMs` and `version`. A service takes `kinds` too: the kinds of
+  quickdraw-access.md), `timeoutMs`, `slowMs`, and for queries `share`
+  (`"caller"` or `"all"`), `ttlMs` and `version`. A service takes `kinds` too: the kinds of
   principal its methods and subscriptions admit.
 - `timeoutMs` (else `limits.callTimeoutMs`, 30 s) is how long the caller
   waits: at the limit it gets `TIMEOUT` and `ctx.signal` aborts, but the
@@ -104,6 +104,10 @@ export const taskService = qd.defineService(task, {
   commit writes. A nested `ctx.services` call's writes flush with its
   caller's run, so the warning fires only when that outermost call answered
   `TIMEOUT`.
+- A method that waits on purpose (a long poll) says how long with
+  `slowMs: 55_000`: the log then warns of its calls only beyond that, not
+  beyond the server's `slowMs` (1 s). Never filter such warnings out of the
+  log, which hides a call that hangs as well.
 - `share: "all"` runs one handler for every caller, with the first caller's
   `ctx`, and gives every caller its result: use it only for a result that
   depends on the input alone. Its handler reads nothing of the caller

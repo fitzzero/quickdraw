@@ -131,7 +131,8 @@ export interface PipelineOptions extends TrackingOptions {
   readonly limits?: LimitsOptions;
   /**
    * Calls slower than this are logged at `warn`, naming the stage they were
-   * in longest, in milliseconds. So is a batch of live updates that itself
+   * in longest, in milliseconds; a method's own `slowMs` counts instead for
+   * its calls. So is a batch of live updates that itself
    * took longer; the batches it held up are not. While live updates leave
    * later than this after their write for another reason, or not at all
    * because a batch does not end, one warning a minute says so. Default 1,000.

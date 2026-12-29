@@ -102,6 +102,17 @@ places of that change in an app, or makes the edit.
   again. A field that holds an object or a list still counts as changed when it
   is loaded again.
 
+### Server
+
+- **A method that waits on purpose isn't logged as slow: `slowMs` on a method.**
+  A long poll that holds its answer for up to 50 seconds logged a warning for
+  every call. With `slowMs: 55_000` beside its `handler`, its calls log at
+  `debug` until they take longer than that, and then warn as any slow call does.
+  Without it, the server's `slowMs` counts as before. `onCall`, the statistics
+  and the traces have each call's whole time either way, and `stallWatchdog`
+  still warns of a handler that blocks the process. A log filter for such a
+  method can go.
+
 ### Fixed
 
 - **`qd.rooms` has `hostOf(room)` and `clearHost(room)`.** Its type declared

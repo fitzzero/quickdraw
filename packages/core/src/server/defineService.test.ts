@@ -113,6 +113,8 @@ describe("defineService", () => {
       [{ access: "public" }, "needs a handler function"],
       [{ access: "public", handler: () => 0, timeoutMs: 0 }, "timeoutMs must be a positive number"],
       [{ access: "public", handler: () => 0, timeoutMs: 2 ** 31 }, "at most 2147483647"],
+      [{ access: "public", handler: () => 0, slowMs: 0 }, "slowMs must be a positive number"],
+      [{ access: "public", handler: () => 0, slowMs: Infinity }, "at most 2147483647"],
       [{ access: "public", handler: () => 0, cache: true }, 'unknown option "cache"'],
       ["public", "must be { access, handler }"],
     ];

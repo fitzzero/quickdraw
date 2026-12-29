@@ -583,8 +583,8 @@ makes a row's tiered fields optional, as a reader receives it.
 
 `qd.defineService(contract, definition)` implements a contract (design:
 section 3). `methods` must implement exactly the contract's methods; each is
-`{ access, handler }`, plus `timeoutMs`, and for a query `share`, `ttlMs` and
-`version`.
+`{ access, handler }`, plus `timeoutMs` and `slowMs`, and for a query `share`,
+`ttlMs` and `version`.
 
 <!-- example: apps/api/src/services/examples/handlers.ts#handler -->
 
@@ -643,6 +643,13 @@ export const taskService = qd.defineService(task, {
   answered `TIMEOUT` goes on to commit writes. A nested `ctx.services`
   call's writes flush with its caller's run, so the warning fires only when
   that outermost call answered `TIMEOUT`.
+- `slowMs` is for a method that waits on purpose, such as a long poll: how
+  long a call may take before the log warns of it, instead of the server's
+  `slowMs` (1 s). A method that holds its answer for up to 50 s sets
+  `slowMs: 55_000`, and `timeoutMs` above that. Only that warning changes.
+  `onCall`, the statistics and the traces have every call as before, and the
+  live updates of its writes go by the server's `slowMs`. A call that blocks
+  the event loop is not one that waits: `stallWatchdog` still warns of it.
 - `share: "caller"` runs identical concurrent calls of one principal once,
   `share: "all"` across principals; `ttlMs` keeps a shared result. A
   `"all"` run's handler sees the first caller's `ctx` and every caller gets
@@ -5195,7 +5202,8 @@ Every point carries `quickdraw.service`, `quickdraw.method`,
 `quickdraw.transport`; a call to a method that does not exist is recorded as
 `_unknown`, so no client can add attribute values. With or without them,
 calls slower than `slowMs` (default 1 s) or larger than `maxResponseBytes`
-(default 1 MiB) log at `warn`.
+(default 1 MiB) log at `warn`. A method that waits on purpose has a `slowMs`
+of its own, which counts instead for its calls ([Services](#services)).
 
 `tracing` runs each call inside its span, so whatever the call does lands
 inside it: the spans the handler starts, the calls it makes through
