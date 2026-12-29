@@ -234,6 +234,16 @@ export type MethodImplementation<
   /** This method's time limit in milliseconds, instead of the dispatcher's `callTimeoutMs`. */
   readonly timeoutMs?: number;
   /**
+   * How long this method may take before the log warns of a call, in
+   * milliseconds, instead of the server's `slowMs` (1 second): for a method
+   * that waits on purpose (a long poll, `slowMs: 55_000`), whose calls below
+   * it log at `debug`. A call that takes longer still warns. It changes only
+   * that line: `onCall`, the statistics and traces report every call as
+   * before, the live updates of its writes keep the server's `slowMs`, and a
+   * handler that blocks the event loop is `stallWatchdog`'s to warn of.
+   */
+  readonly slowMs?: number;
+  /**
    * Says the access form is this method's whole check on purpose. On a
    * service with an access policy, `defineService` refuses a method whose
    * input has `id` while its access checks some other row or none:

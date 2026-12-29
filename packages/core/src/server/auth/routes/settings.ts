@@ -291,6 +291,18 @@ export function redirectUriOf(settings: RouteSettings, providerId: string): stri
   return `${settings.publicUrl}${settings.basePath}/${providerId}/callback`;
 }
 
+/**
+ * `path` of the routes as a redirect to this same server names it: a path,
+ * under `publicUrl`'s own if it has one, so the browser stays at the address
+ * it came by (a server in development answers at localhost and at a
+ * preview's). Nothing the request says about its host is in it.
+ */
+export function ownPathOf(settings: RouteSettings, path: string): string {
+  const { pathname } = new URL(settings.publicUrl);
+  // One leading slash: "//name" would be another host.
+  return `${pathname}${path}`.replace(/^\/+/, "/");
+}
+
 /** Where a sign-in lands on `origin`: the success path, or the error path with `?error=`. */
 export function landingOf(settings: RouteSettings, origin: string, error?: string): string {
   const url = new URL(error === undefined ? settings.successPath : settings.errorPath, origin);

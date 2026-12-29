@@ -17,6 +17,7 @@ import { loaderReadsPrimary } from "../src/upgrade/notes/loader-reads-primary";
 import { mcpOrigins } from "../src/upgrade/notes/mcp-origins";
 import { mcpTextAnswers } from "../src/upgrade/notes/mcp-text-answers";
 import { mockSession } from "../src/upgrade/notes/mock-session";
+import { mockSignInPath } from "../src/upgrade/notes/mock-sign-in-path";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
@@ -4017,6 +4018,42 @@ export const store: EntityStore = { size: 1 };
 export const row: UseEntityResult = { data };
 `,
       "apps/web/src/own.ts": "export interface UseEntityResult { data: unknown }\n",
+    });
+  });
+});
+
+describe("the mock's sign-in redirects by path", () => {
+  it("finds what reads one as a whole address, and what a test expects there", () => {
+    expectPlaces(mockSignInPath, {
+      "apps/api/test/auth.test.ts": `const started = await get(\`\${url}/auth/mock/start\`);
+const picker = new URL(started.headers.get("location") ?? ""); // here: \`new URL\` of a redirect
+const header = started.headers.get("Location");
+const again = new URL(header); // here
+const right = new URL(header, url);
+await fetch(chosen.headers.get("location"), { redirect: "manual" }); // here: \`fetch\` of a redirect
+await fetch(new URL(chosen.headers.get("location"), url));
+await fetch(right);
+expect(header).toMatch(/^http:\\/\\/localhost:\\d+\\/auth\\/mock\\/provider\\/authorize\\?/u); // here: expects the API's address
+expect(header).toMatch(/^\\/auth\\/mock\\/provider\\/authorize\\?/u);
+expect(picker.origin + picker.pathname).toBe(\`\${url}/auth/mock/provider/authorize\`); // here
+expect(await goesTo(picker)).toContain("http://localhost:4000/auth/mock/callback?code="); // here
+`,
+    });
+  });
+
+  it("leaves the redirect_uri, a real provider and the page's own address alone", () => {
+    expectPlaces(mockSignInPath, {
+      "apps/api/test/auth.test.ts": `const picker = new URL(locationOf(await get(\`\${url}/auth/mock/start\`)), url);
+expect(picker.searchParams.get("redirect_uri")).toBe(\`\${url}/auth/mock/callback\`);
+await fetch(\`\${url}/auth/mock/provider/authorize?email=ada\`);
+`,
+      "apps/api/test/google.test.ts": `const started = await get(\`\${url}/auth/google/start\`);
+const consent = new URL(started.headers.get("location"));
+`,
+      [WEB]: `const here = new URL(window.location.href);
+const back = new URL(location.href);
+export const demo = \`\${api}/auth/mock/start?returnTo=\${here.origin}\`;
+`,
     });
   });
 });

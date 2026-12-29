@@ -56,6 +56,15 @@ places of that change in an app, or makes the edit.
   `./client` or `./client/core` doesn't compile without the three: add
   `pending: new Set()`, `checking: new Set()` and `refused: []`. A test that
   compares a whole snapshot fails until it allows them. (note: live-result-fields)
+- **The development mock's sign-in stays at the address that one came by.** Its
+  two redirects to the API itself, to the picker and from there to the callback,
+  are paths now and not `publicUrl`'s address. So a server that answers at two
+  addresses, localhost and a preview's, signs in at both. Code that cut the
+  address off can go. The mock runs only in development and in tests: a test
+  that reads one of these `Location`s has to take it as a path,
+  `new URL(location, apiUrl)`. What a real provider is told (`redirect_uri`), the
+  redirects to the app's pages, the allowed origins and the cookies are as
+  before. (note: mock-sign-in-path)
 
 ### Client
 
@@ -102,8 +111,40 @@ places of that change in an app, or makes the edit.
   again. A field that holds an object or a list still counts as changed when it
   is loaded again.
 
+### Server
+
+- **A method that waits on purpose isn't logged as slow: `slowMs` on a method.**
+  A long poll that holds its answer for up to 50 seconds logged a warning for
+  every call. With `slowMs: 55_000` beside its `handler`, its calls log at
+  `debug` until they take longer than that, and then warn as any slow call does.
+  Without it, the server's `slowMs` counts as before. `onCall`, the statistics
+  and the traces have each call's whole time either way, and `stallWatchdog`
+  still warns of a handler that blocks the process. A log filter for such a
+  method can go.
+- **A stream and a channel say which kinds of principal they're for.** `kinds`
+  in `defineService`'s `streams: { requests: { kinds: ["user"] } }` and
+  `channels: { answer: { kinds: ["user"], handler } }` narrows the service's
+  list, by the rules a method's `kinds` has. An agent's token that subscribes
+  gets `FORBIDDEN` before the stream's `access` is asked, whatever its grants,
+  and its messages on such a channel are dropped. A check of
+  `ctx.principal.kind` in a stream's `seed` can go. An access snapshot
+  (`snapshotAccessMatrix`) gets a row for a stream as soon as it declares
+  `kinds`, but not for one that is open to an app room, and `quickdraw-docs
+--services` names the kinds. Without `kinds`, the service's list holds, and
+  snapshots and pages are as before.
+
 ### Fixed
 
+- **`qd.rooms` has `hostOf(room)` and `clearHost(room)`.** Its type declared
+  both, and a hook or a job that called one got a `TypeError`: only a handler's
+  `ctx.rooms` and `server.rooms` had them. An app that passed one of those along,
+  or left a room's host in place because of it, can call `qd.rooms`.
+- **A host's own feed gets its first items, also when it subscribed before
+  `serve`.** The page that hosts a room reads the room's host-served streams like
+  any player. When it held one before `defineHost(...).serve(...)`, the feed
+  stayed at `isLoading` for good. It now gets its seed as soon as the page serves
+  that service, and every item after it. An app that waited with its own
+  `useStream` until it serves can hold it from the start.
 - **A stream feed never shows the last user's items to the next one.** What is
   let go of stays for a moment, so that a component that comes right back finds
   it. When another user's hello arrived in that moment and the feed was held

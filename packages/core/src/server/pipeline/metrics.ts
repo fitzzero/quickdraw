@@ -1,11 +1,11 @@
 // The completion record (RFC 0003 section 9, step 9) and call logging. Every
 // call produces exactly one record, handed to `onCall`, and one log entry:
-// `debug` normally, `warn` when slower than `slowMs` or larger than
-// `maxResponseBytes`, `error` when the call failed with `INTERNAL` or
-// `TIMEOUT` (the failures that are the server's fault). An `INTERNAL`
-// entry carries the original error with its stack, and a slow call's names
-// the part of it that took longest. This replaces 4.1's two `info` entries
-// per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
+// `debug` normally, `warn` when slower than `slowMs` (its method's own, else
+// the dispatcher's) or larger than `maxResponseBytes`, `error` when the call
+// failed with `INTERNAL` or `TIMEOUT` (the failures that are the server's
+// fault). An `INTERNAL` entry carries the original error with its stack, and a
+// slow call's names the part of it that took longest. This replaces 4.1's two
+// `info` entries per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
 //
 // The live updates a call's writes send leave after its reply, one batch at
 // a time for the whole server (`../uow/flush.ts`), so no call's record holds
@@ -106,6 +106,8 @@ export interface RecordDetails {
   readonly error?: QuickdrawError;
   /** The caller's user id, for the log only. */
   readonly userId?: string;
+  /** The method's own `slowMs`, which counts instead of the dispatcher's. */
+  readonly slowMs?: number;
 }
 
 /**
@@ -158,12 +160,11 @@ export function failureLevel(error: unknown): "debug" | "error" {
   return error instanceof QuickdrawError && !isFault(error.code) ? "debug" : "error";
 }
 
-function levelOf(record: CallRecord, options: RecorderOptions): Level {
+function levelOf(record: CallRecord, slow: boolean, maxResponseBytes: number): Level {
   if (isFault(record.outcome)) {
     return "error";
   }
-  const slow = record.durationMs > options.slowMs;
-  return slow || record.bytes > options.maxResponseBytes ? "warn" : "debug";
+  return slow || record.bytes > maxResponseBytes ? "warn" : "debug";
 }
 
 /**
@@ -225,9 +226,10 @@ export function createRecorder(
       meta.error = describeError(details.error);
     }
     const duration = Math.round(record.durationMs);
-    const longest = record.durationMs > options.slowMs ? longestPart(record) : "";
+    const slow = record.durationMs > (details.slowMs ?? options.slowMs);
+    const longest = slow ? longestPart(record) : "";
     const message = `${record.service}.${record.method} ${record.outcome} in ${duration} ms${longest}`;
-    options.logger[levelOf(record, options)](message, meta);
+    options.logger[levelOf(record, slow, options.maxResponseBytes)](message, meta);
     options.listener?.call(record);
     hand(record);
     warnOversized(options, record);

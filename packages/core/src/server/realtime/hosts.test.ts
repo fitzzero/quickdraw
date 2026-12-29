@@ -100,6 +100,24 @@ describe("a room's host", () => {
     await expect.poll(() => app.server.rooms.hostOf(WORLD)).toBe(null);
   });
 
+  it("is told and cleared outside a handler too, by qd.rooms", async () => {
+    const { app, left } = await start();
+    const host = await player(app, alice);
+    const peer = await player(app, bob);
+    expect(qd.rooms.hostOf(WORLD)).toBe(null);
+    await host.connection.call.gameService.host(world);
+    await expect.poll(() => qd.rooms.hostOf(WORLD)).toBe(host.id);
+    qd.rooms.clearHost(WORLD);
+    expect(qd.rooms.hostOf(WORLD)).toBe(null);
+    await expect
+      .poll(() => peer.hosts)
+      .toEqual([
+        [WORLD, host.id],
+        [WORLD, null],
+      ]);
+    expect(left).toEqual([]);
+  });
+
   it("is refused to a socket outside the room and to an anonymous one; a call without a socket gets false", async () => {
     const { app } = await start();
     const outside = await player(app, alice, false);
@@ -487,7 +505,7 @@ describe("host-served members on the server", () => {
     expect(() => compileChannels(gameContract, { move: () => undefined }, undefined, fail)).toThrow(
       `channel "move" is served by the room's host (serve: "host"): its messages never reach the server, so it takes no handler`,
     );
-    const needs = { model: undefined, hasPolicy: false };
+    const needs = { model: undefined, hasPolicy: false, kinds: undefined };
     expect(compileStreams(gameContract, needs, undefined, fail).get("world")?.host).toBe(true);
     expect(() => compileStreams(gameContract, needs, { world: { seed: () => [] } }, fail)).toThrow(
       `streams.world: the stream is served by the room's host (serve: "host")`,

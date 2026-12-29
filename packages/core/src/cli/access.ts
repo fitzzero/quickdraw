@@ -44,6 +44,8 @@ export interface CollectionAccessDoc {
 export interface StreamServiceDoc {
   /** The service computes each subscriber's seed. */
   readonly computedSeed: boolean;
+  /** The kinds of principal it is for, when it declares its own within its service's. */
+  readonly kinds: readonly string[] | undefined;
   /** When pushed items are checked: `"always"` or `"development"`. */
   readonly validate: unknown;
 }
@@ -69,6 +71,8 @@ export interface ServiceDoc {
   readonly collections: ReadonlyMap<string, CollectionAccessDoc>;
   /** Per channel: the access form its handler is called under. */
   readonly channels: ReadonlyMap<string, unknown>;
+  /** Per channel that takes messages from fewer kinds of principal than its service admits: those kinds. */
+  readonly channelKinds: ReadonlyMap<string, readonly string[]>;
   readonly streams: ReadonlyMap<string, StreamServiceDoc>;
 }
 
@@ -90,6 +94,21 @@ function kindsOf(value: unknown): readonly string[] | undefined {
   return Array.isArray(value) && value.every((kind) => typeof kind === "string")
     ? (value as readonly string[])
     : undefined;
+}
+
+/** Each channel's kinds (a set, as a service holds them), where its own list left some of the service's out. */
+function ownKindsOf(
+  channels: ReadonlyMap<string, UnknownRecord>,
+  service: readonly string[] | undefined,
+): ReadonlyMap<string, readonly string[]> {
+  const own = new Map<string, readonly string[]>();
+  for (const [name, { kinds }] of channels) {
+    const list = kinds instanceof Set ? kindsOf([...(kinds as Set<unknown>)]) : undefined;
+    if (list !== undefined && list.length !== service?.length) {
+      own.set(name, list);
+    }
+  }
+  return own;
 }
 
 /** A list of names as a service holds it (`writes`), or none for anything else. */
@@ -160,8 +179,11 @@ export function serviceDocOf(value: unknown): ServiceDoc | undefined {
       requires: collection.requires,
     })),
     channels: mapEach(channels, (channel) => channel.access),
+    channelKinds: ownKindsOf(channels, kindsOf(value.kinds)),
     streams: mapEach(streams, (stream) => ({
       computedSeed: typeof stream.computeSeed === "function",
+      // A stream without its own holds its service's list itself.
+      kinds: stream.kinds === value.kinds ? undefined : kindsOf(stream.kinds),
       validate: stream.validate,
     })),
   });

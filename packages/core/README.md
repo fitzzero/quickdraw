@@ -583,8 +583,8 @@ makes a row's tiered fields optional, as a reader receives it.
 
 `qd.defineService(contract, definition)` implements a contract (design:
 section 3). `methods` must implement exactly the contract's methods; each is
-`{ access, handler }`, plus `timeoutMs`, and for a query `share`, `ttlMs` and
-`version`.
+`{ access, handler }`, plus `timeoutMs` and `slowMs`, and for a query `share`,
+`ttlMs` and `version`.
 
 <!-- example: apps/api/src/services/examples/handlers.ts#handler -->
 
@@ -643,6 +643,13 @@ export const taskService = qd.defineService(task, {
   answered `TIMEOUT` goes on to commit writes. A nested `ctx.services`
   call's writes flush with its caller's run, so the warning fires only when
   that outermost call answered `TIMEOUT`.
+- `slowMs` is for a method that waits on purpose, such as a long poll: how
+  long a call may take before the log warns of it, instead of the server's
+  `slowMs` (1 s). A method that holds its answer for up to 50 s sets
+  `slowMs: 55_000`, and `timeoutMs` above that. Only that warning changes.
+  `onCall`, the statistics and the traces have every call as before, and the
+  live updates of its writes go by the server's `slowMs`. A call that blocks
+  the event loop is not one that waits: `stallWatchdog` still warns of it.
 - `share: "caller"` runs identical concurrent calls of one principal once,
   `share: "all"` across principals; `ttlMs` keeps a shared result. A
   `"all"` run's handler sees the first caller's `ctx` and every caller gets
@@ -822,7 +829,13 @@ export const taskService = qd.defineService(task, {
   `"public"` method takes no `kinds` of its own: a refused caller would call
   it signed out. A service's list also holds for its entity, collection,
   topic and stream subscriptions, and its channels drop the messages of
-  other kinds.
+  other kinds. One stream or channel narrows it further with `kinds` of its
+  own: `streams: { requests: { kinds: ["user"] } }`, and
+  `channels: { answer: { kinds: ["user"], handler } }`. A `"public"` stream
+  takes none, and in a stream open to an app room, the method that joins the
+  room says whether a signed-out socket gets in. A collection has no list of
+  its own: its rows also go out by `qd:sub`, which only the service's list
+  guards.
 - `initQuickdraw({ defaultKinds })` is what a service without `kinds`
   takes, within the app's `kinds`; it is `kinds` when left out. An app
   with machine credentials admits them in `kinds` and leaves them out of
@@ -3470,7 +3483,7 @@ export function TaskRoom({
   node's sockets: count with `subscribers`.
   A host-served stream's handle refuses it, as it refuses `push`: only the
   host's client knows who subscribes.
-- A service's `streams: { <name>: { seed, validate } }` (type
+- A service's `streams: { <name>: { seed, kinds, validate } }` (type
   `StreamImplementation`) computes a stream's seed per subscriber, `seed: (scope, ctx) => items` (the current state,
   where the items that follow are deltas; on whichever node the subscriber
   is on, under its principal, in the tick it joins the feed; a contract
@@ -4011,7 +4024,8 @@ export function useArenaHost(arenaId: string): void {
   large for a message of its own is refused (`INTERNAL`), and what the
   relay drops on `rel` is sent again, in order. The host's own
   `useChannel` and `useStream` for its room reach it over an in-process
-  link, so the host's own client is one of its `peers` too. One
+  link, so the host's own client is one of its `peers` too. A feed held
+  before `serve` gets its seed once the page serves it. One
   connection serves several contracts in a room, one `serve` each, over
   the same links; serving one contract twice in a room throws.
 - `hostOf(connection, room)` and `onHostChange(connection, listener)`
@@ -4305,6 +4319,11 @@ nothing is cached:
   checks again. Set `mock({ internalUrl })` where the API
   cannot reach itself at `publicUrl`. Routes made with nothing that can
   sign anyone in (only a mock that is off) warn when they are made.
+- The mock is this same server, so its sign-in redirects by path, to its
+  picker and back to the callback. A server that answers at two addresses in
+  development, localhost and a preview's, keeps the browser at the one it came
+  by. Nothing that a request says about its host is in a redirect, and a real
+  provider is always told `publicUrl`'s address.
 - `publicUrl` is where providers send the browser back, so a deployment
   must set it to the API's public URL. A loopback `publicUrl`
   (`http://localhost:4000`, the usual fallback for an unset `API_URL`)
@@ -4675,7 +4694,9 @@ give the matrix a principal of each kind it refuses.
 `snapshotAccessMatrix(app, { principals, reset, rows })` records the whole
 matrix instead of chosen cases: every method of the app's services (or of
 `services`), each entity subscribe (`qd:sub`) and each collection scope
-(`qd:col:sub`), as every principal and anonymously. The first run writes the
+(`qd:col:sub`), as every principal and anonymously. A stream that declares
+`kinds` of its own is in it too (`qd:stream:sub`), unless an app room decides
+who may subscribe: the matrix joins none. The first run writes the
 outcomes to `__access__/<test file>.json` beside the test, and every later
 run compares its matrix with that file, so each changed cell is a decision
 someone made. Commit the file. Use it to pin a service's table, and before
@@ -5195,7 +5216,8 @@ Every point carries `quickdraw.service`, `quickdraw.method`,
 `quickdraw.transport`; a call to a method that does not exist is recorded as
 `_unknown`, so no client can add attribute values. With or without them,
 calls slower than `slowMs` (default 1 s) or larger than `maxResponseBytes`
-(default 1 MiB) log at `warn`.
+(default 1 MiB) log at `warn`. A method that waits on purpose has a `slowMs`
+of its own, which counts instead for its calls ([Services](#services)).
 
 `tracing` runs each call inside its span, so whatever the call does lands
 inside it: the spans the handler starts, the calls it makes through

@@ -210,4 +210,5 @@ the host's client serves the members with `defineHost(contract,
 `useChannel` and `useStream`, or `channelOf` and `holdStream`, reach the
 room's host over a link with no change in the app; the GDScript client takes
 the room as one more argument of `send_channel` and `subscribe_stream`. The
+host's own page may hold a feed of its room before it calls `serve`. The
 server never sees that traffic: what a host reports is one player's word.

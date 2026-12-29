@@ -1598,10 +1598,10 @@ try {
   const manual = { redirect: "manual" };
   const started = await fetch(`${authUrl}/auth/mock/start?returnTo=${appOrigin}`, manual);
   assert.equal(started.status, 302);
-  const authorize = new URL(started.headers.get("location"));
+  const authorize = new URL(started.headers.get("location"), authUrl);
   authorize.searchParams.set("email", "smoke@demo.local");
   const consented = await fetch(authorize, manual);
-  const callback = await fetch(consented.headers.get("location"), {
+  const callback = await fetch(new URL(consented.headers.get("location"), authUrl), {
     ...manual,
     headers: { cookie: firstCookie(started, "qd_oauth") },
   });

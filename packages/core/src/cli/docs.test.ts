@@ -375,8 +375,11 @@ describe("quickdraw-docs --services (finding F5.3)", () => {
     expect(team).toContain("computed by the service when a socket subscribes");
     expect(team).toContain('in development only (`validate: "development"`)');
     expect(team).toContain(
-      '| Access   | `{ service: "Read" }`: a service-wide grant of Read or more',
+      '| Access          | `{ service: "Read" }`: a service-wide grant of Read or more',
     );
+    // A stream or a channel for fewer kinds than its service.
+    expect(team).toContain("| Principal kinds | `user`: every other kind is refused");
+    expect(team).toContain("| Principal kinds | `agent`: every other kind is refused");
     const players = files.get("playerService.md") ?? "";
     expect(players).toContain(
       "| Row policy         | `inherit`: the level on the `teamService` row the `teamId` column names |",

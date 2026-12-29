@@ -21,6 +21,7 @@ import { loaderReadsPrimary } from "./notes/loader-reads-primary";
 import { mcpOrigins } from "./notes/mcp-origins";
 import { mcpTextAnswers } from "./notes/mcp-text-answers";
 import { mockSession } from "./notes/mock-session";
+import { mockSignInPath } from "./notes/mock-sign-in-path";
 import { ownMcpRoute } from "./notes/own-mcp-route";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
@@ -79,6 +80,7 @@ export const NOTES: readonly UpgradeNote[] = [
   ownMcpRoute,
   mcpTextAnswers,
   mockSession,
+  mockSignInPath,
   adminEditable,
   webSizeBudgets,
   callRecordStages,

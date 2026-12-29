@@ -96,6 +96,13 @@ Look at what the test or the story expects. With `isKnown: false` no query is re
 
 - [ ] `apps/web/test/page.test.tsx:8`
 
+### The mock's sign-in redirects by path, so the browser stays at the address it came by (`mock-sign-in-path`, 5.1.6)
+
+Read the `Location` of `/auth/mock/start` and of the mock's picker as a path of the API: `new URL(location, apiUrl)`. `new URL(location)` and Node's `fetch(location)` throw on it, and a test that expects the API's address there fails. Code of the app's own that cut the address off can go. The `redirect_uri` in it is the whole address as before, and so are the redirects to a real provider and to the app's pages.
+
+- [ ] `apps/api/test/sign-in.test.ts:7` `new URL` of a redirect; the code can't show whether it's one of the mock's
+- [ ] `apps/api/test/sign-in.test.ts:10` expects the API's address in a redirect of the mock's
+
 ### Lint asks which fields an admin may change (`admin-editable`, 5.1.6)
 
 Name them in `editable`, or write `editable: []` when there are none. Without the list, `adminCreate` and `adminUpdate` write every field that the kit shows but `id` and the timestamps, an owner or a foreign key too.

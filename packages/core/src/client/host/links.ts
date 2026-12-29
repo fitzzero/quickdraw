@@ -96,6 +96,18 @@ interface LocalServing extends LocalLinks {
   readonly host: LocalHost;
 }
 
+/** The host this connection serves for a room, registered (`registerLocalHost`). */
+export interface LocalRegistration {
+  /**
+   * The host serves `service` from now on: this client's feeds of the room
+   * that were held before it did subscribe, once the caller of `serve` has
+   * its `Host` (a seed may read it).
+   */
+  served(service: string): void;
+  /** Ends the registration, and the in-process link. */
+  remove(): void;
+}
+
 interface RoomState {
   readonly room: string;
   /** The host the way below goes to. */
@@ -448,28 +460,50 @@ export function hostLinksOf(connection: QuickdrawConnection): HostLinks {
  * Registers the host this connection serves for `room`, so this client's
  * own channels and feeds of the room reach it in process, over the link
  * `local` makes (the serving hands it in, so this module imports no peer
- * code); returns its removal.
+ * code). A feed held already waits for `served`.
  */
 export function registerLocalHost(
   connection: QuickdrawConnection,
   room: string,
   host: LocalHost,
   local: LocalLinks,
-): () => void {
+): LocalRegistration {
   const links = linksStateOf(connection);
   const serving: LocalServing = { host, ...local };
   links.locals.set(room, serving);
-  const state = links.rooms.get(room);
-  if (state !== undefined && state.feeds.size > 0) {
-    connect(links, state);
-  }
-  return () => {
-    if (links.locals.get(room) === serving) {
-      links.locals.delete(room);
-      const current = links.rooms.get(room);
-      if (current !== undefined && current.host === connection.socket.id) {
-        disconnect(current);
+  return {
+    served(service: string): void {
+      const state = links.rooms.get(room);
+      if (state === undefined) {
+        return;
       }
-    }
+      // Over a link open already, the host refused the feeds of a service it did not serve yet.
+      // One that opens from now on subscribes every feed itself.
+      const way = state.host === connection.socket.id ? state.way : undefined;
+      const refused =
+        way === undefined
+          ? []
+          : [...state.feeds].filter(([, { feed }]) => feed.service === service);
+      queueMicrotask(() => {
+        if (links.locals.get(room) !== serving || state.feeds.size === 0) {
+          return;
+        }
+        connect(links, state);
+        for (const [key, entry] of refused) {
+          if (way !== undefined && state.way === way && state.feeds.get(key) === entry) {
+            subscribeOn(way, entry.feed);
+          }
+        }
+      });
+    },
+    remove(): void {
+      if (links.locals.get(room) === serving) {
+        links.locals.delete(room);
+        const current = links.rooms.get(room);
+        if (current !== undefined && current.host === connection.socket.id) {
+          disconnect(current);
+        }
+      }
+    },
   };
 }

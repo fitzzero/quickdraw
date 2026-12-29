@@ -60,6 +60,7 @@ const METHOD_KEYS = new Set([
   "share",
   "ttlMs",
   "timeoutMs",
+  "slowMs",
   "version",
   "rowless",
   "kinds",
@@ -161,10 +162,13 @@ function checkMethod(
   if (typeof entry.handler !== "function") {
     fail(`${owner} needs a handler function`);
   }
-  if (entry.timeoutMs !== undefined && !isDuration(entry.timeoutMs, MAX_TIMEOUT_MS)) {
-    fail(
-      `${owner}: timeoutMs must be a positive number of milliseconds, at most ${MAX_TIMEOUT_MS}`,
-    );
+  for (const option of ["timeoutMs", "slowMs"] as const) {
+    const given = entry[option];
+    if (given !== undefined && !isDuration(given, MAX_TIMEOUT_MS)) {
+      fail(
+        `${owner}: ${option} must be a positive number of milliseconds, at most ${MAX_TIMEOUT_MS}`,
+      );
+    }
   }
   if (entry.rowless !== undefined && typeof entry.rowless !== "boolean") {
     fail(`${owner}: rowless must be true, or left out`);
@@ -187,6 +191,7 @@ function checkMethod(
     share: entry.share as ServiceMethod["share"],
     ttlMs: entry.ttlMs as number | undefined,
     timeoutMs: entry.timeoutMs as number | undefined,
+    slowMs: entry.slowMs as number | undefined,
     version: entry.version as ServiceMethod["version"],
     rowless: entry.rowless === true,
   });
@@ -409,7 +414,7 @@ export function buildService(
     channels: compileChannels(checked, definition.channels, data.kinds, fail),
     streams: compileStreams(
       checked,
-      { model: data.model, hasPolicy: data.access !== undefined },
+      { model: data.model, hasPolicy: data.access !== undefined, kinds: data.kinds },
       definition.streams,
       fail,
     ),
