@@ -54,7 +54,6 @@ import type { ScopeEvidence } from "../additions";
 import {
   endWaits,
   isPage,
-  leaveScope,
   loadItems,
   loadMissing,
   loadPage,
@@ -511,7 +510,14 @@ function dispose(p: Pipeline): void {
   p.generation += 1;
   stopTimers(p);
   settle(p, null);
-  leaveScope(p);
+  const { socket } = p.host.connection;
+  if (socket.connected) {
+    socket.emit(CLIENT_EVENTS.collectionUnsub, {
+      s: p.target.service,
+      c: p.target.collection,
+      scope: p.scope,
+    });
+  }
 }
 
 /** The state of a new scope's pipeline, before its first load. */

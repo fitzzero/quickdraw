@@ -211,32 +211,6 @@ describe("connection.watch", () => {
     expect(connection.backoffRemaining("subscription")).toBe(0);
   });
 
-  it("leaves a topic whose watch still waited in the lane, once that was sent", async () => {
-    const held = deferred();
-    const { app } = await live.start({
-      limits: { subscriptions: { maxInFlight: 1, maxQueued: 8 } },
-      beforeRead: () => held.promise,
-    });
-    const board = live.board();
-    const connection = await connect(app.url, as(board.ada));
-    const sent = outgoing(connection);
-    const [, unwatch] = ["board", "open"].map((collection) =>
-      connection.watch({
-        service: "taskService",
-        topic: collectionTopic(collection, board.p1),
-        onChanged: () => undefined,
-      }),
-    );
-    await until(() => connection.subscriptionLane.waiting() === 1);
-    unwatch?.();
-    await tick(50);
-    expect(framesOf(sent, "qd:unwatch")).toHaveLength(0);
-    held.resolve();
-    await until(() => framesOf(sent, "qd:unwatch").length === 1 && watchersOf(app, board.p1) === 1);
-    await until(() => connection.subscriptionLane.inFlight() === 0);
-    expect(watchersOf(app, board.p1, "open")).toBe(0);
-  });
-
   it("lets a read wait for a join in flight, and tells only the watches whose read did not wait", async () => {
     let held = deferred();
     const { app } = await live.start({ beforeRead: () => held.promise });

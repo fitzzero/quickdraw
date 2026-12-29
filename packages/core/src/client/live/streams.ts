@@ -41,7 +41,6 @@ import { QuickdrawError } from "../../protocol/errors";
 import { isName } from "../../protocol/guards";
 import { MAX_SCOPE_LENGTH } from "../../protocol/version";
 import { hostLinksOf } from "../host/links";
-import { sendUnsubscribe } from "../unsubscribe";
 import { notifyEach } from "../watch";
 import { request, type LiveHost } from "./host";
 import { createRegistry, type Registry } from "./registry";
@@ -306,7 +305,7 @@ function subscribe(feeds: Feeds, feed: Feed): void {
 
 /** The feed's last holder let go a tick ago: unsubscribe, unless it was never sent. */
 function closeFeed(feeds: Feeds, feed: Feed): void {
-  const { socket, subscriptionLane } = feeds.host.connection;
+  const { socket } = feeds.host.connection;
   clearTimeout(feed.retry);
   feed.attempt += 1;
   if (feed.hosted) {
@@ -315,8 +314,8 @@ function closeFeed(feeds: Feeds, feed: Feed): void {
     setState(feeds, feed, PENDING_STREAM);
     return;
   }
-  if (feed.sent) {
-    sendUnsubscribe(socket, subscriptionLane, CLIENT_EVENTS.streamUnsub, feed.frame);
+  if (feed.sent && socket.connected) {
+    socket.emit(CLIENT_EVENTS.streamUnsub, feed.frame);
   }
   setState(feeds, feed, PENDING_STREAM);
 }

@@ -14,7 +14,6 @@ import type { CollectionDef } from "../../contract/collections";
 import { CLIENT_EVENTS } from "../../contract/names";
 import { QuickdrawError } from "../../protocol/errors";
 import type { CollectionQueryKey } from "../keys";
-import { sendUnsubscribe } from "../unsubscribe";
 import type { CollectionShape } from "./collectionIndex";
 import {
   applyItems,
@@ -135,12 +134,6 @@ function scopeFrame(p: LoadSteps): {
   readonly scope: string;
 } {
   return { s: p.target.service, c: p.target.collection, scope: p.scope };
-}
-
-/** Ends the scope's subscription: `qd:col:unsub`. */
-export function leaveScope(p: LoadSteps): void {
-  const { socket, subscriptionLane } = p.host.connection;
-  sendUnsubscribe(socket, subscriptionLane, CLIENT_EVENTS.collectionUnsub, scopeFrame(p));
 }
 
 /** Applies the answer to a page sent at `readAt`; resolves true to go on reading pages, false to stop. */

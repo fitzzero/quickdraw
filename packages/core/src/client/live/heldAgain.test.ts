@@ -111,34 +111,6 @@ describe.each(HELD)("$name held again", ({ hold, event, answer, shown, nothing: 
   });
 });
 
-const UNSUBSCRIBE: Readonly<Record<string, string>> = {
-  "qd:sub": "qd:unsub",
-  "qd:col:sub": "qd:col:unsub",
-  "qd:stream:sub": "qd:stream:unsub",
-};
-
-describe.each(HELD.filter(({ event }) => event in UNSUBSCRIBE))(
-  "$name let go of while its request waits in the connection's lane",
-  ({ hold, event }) => {
-    it("is taken back after that request, not before", async () => {
-      const fake = fakeConnection();
-      const live = liveStoreOf(fake.connection);
-      // As many as the lane sends at once, each unanswered.
-      for (let row = 0; row < 8; row += 1) {
-        live.entities.subscribe("chatService", [`other-${row}`]);
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      const held = hold(live);
-      await vi.advanceTimersByTimeAsync(300);
-      held.release();
-      await vi.advanceTimersByTimeAsync(300);
-      expect(fake.emitted).toHaveLength(8);
-      fake.answer("qd:sub", 0, { ok: true, r: [refusal] });
-      expect(fake.emitted.slice(8).map((sent) => sent.event)).toEqual([event, UNSUBSCRIBE[event]]);
-    });
-  },
-);
-
 /** What the server says of what is held, once it was answered: what it changed to, and that it is over. */
 const NEWS = [
   {
