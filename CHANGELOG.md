@@ -130,6 +130,12 @@ places of that change in an app, or makes the edit.
   both, and a hook or a job that called one got a `TypeError`: only a handler's
   `ctx.rooms` and `server.rooms` had them. An app that passed one of those along,
   or left a room's host in place because of it, can call `qd.rooms`.
+- **A host's own feed gets its first items, also when it subscribed before
+  `serve`.** The page that hosts a room reads the room's host-served streams like
+  any player. When it held one before `defineHost(...).serve(...)`, the feed
+  stayed at `isLoading` for good. It now gets its seed as soon as the page serves
+  that service, and every item after it. An app that waited with its own
+  `useStream` until it serves can hold it from the start.
 - **A stream feed never shows the last user's items to the next one.** What is
   let go of stays for a moment, so that a component that comes right back finds
   it. When another user's hello arrived in that moment and the feed was held

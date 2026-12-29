@@ -10,7 +10,8 @@
 // (`NOT_FOUND`) by one that does, within the peer's subscribe bucket there
 // and through its way out, so a peer's feed never waits on it and a peer
 // cannot flood the host with them. A peer is detached when its link
-// closes. The last runtime's removal stops it all: the links close, and no
+// closes. The host's own client hears of each service as it is served, so its
+// feeds held before that get their seeds too. The last runtime's removal stops it all: the links close, and no
 // request is answered.
 //
 // React-free.
@@ -20,7 +21,7 @@ import type { QuickdrawConnection } from "../connection";
 import { controlOf } from "../peer/core";
 import { onPeerRequest, type PeerRequest } from "../peer/link";
 import type { PeerLink } from "../peer/types";
-import { registerLocalHost } from "./links";
+import { registerLocalHost, type LocalRegistration } from "./links";
 import { createLocalLink } from "./local";
 import type { AttachedPeer, HostPeer, HostRuntime, HostSend, RuntimePeer } from "./runtime";
 
@@ -129,7 +130,7 @@ function open(
     }
   });
   // The host's own client: a flood of its own is not ended.
-  const unregister = registerLocalHost(
+  const local: LocalRegistration = registerLocalHost(
     connection,
     room,
     (link) => {
@@ -148,6 +149,7 @@ function open(
       for (const at of state.peers) {
         attachAll(state, at);
       }
+      local.served(service);
     },
     remove(service: string, runtime: HostRuntime): void {
       if (state.runtimes.get(service) !== runtime) {
@@ -164,7 +166,7 @@ function open(
       }
       rooms.delete(room);
       stopRequests();
-      unregister();
+      local.remove();
       for (const link of [...state.links]) {
         link.close();
       }
