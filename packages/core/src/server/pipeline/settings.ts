@@ -1,7 +1,6 @@
 // The dispatcher's options and their defaults, resolved once into the
 // settings every pipeline stage reads.
 
-import { consoleLogger, type Logger } from "../../contract/logger";
 import {
   createDevWarnings,
   createLoopWatch,
@@ -10,6 +9,7 @@ import {
   type LoopWatch,
 } from "../devWarnings";
 import { createLive, type ChangeLogOptions, type Live } from "../emit/live";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { guardTracing, type ServerTracing, type Tracing } from "../observability/tracing";
 import type { Registry } from "../registry";
 import {
@@ -96,7 +96,9 @@ export interface PipelineOptions extends TrackingOptions {
    * failure; a Prisma error is summarized (class, code, `meta`, frames),
    * never its message, which renders the call's values. Default: the
    * console (`consoleLogger`), which drops `debug` when `NODE_ENV` is
-   * "production"; `createConsoleLogger({ level })` names another level.
+   * "production"; `createConsoleLogger({ level })` names another level. What
+   * it throws stops nothing, and is said on the console, at most once a
+   * minute.
    */
   readonly logger?: Logger;
   /**
@@ -282,7 +284,7 @@ export function resolveSettings(
 ): PipelineSettings {
   const { accessSinks, listener } = parts;
   const development = process.env.NODE_ENV !== "production";
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   const warnings = createDevWarnings({ logger, development, strict: strictWarningsOf(options) });
   warnDefinitions(registry, warnings);
   const storage = storageFor(options, db);

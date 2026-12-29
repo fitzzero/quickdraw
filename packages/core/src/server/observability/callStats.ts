@@ -221,8 +221,7 @@ export interface CallStats extends RecordListener {
 /**
  * Starts counting, and logs the lines every `everyMs`: at `info`, nothing
  * for a kind that counted nothing. The timer does not keep the process
- * alive, and a logger that throws does not end it. `createServer({ callStats
- * })` starts it and stops it on `close()`.
+ * alive. `createServer({ callStats })` starts it and stops it on `close()`.
  */
 export function createCallStats(options: Settings & { readonly logger: Logger }): CallStats {
   const { logger, everyMs, top } = options;
@@ -241,13 +240,6 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
     }
     return series;
   };
-  const log = (line: StatsLine): void => {
-    try {
-      logger.info(messageOf(line), { ...line });
-    } catch {
-      // The timer runs this, where an error ends the process, and there is nowhere else to say it.
-    }
-  };
   const report = (): void => {
     const now = performance.now();
     const seconds = Math.round((now - since) / 100) / 10;
@@ -262,7 +254,8 @@ export function createCallStats(options: Settings & { readonly logger: Logger })
         lines.push([OTHERS, mergeAll(kind, rest)]);
       }
       for (const [name, series] of lines) {
-        log(lineOf(kind, name, series, { seconds, names }));
+        const line = lineOf(kind, name, series, { seconds, names });
+        logger.info(messageOf(line), { ...line });
       }
     }
   };

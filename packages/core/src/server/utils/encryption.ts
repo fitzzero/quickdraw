@@ -6,7 +6,7 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from "crypto";
-import { consoleLogger, type Logger } from "../../contract/logger";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
@@ -63,11 +63,11 @@ export function decryptIfEncrypted(value: string): string {
 }
 
 /** Safe wrapper that returns `null` instead of throwing on invalid/stale ciphertext. */
-export function tryDecrypt(ciphertext: string, logger: Logger = consoleLogger): string | null {
+export function tryDecrypt(ciphertext: string, logger?: Logger): string | null {
   try {
     return decryptIfEncrypted(ciphertext);
   } catch {
-    logger.warn("Failed to decrypt stored token — likely stale or re-keyed");
+    guardLogger(logger).warn("Failed to decrypt stored token — likely stale or re-keyed");
     return null;
   }
 }

@@ -29,7 +29,7 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import type { Logger } from "../../contract/logger";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { describeError } from "../pipeline/metrics";
 import {
   classify,
@@ -197,7 +197,7 @@ function openSession(options: McpStdioServerOptions): Session {
   const session: Session = {
     registry: options.registry,
     serverInfo: Object.freeze({ name: options.name, version: options.version }),
-    logger: options.logger ?? stderrLogger,
+    logger: guardLogger(options.logger ?? stderrLogger),
     protocolVersion: () => MCP_PROTOCOL_VERSION,
     send: (response) => write(session, response),
     callTool: (id, name, args) => callTool(session, id, name, args),

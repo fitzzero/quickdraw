@@ -15,6 +15,18 @@ places of that change in an app, or makes the edit.
   has to take it as it is, and a filter that unpacked it can go. Any other
   value is indented JSON as before, and so is an error. `POST /mcp/invoke`
   answers as before. (note: mcp-text-answers)
+- **A logger that throws stops nothing.** Winston throws at its caller when a
+  `printf` format stumbles over one entry. With such a logger the stall
+  watchdog's warning or a hook that rejected ended the process, `qd.run`
+  rejected although its writes were saved, and a node of a cluster sent access
+  changes without waiting for the others until it was restarted. Now the entry
+  is lost and the server goes on, wherever an option takes a logger. The console
+  says so, at most once a minute (`category: "quickdraw.logger"`). `ctx.log`
+  is guarded too, so a handler that logs no longer fails because of it:
+  `debug`, `info`, `warn`, `error` and `child` never throw, and everything else
+  your logger has is passed on as it is. An `async` logger whose promise rejects
+  no longer ends the process either. (note: none, an app has nothing to change
+  for it)
 
 ### Client
 

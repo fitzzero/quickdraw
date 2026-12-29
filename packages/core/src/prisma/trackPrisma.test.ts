@@ -3,8 +3,9 @@
 // and how many statements it costs.
 
 import { PrismaPGlite } from "pglite-prisma-adapter";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { PrismaClient } from "../../test/prisma/setup";
+import { throwingLogger } from "../server/__tests__/fixtures";
 import { storageOf, type StorageAdapter } from "../server/storage";
 import { createRecordingSink } from "../testing/recordingSink";
 import { createHarness, pauseNext, type Harness } from "./__tests__/harness";
@@ -690,6 +691,21 @@ describe("the links of a via entry's delete (COLL-3)", () => {
         links: { projectMember: [{ userId: member.id, projectId }] },
       }),
     ]);
+  });
+});
+
+describe("a logger that throws", () => {
+  it("fails no write: one outside any unit of work, which it is told of, is saved and flushed", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const logger = throwingLogger();
+      const db = trackPrisma(h.prisma, { logger, development: true });
+      const { id } = await db.label.create({ data: { projectId, name: "One" } });
+      expect(await h.prisma.label.findUnique({ where: { id } })).toMatchObject({ name: "One" });
+      expect(logger.tried).toEqual([expect.stringContaining("[quickdraw:ambient-write]")]);
+    } finally {
+      said.mockRestore();
+    }
   });
 });
 

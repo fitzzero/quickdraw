@@ -115,6 +115,27 @@ export function captureLogger(): CapturingLogger {
   return logger;
 }
 
+/**
+ * A logger that throws at every entry, as Winston's does at one its format
+ * stumbles over; `tried` has their messages.
+ */
+export function throwingLogger(): Logger & { readonly tried: string[] } {
+  const tried: string[] = [];
+  const write = (message: string): void => {
+    tried.push(message);
+    throw new Error("disk full");
+  };
+  const logger = {
+    tried,
+    debug: write,
+    info: write,
+    warn: write,
+    error: write,
+    child: () => logger,
+  };
+  return logger;
+}
+
 export interface Deferred<T> {
   readonly promise: Promise<T>;
   resolve(value: T): void;

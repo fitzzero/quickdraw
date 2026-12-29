@@ -4923,6 +4923,14 @@ names and codes of its `meta` (never a value, nor the database's own text,
 which quotes the row), the reason a validation error gives, and its stack
 frames: its message renders the call, values included.
 
+A logger that throws stops nothing. Winston's does when a `printf` format
+stumbles over one entry, and a server logs in many places where an error would
+end the process. So quickdraw guards your logger wherever it takes one: the
+entry is lost, the server goes on, and the console says so, at most once a
+minute (`category: "quickdraw.logger"`). `ctx.log` is a child of your logger,
+guarded too: `debug`, `info`, `warn`, `error` and `child` never throw. All else
+your logger has, such as Winston's `http` or pino's `level`, is there as it is.
+
 `createServer({ callStats: true })` says what is slow from the log alone.
 Slow calls are logged one by one and fast ones are not, so a log holds no
 method's p50 or p95. With the option on, the server counts every call in
