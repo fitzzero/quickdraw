@@ -17,7 +17,9 @@
 //   leaves no timer behind.
 //
 // Unsubscribe events (`qd:unsub`, `qd:col:unsub`, `qd:unwatch`,
-// `qd:stream:unsub`) are not in the server's lane, and are sent directly.
+// `qd:stream:unsub`) are not in the server's lane, and wait for no slot. One
+// is sent after the events that wait here when it comes (`unsubscribe.ts`):
+// the subscribe it takes back may be among them.
 //
 // React-free: the connection owns one; the change topics (`watch.ts`) and the
 // live data (`live/`) send through it.
@@ -27,6 +29,7 @@ import { isRecord } from "../protocol/guards";
 import { MAX_SUBSCRIBE_IDS, type HelloFrame } from "../protocol/version";
 import type { BackoffKind } from "./backoff";
 import type { QuickdrawSocket } from "./connection";
+import { orderUnsubscribes } from "./unsubscribe";
 import { notifyEach } from "./watch";
 
 /** How many subscription events a lane sends at once before the server's `qd:hello` says. */
@@ -106,6 +109,11 @@ interface Pending {
   readonly done: LaneCallback;
 }
 
+/** An unsubscribe event, sent once its turn comes: it needs no slot and no answer. */
+interface Leaving {
+  readonly leave: () => void;
+}
+
 /** The untyped face of a socket's `timeout(ms)`: the lane sends four event types through one call. */
 interface TimedEmitter {
   emit(event: string, frame: object, ack: LaneCallback): void;
@@ -118,7 +126,7 @@ function notConnected(): Error {
 
 /** Creates the subscription lane of one connection. */
 export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
-  const queue: Pending[] = [];
+  const queue: (Pending | Leaving)[] = [];
   let inFlight = 0;
   let backoffTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -147,13 +155,23 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
 
   function dropAll(): void {
     for (const dropped of queue.splice(0)) {
-      answer(dropped, notConnected(), undefined);
+      if (!("leave" in dropped)) {
+        answer(dropped, notConnected(), undefined);
+      }
     }
   }
 
   function pump(): void {
     const { maxInFlight } = subscriptionLimits(host.hello());
-    while (queue.length > 0 && inFlight < maxInFlight) {
+    for (let next = queue[0]; next !== undefined; next = queue[0]) {
+      if ("leave" in next) {
+        queue.shift();
+        next.leave();
+        continue;
+      }
+      if (inFlight >= maxInFlight) {
+        return;
+      }
       if (!host.socket.connected) {
         dropAll();
         return;
@@ -163,21 +181,27 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
         waitForBackoff(wait);
         return;
       }
-      sendOne(queue.shift() as Pending);
+      queue.shift();
+      sendOne(next);
     }
   }
 
-  return Object.freeze({
+  const lane: SubscriptionLane = Object.freeze({
     send(event: SubscriptionEvent, frame: object, done: LaneCallback): void {
       queue.push({ event, frame, done });
       pump();
     },
     inFlight: () => inFlight,
-    waiting: () => queue.length,
+    waiting: () => queue.filter((entry) => !("leave" in entry)).length,
     stop(): void {
       clearTimeout(backoffTimer);
       backoffTimer = undefined;
       dropAll();
     },
   });
+  orderUnsubscribes(lane, (leave) => {
+    queue.push({ leave });
+    pump();
+  });
+  return lane;
 }

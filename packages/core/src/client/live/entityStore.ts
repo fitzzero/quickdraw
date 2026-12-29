@@ -32,6 +32,7 @@
 import { CLIENT_EVENTS } from "../../contract/names";
 import type { QuickdrawError } from "../../protocol/errors";
 import { entityKey } from "../keys";
+import { sendUnsubscribe } from "../unsubscribe";
 import {
   EMPTY_ENTITY,
   applyEntityFrame,
@@ -256,11 +257,11 @@ function send(state: State, service: string, rows: readonly Row[]): void {
 
 function flush(state: State): void {
   state.scheduled = false;
-  const { socket } = state.host.connection;
+  const { socket, subscriptionLane } = state.host.connection;
   const { maxSubscribeIds } = limitsOf(state.host);
   for (const [service, ids] of state.leaving) {
-    for (const run of socket.connected ? chunks([...ids], maxSubscribeIds) : []) {
-      socket.emit(CLIENT_EVENTS.unsub, { s: service, ids: run });
+    for (const run of chunks([...ids], maxSubscribeIds)) {
+      sendUnsubscribe(socket, subscriptionLane, CLIENT_EVENTS.unsub, { s: service, ids: run });
     }
   }
   state.leaving.clear();

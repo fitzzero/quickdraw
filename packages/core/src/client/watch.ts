@@ -46,6 +46,7 @@ import { isRecord } from "../protocol/guards";
 import { DEFAULT_BACKOFF_MS, retryAfterOf, type BackoffKind } from "./backoff";
 import type { QuickdrawSocket } from "./connection";
 import type { SubscriptionLane } from "./lane";
+import { sendUnsubscribe } from "./unsubscribe";
 
 /** One watch of a change topic, as `connection.watch` takes it. */
 export interface TopicWatch {
@@ -343,8 +344,9 @@ function leave(registry: Registry, topic: Topic): void {
   topic.attempt += 1;
   releaseHolds(topic);
   const sent = topic.state === "joining" || topic.state === "joined";
-  if (sent && registry.host.socket.connected) {
-    registry.host.socket.emit(CLIENT_EVENTS.unwatch, topic.frame);
+  if (sent) {
+    const { socket, lane } = registry.host;
+    sendUnsubscribe(socket, lane, CLIENT_EVENTS.unwatch, topic.frame);
   }
 }
 

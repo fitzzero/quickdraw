@@ -208,7 +208,8 @@ places of that change in an app, or makes the edit.
 - **A subscribe that waits for its turn hears that the page let go.** A socket
   has eight subscribes answered at a time, and the others wait. One that the
   client takes back in that time no longer enters its room, for a row, a list, a
-  topic and a stream, so the server sends nothing that nobody shows.
+  topic and a stream, so the server sends nothing that nobody shows. The client
+  sends an unsubscribe after the subscribes that still wait on its side.
 - **A list drops an item that left it, also when the line breaks twice in a
   row.** After a lost connection the client asks once more for the items that the
   first page doesn't bring. When the connection is lost again before that answer,
