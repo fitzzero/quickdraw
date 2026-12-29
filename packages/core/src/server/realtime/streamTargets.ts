@@ -113,8 +113,8 @@ export function inStreamRoom(
 
 /**
  * Authorizes a subscriber of `target`: rejects with `FORBIDDEN` for a
- * principal of a kind the service or the stream does not admit, for a closed stream, or
- * for a socket outside the app room `access: { room }` names, and otherwise
+ * principal of a kind the service or the stream does not admit, for a closed
+ * stream, or for a socket outside the app room `access: { room }` names, and otherwise
  * as the access engine decides the stream's form (`UNAUTHENTICATED` for an
  * anonymous socket unless the form is `"public"`).
  */

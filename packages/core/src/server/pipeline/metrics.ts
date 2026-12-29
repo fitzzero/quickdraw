@@ -1,11 +1,11 @@
 // The completion record (RFC 0003 section 9, step 9) and call logging. Every
 // call produces exactly one record, handed to `onCall`, and one log entry:
 // `debug` normally, `warn` when slower than `slowMs` (its method's own, else
-// the dispatcher's) or larger than `maxResponseBytes`, `error` when the call failed with `INTERNAL` or
-// `TIMEOUT` (the failures that are the server's fault). An `INTERNAL`
-// entry carries the original error with its stack, and a slow call's names
-// the part of it that took longest. This replaces 4.1's two `info` entries
-// per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
+// the dispatcher's) or larger than `maxResponseBytes`, `error` when the call
+// failed with `INTERNAL` or `TIMEOUT` (the failures that are the server's
+// fault). An `INTERNAL` entry carries the original error with its stack, and a
+// slow call's names the part of it that took longest. This replaces 4.1's two
+// `info` entries per call (4.1 `src/server/ServiceRegistry.ts:331-373`).
 //
 // The live updates a call's writes send leave after its reply, one batch at
 // a time for the whole server (`../uow/flush.ts`), so no call's record holds

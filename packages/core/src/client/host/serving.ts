@@ -11,8 +11,8 @@
 // and through its way out, so a peer's feed never waits on it and a peer
 // cannot flood the host with them. A peer is detached when its link
 // closes. The host's own client hears of each service as it is served, so its
-// feeds held before that get their seeds too. The last runtime's removal stops it all: the links close, and no
-// request is answered.
+// feeds held before that get their seeds too. The last runtime's removal
+// stops it all: the links close, and no request is answered.
 //
 // React-free.
 

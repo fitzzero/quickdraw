@@ -4,8 +4,8 @@
 // `access`, never inside a form, at three levels that only narrow:
 // `initQuickdraw({ kinds })` for every service the instance defines,
 // `defineService(contract, { kinds })` within it, and a method's, a stream's
-// or a channel's `kinds` within its service's. A level that declares none takes the list above it;
-// `undefined` all the way up admits every kind.
+// or a channel's `kinds` within its service's. A level that declares none
+// takes the list above it; `undefined` all the way up admits every kind.
 //
 // The check runs before the access form and outside the access engine, so an
 // app's own engine (which sees only the form) cannot skip it, and neither can
@@ -20,9 +20,8 @@
 // `qd:sub`, `qd:col:sub`, `qd:watch` and `qd:stream:sub` check their
 // service's list, `qd:stream:sub` its stream's too, and a channel drops the
 // message of a socket of another kind, against a set made when the service is
-// defined. A socket's kind is
-// set at its handshake and grant pushes keep it, so nothing is ever revoked
-// for a kind.
+// defined. A socket's kind is set at its handshake and grant pushes keep it,
+// so nothing is ever revoked for a kind.
 
 import { QuickdrawError } from "../../protocol/errors";
 import type { Principal } from "../types";

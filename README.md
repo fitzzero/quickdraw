@@ -4024,7 +4024,8 @@ export function useArenaHost(arenaId: string): void {
   large for a message of its own is refused (`INTERNAL`), and what the
   relay drops on `rel` is sent again, in order. The host's own
   `useChannel` and `useStream` for its room reach it over an in-process
-  link, so the host's own client is one of its `peers` too. One
+  link, so the host's own client is one of its `peers` too. A feed held
+  before `serve` gets its seed once the page serves it. One
   connection serves several contracts in a room, one `serve` each, over
   the same links; serving one contract twice in a room throws.
 - `hostOf(connection, room)` and `onHostChange(connection, listener)`
