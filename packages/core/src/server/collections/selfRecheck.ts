@@ -15,12 +15,13 @@
 // | `{ service: S }`             | every self scope of S: `reset`                                   |
 // | `{ service: P, id, userId }` | scope `userId`: `reset`; the client loads it again, filtered     |
 // | `{ service: P }`             | every self scope of S: `reset`                                   |
-// | `{ service: P, id }`         | not checked again: its rows leave at their next write or at the  |
-// |                              | list's next load, and no new data reaches the user meanwhile     |
+// | `{ service: P, id }`         | not checked again: its rows leave at their next write or when    |
+// |                              | the list is opened again, and no new data reaches the user       |
+// |                              | meanwhile                                                        |
 // | grants reloaded              | that user's self scopes: `reset`                                 |
 //
-// Every change the table re-checks also raises the resume floor of the
-// scopes it concerns (the user's scope, or every scope of the collection)
+// Every change of the table but the first also raises the resume floor of
+// the scopes it concerns (the user's scope, or every scope of the collection)
 // past every revision taken so far, whether or not anyone subscribes to
 // them here: a client that closed the list, or was offline, and resumes it
 // later then reads a filtered page instead of keeping the rows it lost. A
@@ -195,18 +196,20 @@ function recheckScopes(
  * process. Never throws.
  */
 export async function recheckSelf(hub: CollectionHub, change: AccessChange): Promise<void> {
-  // A row's own access columns: the flush's deltas are checked (S), or a documented gap (P).
-  if (change.id !== undefined && change.userId === undefined) {
-    return;
-  }
   const { io } = hub;
+  // A row's own access columns, for whoever reads it.
+  const everyone = change.id !== undefined && change.userId === undefined;
   const work: Promise<void>[] = [];
   for (const collection of selfCollections(hub)) {
     if (!policyServices(hub, collection.service).has(change.service)) {
       continue;
     }
+    if (everyone && change.service === collection.service.name) {
+      // The same flush's deltas are checked.
+      continue;
+    }
     raiseFloor(hub, collection, change.userId);
-    if (io !== undefined) {
+    if (io !== undefined && !everyone) {
       work.push(...recheckScopes(hub, io, collection, change));
     }
   }

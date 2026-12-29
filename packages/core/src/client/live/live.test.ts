@@ -114,22 +114,24 @@ describe.each(CACHES)("over $name", (kind) => {
       const { app } = await live.start();
       const board = live.board();
       const ada = await client(app.url, board.ada);
-      ada.data.entities.subscribe("taskService", [board.t1]);
-      await until(() => entityOf(ada, board.t1)?.data !== undefined);
-      const loaded = entityOf(ada, board.t1);
+      const project = (): EntityEntry | undefined =>
+        ada.cache.entry(entityKey("projectService", board.p1));
+      ada.data.entities.subscribe("projectService", [board.p1]);
+      await until(() => project()?.data !== undefined);
+      const loaded = project();
 
       const first = ada.connection.socket.id;
       app.server.rotate({ withinMs: 0 });
       await until(() => framesOf(ada.sent, "qd:sub").length === 2);
       expect(ada.connection.socket.id).not.toBe(first);
       expect(framesOf(ada.sent, "qd:sub")[1]).toEqual({
-        s: "taskService",
-        ids: [board.t1],
+        s: "projectService",
+        ids: [board.p1],
         revs: [loaded?.rev],
       });
       await tick(100);
       // Not modified: the very same entry, data and revision.
-      expect(entityOf(ada, board.t1)).toBe(loaded);
+      expect(project()).toBe(loaded);
     });
 
     it("drops a row whose access is revoked, and shows FORBIDDEN", async () => {

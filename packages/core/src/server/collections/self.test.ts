@@ -207,6 +207,20 @@ describe("access changes and a self scope", () => {
     expect(resumed).toMatchObject({ ok: true, items: [], total: 0 });
   });
 
+  it("makes a resume read a page after a change to who may read a parent row", async () => {
+    const app = await start();
+    await h.prisma.task.update({ where: { id: board.t1 }, data: { assigneeId: board.di } });
+    const di = await connect(app, as(board.di));
+    const first = await colSub(di.connection, "mine", board.di);
+    expect(first).toMatchObject({ ok: true, items: [{ id: board.t1 }] });
+    await colUnsub(di.connection, "mine", board.di);
+    // P1's access list no longer names di.
+    await write(app, (db) => db.project.update({ where: { id: board.p1 }, data: { acl: [] } }));
+    const again = await colSub(di.connection, "mine", board.di, { since: first.rev as number });
+    expect(again).not.toHaveProperty("resumed");
+    expect(again).toMatchObject({ ok: true, items: [], total: 0 });
+  });
+
   it("resets a self list when its user's grants are loaded again", async () => {
     const app = await start({ loadServiceAccess: () => ({}) });
     const cy = await connect(app, as(board.cy));

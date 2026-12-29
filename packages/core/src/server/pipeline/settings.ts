@@ -113,7 +113,8 @@ export interface PipelineOptions extends TrackingOptions {
    * query returns, for a query whose output is one projection row and whose
    * input has an `id`: the service's `versionColumn`, or the change log;
    * only when the method's form checked that row (an `entry` form on `id`, a
-   * `rowless` method, or the service's `Admin` bypass). A source of the
+   * `rowless` method, or the service's `Admin` bypass), and every reader gets
+   * the same fields of it. A source of the
    * app's own must answer only for rows the form let the caller read: a
    * version is a one-bit oracle, answered before the handler runs.
    */

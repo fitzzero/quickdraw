@@ -10,7 +10,9 @@
 //    do not push revisions ahead of the clock (`currentRev`); behind a
 //    cluster's counter, the counter's last one (`cluster/revisions.ts`);
 // 3. find which held rows are unchanged ("not modified"): one narrow read of
-//    the service's `versionColumn`, or the change log;
+//    the service's `versionColumn`, or the change log. A revision doesn't say
+//    at which level the client got the row, so none is when the service's
+//    levels see different fields: such a row is read again;
 // 4. read the other allowed rows in one `findMany` with the entity
 //    projection's select;
 // 5. put the socket in the room of each row found, for its level, and record
@@ -50,7 +52,7 @@ import { projectRow } from "./projection";
 import { anchorsOf, resolveAccess, subscriberLevel } from "./resolve";
 import { TOO_MANY_ROWS, type EntitySubscription } from "./subscriptions";
 import { strip } from "./tiers";
-import { rowVersions, unchangedRows } from "./versions";
+import { rowVersions, sameAtEveryLevel, unchangedRows } from "./versions";
 
 /** How often a subscribe resolves access again after its reads, while access keeps changing. */
 export const MAX_RECHECKS = 3;
@@ -357,7 +359,8 @@ async function answerBatch(batch: Batch, held: ReadonlyMap<string, Revision>): P
   }
   const claimed = hub.revisions.claim();
   const rev = typeof claimed === "number" ? claimed : await claimed;
-  const heldAllowed = new Map([...held].filter(([id]) => allowed.has(id)));
+  const comparable = sameAtEveryLevel(target.service);
+  const heldAllowed = new Map([...held].filter(([id]) => comparable && allowed.has(id)));
   const versions = await rowVersions(hub, target.service, [...heldAllowed.keys()]);
   const unchanged = unchangedRows(versions, heldAllowed);
   const toRead = [...allowed].filter((id) => !unchanged.has(id) && !versions.missing.has(id));

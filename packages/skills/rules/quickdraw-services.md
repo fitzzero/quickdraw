@@ -544,7 +544,8 @@ again.
 on the input alone); `versionColumn: "updatedAt"` answers "not modified"
 cheaply, for a query whose form checked the row its `id` names (an `entry`
 form on `id`), or that says `rowless: true` under a form that checks no
-row. The quickdraw lint rules enforce most of this file (`no-untracked-write`,
+row, and only while the contract's `fields` give no level more than another
+(such a row is always read). The quickdraw lint rules enforce most of this file (`no-untracked-write`,
 `no-foreign-write`, `no-nested-write`, `no-raw-sql-write`, `no-manual-emit`,
 `no-unbounded-read`, `no-db-call-in-loop`, `no-load-then-filter`,
 `prefer-kit`): fix the code, not the rule. In development the server also

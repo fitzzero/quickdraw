@@ -3,7 +3,8 @@
 // row's removal, and a field above the viewer's access level never reaches
 // the viewer: not in the first answer, not in any frame.
 
-import { within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
+import * as React from "react";
 import { describe, expect, it } from "vitest";
 import { createQuickdrawClient } from "../../src/client/index";
 import { renderWithQuickdraw } from "../../src/testing/client";
@@ -93,5 +94,49 @@ describe("useEntity", () => {
     expect(toReader.filter((frame) => carriesNotes(frame.data))).toEqual([]);
     // Behind a cluster adapter the rename goes out whole too, so the owner's copy carries notes.
     expect(toOwner.filter((frame) => carriesNotes(frame.data))).toHaveLength(inCluster() ? 2 : 1);
+  });
+
+  it("shows the fields of the level the viewer has when they come back to a row", async () => {
+    const { app } = await e2e.start();
+    const board = e2e.board();
+    const setRole = async (role: string) =>
+      await app
+        .as(as(board.ada))
+        .projectService.setRole({ projectId: board.p1, userId: board.bo, role });
+    await setRole("Admin");
+    function Page() {
+      const [away, setAway] = React.useState(false);
+      return (
+        <>
+          <button onClick={() => setAway((before) => !before)}>go</button>
+          {away ? <p>elsewhere</p> : <Row id={board.t1} />}
+        </>
+      );
+    }
+    const bo = await renderWithQuickdraw(<Page />, { app, as: as(board.bo), client: qd });
+    const go = (): void => {
+      fireEvent.click(bo.getByText("go"));
+    };
+    const showsNotes = (): boolean =>
+      bo.getByText(/^fields /).textContent?.includes("notes") === true;
+    await bo.findByText("title T1");
+    expect(showsNotes()).toBe(true);
+
+    for (const role of ["Read", "Admin"]) {
+      go();
+      await bo.findByText("elsewhere");
+      await setRole(role);
+      go();
+      await waitFor(() => {
+        expect(showsNotes()).toBe(role === "Admin");
+      });
+    }
+    // The same over a lost connection.
+    await bo.disconnect();
+    await setRole("Read");
+    await bo.reconnect();
+    await waitFor(() => {
+      expect(showsNotes()).toBe(false);
+    });
   });
 });

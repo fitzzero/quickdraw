@@ -65,6 +65,19 @@ places of that change in an app, or makes the edit.
   `new URL(location, apiUrl)`. What a real provider is told (`redirect_uri`), the
   redirects to the app's pages, the allowed origins and the cookies are as
   before. (note: mock-sign-in-path)
+- **A row that a page opens again has the fields of the level it has now.** That
+  holds after a lost connection too, on one server and in a cluster, for
+  `useEntity`, `holdEntity` and a query that returns one row. A service whose
+  contract gives some levels more `fields` than others sends the row whole each
+  time and doesn't answer "not modified": a page that opens its rows again costs
+  one read of all of them together. Its queries' answers have no `v`. A service
+  whose levels all see the same fields answers as before. A person's own list
+  (`scopeAccess: "self"`) that is opened again after a change to who may read a
+  parent row, a project's owner for example, loads a page. A test that expects
+  `nm: true` or a `v` from a service with such `fields` has to expect the row. A
+  query's own `version(input, ctx)` is asked as before: when its output has such
+  fields, it has to change with the caller's level too. (note: none, it is in
+  what the server answers and not in the app's code)
 
 ### Client
 

@@ -25,6 +25,12 @@
 //   handler.
 // - `qd:sub` answers "not modified" for an id whose held revision is no
 //   older than the row's version.
+// - Neither does for a row whose fields depend on its reader's level (the
+//   contract's `fields`). A version says that the row is the same, not that
+//   its reader is: a caller whose level changed holds other fields than it
+//   may see now. The row is read, and stripped for the level of now. To name
+//   the level in a query's version would cost more: a lookup of the level on
+//   every call, for a read of one row saved on some.
 
 import type { Revision } from "../../protocol/envelope";
 import { isCustomAccess } from "../access/forms";
@@ -86,6 +92,11 @@ export async function rowVersions(
   return { versions, missing: new Set(ids.filter((id) => !found.has(id))) };
 }
 
+/** True when every level that may subscribe to the service's rows sees the same fields of them. */
+export function sameAtEveryLevel(service: AnyService): boolean {
+  return (service.projections.get("entity")?.tiers.groups.length ?? 1) === 1;
+}
+
 /** The ids whose held revision is no older than their row's version: "not modified". */
 export function unchangedRows(
   versions: RowVersions,
@@ -140,9 +151,9 @@ function checkedRow({ service, method, ctx }: VersionRequest): boolean {
 /**
  * The dispatcher's default `versions`: the version of the row a query
  * returns, for a query whose output is one projection row and whose input
- * has an `id`, when the method's form checked that row (`checkedRow`),
- * attached only when the row returned is row `id`. Any other query has
- * none, and always runs.
+ * has an `id`, when the method's form checked that row (`checkedRow`) and
+ * every reader gets the same fields of it, attached only when the row
+ * returned is row `id`. Any other query has none, and always runs.
  */
 export function createVersionSource(hub: Hub): VersionSource {
   return Object.freeze({
@@ -153,6 +164,7 @@ export function createVersionSource(hub: Hub): VersionSource {
         id === undefined ||
         method.projection === undefined ||
         method.projection.kind === "list" ||
+        method.projection.projection.tiers.tiered ||
         !checkedRow(request)
       ) {
         return undefined;
