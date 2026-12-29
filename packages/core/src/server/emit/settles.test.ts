@@ -485,6 +485,48 @@ describe("a subscribe to rows answers with what holds when it answers", () => {
     );
   });
 
+  describe("a row that its last look finds back", () => {
+    /** Bo's page, which may read T1; T2 is back once every look but the last has read. */
+    const backAtLast = async (then: (desk: Served) => (Step | undefined)[]) => {
+      await h.prisma.projectMember.deleteMany({
+        where: { projectId: board.p2, userId: board.bo },
+      });
+      const desk = await serve();
+      const page = await openPage(desk);
+      // Whoever cy is meanwhile, access is checked again.
+      const other = (role: string) => desk.role(role, board.cy);
+      steps = [
+        other("Moderate"),
+        undefined,
+        other("Read"),
+        other("Moderate"),
+        desk.joins(board.p2),
+        ...then(desk),
+      ];
+      const answers = await page.sub([board.t1, board.t2]);
+      expect(steps).toEqual([]);
+      await settle(page);
+      return { page, answers };
+    };
+
+    it("and that is lost again before it is in its room", async () => {
+      const { page, answers } = await backAtLast((desk) => [desk.leaves(board.p2)]);
+      expect(answers).toEqual(["given", "FORBIDDEN"]);
+      expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Moderate`]);
+    });
+
+    it("and that is written before the answer: whole", async () => {
+      const { page, answers } = await backAtLast((desk) => [
+        undefined,
+        desk.write(() => h.db.task.update({ where: { id: board.t2 }, data: { title: "New" } })),
+      ]);
+      expect(answers).toEqual(["given", "given"]);
+      expect(page.heard).toMatchObject([
+        ["qd:e", { t: "u", id: board.t2, d: { id: board.t2, title: "New" } }],
+      ]);
+    });
+  });
+
   it("a row that comes back, but not for a page that let go of it", async () => {
     await h.prisma.projectMember.deleteMany({
       where: { projectId: board.p1, userId: board.bo },
