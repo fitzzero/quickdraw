@@ -192,10 +192,13 @@ places of that change in an app, or makes the edit.
   to another parent, such as a task to another project, is looked up once more
   when access to such parents changed meanwhile.
 - **A subscribe answers with what holds when it answers.** Access that changes
-  while a row, a list or a stream's computed seed is on its way to a page counts
+  while a row, a page of a list or a stream's computed seed is on its way counts
   for the answer: the page gets the fields of the level it has then, or
   `FORBIDDEN`, and enters a row's or a list's room at that level. That holds for a
   page that asks for a row twice, or lets go of it meanwhile, and in a cluster.
+  The client takes an answer about a row only for the component or the script
+  that still holds it as it asked. A row that is written while it is on its way
+  to a page that asked goes to its subscribers whole, not as a patch.
   A subscribe that no change overlaps costs the reads it did.
 - **A row stays in a person's own list, whichever server's check answers last.**
   In a cluster, when somebody leaves a project and is back at once, their

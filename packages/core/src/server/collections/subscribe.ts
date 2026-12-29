@@ -8,7 +8,8 @@
 // 2. take the revision before any read: the last one taken (`currentRev`),
 //    or a new one when the last is below the scope's resume floor (just
 //    after a reset), so the client can resume from the page it gets;
-// 3. with a cursor, read that page and answer it: paging never joins;
+// 3. with a cursor, read that page, settle as in step 6 and answer it: paging
+//    never joins;
 // 4. with `since`, when this process sees every change (no cluster adapter,
 //    the change log on): join the scope's room, then answer the buffered
 //    deltas since `since` when the buffer covers it. Joining first means a
@@ -280,10 +281,40 @@ async function rereadAt(
   if (changed !== undefined) {
     return changed;
   }
+  return filterMoved(attempt, under) ? await pageRev(attempt) : undefined;
+}
+
+/** What a page read from now on is read under. */
+function readUnder(attempt: Attempt): ReadUnder {
+  return {
+    changes: attempt.hub.subscriptions.accessChanges,
+    principal: attempt.resolvedWith,
+  };
+}
+
+/**
+ * True when a page read under `under` may hold other rows than the subscriber
+ * may read now: in a self scope that follows its service's policy, once access
+ * changed or the principal the page is filtered for.
+ */
+function filterMoved(attempt: Attempt, under: ReadUnder): boolean {
   const moved =
     attempt.hub.subscriptions.accessChanges !== under.changes ||
     attempt.resolvedWith !== under.principal;
-  return moved && followsPolicy(attempt.collection) ? await pageRev(attempt) : undefined;
+  return moved && followsPolicy(attempt.collection);
+}
+
+/** Step 3: a page after the first. */
+async function furtherPage(attempt: Attempt): Promise<CollectionSnapshot> {
+  const under = readUnder(attempt);
+  const page = await pageOf(attempt, await pageRev(attempt));
+  await settleAccess(attempt);
+  if (!filterMoved(attempt, under)) {
+    return page;
+  }
+  const again = await pageOf(attempt, await pageRev(attempt));
+  await settleAccess(attempt);
+  return again;
 }
 
 /** Steps 4 to 6. */
@@ -300,10 +331,7 @@ async function answer(attempt: Attempt): Promise<CollectionSubscribeReply> {
       return { ok: true, resumed: true, rev: replay.rev, deltas: replay.deltas };
     }
   }
-  const under: ReadUnder = {
-    changes: hub.subscriptions.accessChanges,
-    principal: attempt.resolvedWith,
-  };
+  const under = readUnder(attempt);
   const claimed = pageRev(attempt);
   const rev = typeof claimed === "number" ? claimed : await claimed;
   let page = await pageOf(attempt, rev);
@@ -366,7 +394,7 @@ export async function subscribeScope(
     }
     attempt.anchors = anchors;
     if (request.cursor !== undefined) {
-      return await pageOf(attempt, await pageRev(attempt));
+      return await furtherPage(attempt);
     }
     return await answer(attempt);
   } catch (error) {

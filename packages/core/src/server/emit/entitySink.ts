@@ -32,9 +32,9 @@
 // sending `r` without a read.
 //
 // One server sends a row whole too while it is being read to be sent to a
-// page again, whose level changed (`resend` in `revocation.ts`): the page
-// drops that one as older once this frame is there, and a patch would leave it
-// the fields of its old level.
+// page again, whose level changed (`resend` in `revocation.ts`), or that asked
+// for it (`join` in `subscribe.ts`): the page drops that one as older once this
+// frame is there, and a patch would leave it what it had before.
 
 import type { AccessLevel } from "../../contract/access";
 import { entityRoom, SERVER_EVENTS } from "../../contract/names";

@@ -12,12 +12,19 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { applyEntityFrame, applyEntityResult, type EntityEntry } from "../../client/live/entities";
-import { defineContract, via, type EntityFrame, type EntityResult } from "../../index";
+import {
+  defineContract,
+  via,
+  type CollectionSnapshot,
+  type EntityFrame,
+  type EntityResult,
+} from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { deferred, type Deferred } from "../__tests__/fixtures";
 import { as, seedBoard, type Board } from "../access/__tests__/board";
 import { inherit } from "../index";
+import { nextRev } from "../rev";
 import { settle } from "../realtime/__tests__/fixture";
 import {
   isTaskRowRead,
@@ -38,7 +45,12 @@ const labelService = qd.defineService(labelContract, {
 });
 
 const deskContract = defineContract("deskService", {
-  entity: z.object({ id: z.string(), title: z.string(), notes: z.string().nullable() }),
+  entity: z.object({
+    id: z.string(),
+    title: z.string(),
+    assigneeId: z.string().nullable(),
+    notes: z.string().nullable(),
+  }),
   fields: { notes: "Admin" },
   collections: {
     byLabel: {
@@ -46,6 +58,7 @@ const deskContract = defineContract("deskService", {
       item: "entity",
       order: [["id", "asc"]],
     },
+    mine: { scope: "assigneeId", item: "entity", order: [["id", "asc"]] },
   },
   streams: {
     feed: { item: z.string(), scope: "labelId", access: { scope: "Read", of: labelContract } },
@@ -62,6 +75,8 @@ let t3: string;
 let steps: (Step | undefined)[];
 /** What the subscribe read, in order. */
 let own: ("members" | "rows")[];
+/** How many checks of changes have read, and waited for their gate. */
+let waiting: number;
 /** What happens while the stream's service computes a seed. */
 let atSeed: Step | undefined;
 const apps: TestApp[] = [];
@@ -72,7 +87,7 @@ const change = new AsyncLocalStorage<{ readonly gate?: Deferred<void> }>();
 const deskService = qd.defineService(deskContract, {
   model: "task",
   access: inherit({ from: projectContract, via: "projectId" }),
-  collections: { byLabel: { anchor: labelContract } },
+  collections: { byLabel: { anchor: labelContract }, mine: { scopeAccess: "self" } },
   streams: {
     feed: {
       seed: async () => {
@@ -103,6 +118,7 @@ beforeEach(async () => {
   t3 = (await h.prisma.task.create({ data: { projectId: board.p1, title: "T3" } })).id;
   steps = [];
   own = [];
+  waiting = 0;
   atSeed = undefined;
 });
 
@@ -118,7 +134,9 @@ async function serve() {
     }
     const running = change.getStore();
     if (running !== undefined) {
-      await (members ? running.gate?.promise : undefined);
+      const gate = members ? running.gate : undefined;
+      waiting += gate === undefined ? 0 : 1;
+      await gate?.promise;
       return;
     }
     own.push(members ? "members" : "rows");
@@ -128,6 +146,7 @@ async function serve() {
     services: [projectService, labelService, deskService],
     db: h.db,
     storage,
+    auth: { loadServiceAccess: () => ({}) },
   });
   apps.push(app as unknown as TestApp);
   /** A tracked write, through with all it does to subscriptions, unless its checks wait for `gate`. */
@@ -152,6 +171,13 @@ async function serve() {
   };
 }
 
+/** Resolves once `count` checks have read, and wait for their gate. */
+async function held(count: number): Promise<void> {
+  await vi.waitFor(() => {
+    expect(waiting).toBe(count);
+  });
+}
+
 type Served = Awaited<ReturnType<typeof serve>>;
 
 interface Row {
@@ -159,20 +185,21 @@ interface Row {
   readonly notes?: string | null;
 }
 
-/** Bo's page: what it hears, and what it shows of T1 by the client's own rules. */
-async function openPage({ app }: Served) {
+/** Bo's page: what it hears, and what it shows of T1 by the client's own rules, `had` from before. */
+async function openPage({ app }: Served, had?: EntityEntry<Row>) {
   const { socket } = await app.connect(as(board.bo));
   const heard: (readonly [string, unknown])[] = [];
   for (const event of ["qd:e", "qd:c", "qd:stream", "qd:revoked"]) {
     socket.on(event, (frame: unknown) => heard.push([event, frame]));
   }
-  let entry: EntityEntry<Row> | undefined;
+  let entry = had;
   socket.on("qd:e", (frame: EntityFrame<Row>) => {
     ({ entry } = applyEntityFrame(entry, frame));
   });
   return {
     socket,
     heard,
+    entry: () => entry,
     shows: () => entry?.data,
     rooms: () =>
       [...(app.server.io.sockets.sockets.get(socket.id ?? "")?.rooms ?? [])].filter((room) =>
@@ -299,6 +326,109 @@ describe("a subscribe to rows answers with what holds when it answers", () => {
     expect(page.shows()).not.toHaveProperty("notes");
   });
 
+  it.each([
+    ["the fields of its level", "Read", ["id", "title", "assigneeId"]],
+    ["what was written while the page was away", "Admin", ["id", "title", "assigneeId", "notes"]],
+  ])("%s, when the row is written again before the answer", async (_what, role, fields) => {
+    const desk = await serve();
+    await desk.role("Admin")();
+    const away = await openPage(desk);
+    await away.sub();
+    away.socket.close();
+    await desk.role(role)();
+    await desk.write(() =>
+      h.db.task.update({ where: { id: board.t1 }, data: { notes: "Written while away" } }),
+    )();
+    const page = await openPage(desk, away.entry());
+    // The first is read again, in the row's room; the second reaches the page before that answer.
+    steps = [undefined, desk.titled("One"), desk.titled("Two")];
+    expect(await page.sub()).toEqual(["given"]);
+    await settle(page);
+    expect(steps).toEqual([]);
+    expect(Object.keys(page.shows() ?? {}).sort()).toEqual([...fields].sort());
+    expect(page.shows()).toMatchObject({
+      title: "Two",
+      ...(role === "Admin" ? { notes: "Written while away" } : {}),
+    });
+  });
+
+  it("the fields of its level, when a check that began before it answers meanwhile", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await page.sub();
+    const [older, newer] = [deferred(), deferred()];
+    const raised = desk.role("Admin", undefined, older)();
+    await held(1);
+    // Back at Read, which only a reload of the grants tells: its check is out as well.
+    await h.prisma.projectMember.updateMany({
+      where: { projectId: board.p1, userId: board.bo },
+      data: { role: "Read" },
+    });
+    const reloaded = change.run({ gate: newer }, () => desk.app.server.access.refresh(board.bo));
+    await held(2);
+    steps = [
+      undefined,
+      async () => {
+        // Any other change takes a revision; then the older check sends the row for Admins.
+        nextRev();
+        older.resolve();
+        await vi.waitFor(() => {
+          expect(page.shows()).toHaveProperty("notes");
+        });
+      },
+    ];
+    expect(await page.sub()).toEqual(["given"]);
+    newer.resolve();
+    await Promise.all([raised, reloaded]);
+    await settle(page);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Read`]);
+    expect(page.shows()).not.toHaveProperty("notes");
+  });
+
+  it("a row that was lost after its last look", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    let role = "Read";
+    // Whoever cy is meanwhile, access is checked again: until no look is left.
+    const other: Step = async () => {
+      role = role === "Read" ? "Moderate" : "Read";
+      await desk.role(role, board.cy)();
+    };
+    steps = [other, undefined, other, other, other, desk.titled("New"), desk.leaves(board.p1)];
+    expect(await page.sub()).toEqual(["FORBIDDEN"]);
+    expect(own).toEqual(["members", "rows", "members", "members", "members", "members", "rows"]);
+    expect(page.rooms()).toEqual([]);
+  });
+
+  it("and leaves a later subscribe of the page its subscription", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    let role = "Read";
+    const other: Step = async () => {
+      role = role === "Read" ? "Moderate" : "Read";
+      await desk.role(role, board.cy)();
+    };
+    let later: (string | undefined)[] = [];
+    steps = [
+      other,
+      undefined,
+      other,
+      other,
+      // Heard after this look has read: the next one, in the room, finds another level.
+      desk.role("Admin"),
+      undefined,
+      // The row is read again for it. Access moves once more, and the page asks anew.
+      async () => {
+        await other();
+        await page.unsub();
+        later = await page.sub();
+      },
+    ];
+    await page.sub();
+    expect(later).toEqual(["given"]);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Admin`]);
+  });
+
   it("a row the page let go of meanwhile", async () => {
     const desk = await serve();
     const page = await openPage(desk);
@@ -330,8 +460,50 @@ describe("a subscribe to rows answers with what holds when it answers", () => {
 });
 
 describe("a subscribe to a list answers with what holds when it answers", () => {
-  const list = async (page: Awaited<ReturnType<typeof openPage>>) =>
-    await emitWithAck(page.socket, "qd:col:sub", { s: "deskService", c: "byLabel", scope: label });
+  const list = async (
+    page: Awaited<ReturnType<typeof openPage>>,
+    request: { readonly c?: string; readonly cursor?: string | null } = {},
+  ) =>
+    (await emitWithAck(page.socket, "qd:col:sub", {
+      s: "deskService",
+      c: "byLabel",
+      scope: request.c === "mine" ? board.bo : label,
+      limit: 1,
+      ...request,
+    })) as CollectionSnapshot;
+
+  /** T1 and T3 on the label's list, and on bo's own: in pages of one, two pages. */
+  const twoPages = async (): Promise<void> => {
+    await h.prisma.taskLabel.create({ data: { taskId: t3, labelId: label } });
+    await h.prisma.task.updateMany({
+      where: { id: { in: [board.t1, t3] } },
+      data: { assigneeId: board.bo },
+    });
+  };
+
+  it("a page after the first, of a list lost while it was read", async () => {
+    await twoPages();
+    const desk = await serve();
+    const page = await openPage(desk);
+    const { cursor } = await list(page);
+    own = [];
+    steps = [undefined, desk.leaves(board.p1)];
+    expect(await list(page, { cursor })).toMatchObject({ ok: false, e: { code: "FORBIDDEN" } });
+    expect(own).toEqual(["members", "rows", "members"]);
+  });
+
+  it("a page after the first of somebody's own list, with the rows they may see by then", async () => {
+    await twoPages();
+    const desk = await serve();
+    const page = await openPage(desk);
+    const { cursor, items } = await list(page, { c: "mine" });
+    expect(items).toHaveLength(1);
+    expect((await list(page, { c: "mine", cursor })).items).toHaveLength(1);
+    own = [];
+    steps = [undefined, desk.leaves(board.p1)];
+    expect(await list(page, { c: "mine", cursor })).toMatchObject({ ok: true, items: [] });
+    expect(own.slice(0, 2)).toEqual(["members", "rows"]);
+  });
 
   it("a list that was recorded anew, and lost while its page was read again", async () => {
     const desk = await serve();

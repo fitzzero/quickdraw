@@ -33,7 +33,8 @@
 //    join) re-reads that row (behind a cluster's counter, any flush on any
 //    node: every one of them). So does a level that sees other fields: a
 //    frame for the level before may have reached the page, and a client
-//    keeps the newer revision. Then, while access keeps changing, the rows
+//    keeps the newer revision. For the same reason a flush sends the rows
+//    whole from the join to the answer. Then, while access keeps changing, the rows
 //    are resolved again, at most `MAX_RECHECKS` times; a row that was still
 //    moving is denied. A subscription the batch recorded and someone else
 //    ended meanwhile (revocation, a disconnect) is `FORBIDDEN`. One someone
@@ -92,12 +93,16 @@ interface Batch {
   resolvedWith: QuickdrawServerSocket["data"]["principal"];
   /** Per id, how often the socket had unsubscribed from it when the batch began. */
   readonly unsubscribes: ReadonlyMap<string, number>;
+  /** Per id, the socket's subscription when the batch began, if it had one. */
+  readonly before: ReadonlyMap<string, EntitySubscription | undefined>;
   readonly denied: Set<string>;
   /** Answered rows the socket could not hold: past `MAX_ENTITY_IDS_PER_SOCKET` (`CONFLICT`). */
   readonly refused: Set<string>;
   readonly answers: Map<string, Answer>;
   /** Whether the batch put the socket in its rows' rooms (step 5). */
   entered: boolean;
+  /** Ends what `join` noted: until the batch is answered, a flush sends its rows whole. */
+  answered: () => void;
   /** The subscription the batch recorded for each row it joined, while the batch manages it. */
   readonly joined: Map<string, EntitySubscription>;
   /** The rows whose level or anchors the last recheck changed, or that it found lost while access moved. */
@@ -158,10 +163,16 @@ function withdrawn(batch: Batch, id: string): boolean {
 
 /**
  * Step 5: joins the room of each answered row, unless the client withdrew
- * it. `rechecked` when access moved while the rows were read: a page that
- * held one already may have got frames of it for the level before.
+ * it. A row the page held already, whose subscription was recorded anew since
+ * the batch began, is read again: a check answered, and may have sent the row
+ * for another level at a newer revision.
+ *
+ * From here to the answer a flush sends these rows whole, as it does a row
+ * that is sent again (`resend` in `revocation.ts`). Its frame can reach the
+ * page first, at a newer revision, and the client then drops the answer: a
+ * patch would go onto whatever the page had before.
  */
-function join(batch: Batch, rechecked: boolean): void {
+function join(batch: Batch): void {
   const { hub, socket, target } = batch;
   const service = target.service.name;
   batch.entered = true;
@@ -175,12 +186,14 @@ function join(batch: Batch, rechecked: boolean): void {
       batch.refused.add(id);
       continue;
     }
-    if (rechecked && hub.subscriptions.get(socket, service, id) !== undefined) {
+    const held = hub.subscriptions.get(socket, service, id);
+    if (held !== undefined && held !== batch.before.get(id)) {
       batch.overtaken.add(id);
     }
     hub.subscriptions.set(socket, service, id, answer.access);
     batch.joined.set(id, answer.access);
   }
+  batch.answered = hub.subscriptions.resending(service, [...batch.joined.keys()]);
 }
 
 /** Answers the id with `result`, and ends the subscription the batch made; another's is left alone. */
@@ -195,8 +208,15 @@ function retract(batch: Batch, id: string, result: "denied" | "missing"): void {
   }
 }
 
-/** Takes a subscription the batch does not own, if any, for its own: what ends the row ends it too. */
+/**
+ * Takes a subscription the batch does not own, if any, for its own: what
+ * ends the row ends it too. Not once the client unsubscribed: one it has now
+ * belongs to a later batch.
+ */
 function takeOver(batch: Batch, id: string): void {
+  if (withdrawn(batch, id)) {
+    return;
+  }
   const current = batch.hub.subscriptions.get(batch.socket, batch.target.service.name, id);
   if (current !== undefined) {
     batch.joined.set(id, current);
@@ -270,10 +290,10 @@ function settleRow(
   const left = !batch.entered || withdrawn(batch, id);
   if (batch.entered && !isOwn(batch, id)) {
     release(batch, id, answer);
-    if (next === undefined && !left && accessMoved(batch)) {
-      return true;
-    }
-    if (next === undefined && !left) {
+    if (next === undefined) {
+      if (!left && accessMoved(batch)) {
+        return true;
+      }
       takeOver(batch, id);
     }
   }
@@ -390,7 +410,7 @@ async function settleRaces(batch: Batch): Promise<void> {
   for (; rounds < MAX_RECHECKS && accessMoved(batch); rounds += 1) {
     await recheckAccess(batch);
   }
-  join(batch, rounds > 0);
+  join(batch);
   await recheckAccess(batch);
   await rereadStale(batch);
   for (; rounds < MAX_RECHECKS && accessMoved(batch); rounds += 1) {
@@ -491,10 +511,12 @@ export async function subscribe(
     checkedAt: hub.subscriptions.accessChanges,
     resolvedWith: principal,
     unsubscribes: hub.subscriptions.begin(socket, service, request.ids),
+    before: new Map(request.ids.map((id) => [id, hub.subscriptions.get(socket, service, id)])),
     denied: new Set(),
     refused: new Set(),
     answers: new Map(),
     entered: false,
+    answered: () => undefined,
     joined: new Map(),
     moving: new Set(),
     overtaken: new Set(),
@@ -508,6 +530,7 @@ export async function subscribe(
     }
     throw error;
   } finally {
+    batch.answered();
     hub.subscriptions.end(socket, service, request.ids);
   }
   return request.ids.map((id) => resultOf(batch, id));
