@@ -565,7 +565,9 @@ collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).
 Live updates leave after the reply, one batch at a time for the whole
 server: `onFlush` reports each batch's wait (`waitMs`), which is another
 batch's doing, and its own time (`runMs`); it may write to the database, and
-is not called for what it writes. `otelOnCall`, `otelOnCollectionRead` and
+is not called for what it writes. The log names a batch slower than `slowMs`,
+and says once a minute that live updates come late, or that one batch doesn't
+end and holds up all others (`category: "quickdraw.flush"`). `otelOnCall`, `otelOnCollectionRead` and
 `otelOnFlush` from `@fitzzero/quickdraw-core/server/otel` record them with
 OpenTelemetry, and `createServer({ tracing: otelTracing({ tracer }) })` runs
 each call inside a span, with its queries in it once the app registers

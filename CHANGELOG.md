@@ -27,6 +27,19 @@ places of that change in an app, or makes the edit.
   your logger has is passed on as it is. An `async` logger whose promise rejects
   no longer ends the process either. (note: none, an app has nothing to change
   for it)
+- **The log says so for as long as live updates come late, or don't come at
+  all.** They leave one batch at a time. When more batches came than could
+  leave, updates came minutes late for hours, and the log had one line about it
+  or none. When a batch never ended, because of a query that hung, all live
+  updates stopped, and nothing was logged. Now a warning a minute says how late
+  they come, how many batches, and which one took the longest. They are late
+  when they leave more than `slowMs` after their write, the wait and the batch's
+  own time together. A batch that doesn't end is named within a minute, once
+  another one waits behind it. A slow batch has its own warning as before. All
+  of them have `category: "quickdraw.flush"`. The line "Live updates wait … ms
+  for the batches before them" is gone: a log search for it has to look for
+  "Live updates came up to". (note: none, a log search or an alert is not in the
+  app's code)
 
 ### Client
 
