@@ -209,6 +209,11 @@ places of that change in an app, or makes the edit.
   has eight subscribes answered at a time, and the others wait. One that the
   client takes back in that time no longer enters its room, for a row, a list, a
   topic and a stream, so the server sends nothing that nobody shows.
+- **A list drops an item that left it, also when the line breaks twice in a
+  row.** After a lost connection the client asks once more for the items that the
+  first page doesn't bring. When the connection is lost again before that answer,
+  it now asks for them after the next one, and so it does for an item that a
+  change named and the list didn't have yet.
 - **What is let go of and held again within one tick goes on with what arrived in
   between.** A component that comes right back keeps its row, list or feed and
   asks for nothing. It now has the change, the answer or the end of access that

@@ -7,7 +7,9 @@
 //   newest revision applied, and a `resumed` answer brings the deltas missed
 //   meanwhile, applied in the order sent. Any other answer is a snapshot,
 //   applied as one; items loaded before and not on its page are then loaded
-//   again by id, since they may have changed. While `load: "all"` reads
+//   again by id, since they may have changed. Items such a request was not
+//   answered for (the line broke again) are asked for after the next load,
+//   whatever its answer: no delta names them. While `load: "all"` reads
 //   every page again instead, the items of a scope without an index that
 //   none of those pages refreshed are dropped once the last page is read:
 //   they left the scope while it was not followed.
@@ -53,6 +55,7 @@ import {
   endWaits,
   isPage,
   loadItems,
+  loadMissing,
   loadPage,
   observeItems,
   type CollectionEntry,
@@ -145,8 +148,6 @@ interface Pipeline extends LoadSteps {
   allAgain: boolean;
   /** A snapshot replaced a loaded state while every page is read: prune what the pages do not bring back. */
   pruneAfterPages: boolean;
-  /** Item ids patches found missing, loaded at the next microtask. */
-  readonly missing: Set<string>;
 }
 
 function entryOf(p: Pipeline): CollectionEntry {
@@ -215,21 +216,6 @@ function settle(p: Pipeline, error: QuickdrawError | null): void {
   p.settled.clear();
   for (const done of waiting) {
     done(error);
-  }
-}
-
-/** Loads the ids patches found missing, at the next microtask, together. */
-function loadMissing(p: Pipeline, ids: readonly string[]): void {
-  const first = p.missing.size === 0;
-  for (const id of ids) {
-    p.missing.add(id);
-  }
-  if (first && p.missing.size > 0) {
-    queueMicrotask(() => {
-      const wanted = [...p.missing];
-      p.missing.clear();
-      loadItems(p, wanted).catch(() => undefined);
-    });
   }
 }
 
@@ -319,13 +305,15 @@ function applyLoad(
   tellAdditions(p, after.state, { readAt, named: namedIn([...deltas, ...kept]) });
   p.joined = true;
   settle(p, null);
+  const unanswered = base === null ? [] : [...p.unanswered];
+  p.unanswered.clear();
   const reloaded = reply.resumed !== true && base !== null;
   followUp(
     p,
     {
       state: after.state,
       reset: applied.reset || after.reset,
-      missing: [...applied.missing, ...after.missing],
+      missing: [...unanswered, ...applied.missing, ...after.missing],
     },
     reloaded,
   );
@@ -558,6 +546,7 @@ function createPipeline(
     allAgain: false,
     pruneAfterPages: false,
     missing: new Set(),
+    unanswered: new Set(),
     disposed: false,
     page: undefined,
     waits: new Map(),

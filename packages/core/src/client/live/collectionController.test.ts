@@ -279,6 +279,61 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(ids()).toEqual(["a", "b", "c"]);
     });
 
+    it("asks again for the items it did not refresh, or was missing, when the line breaks before their answer", async () => {
+      const { fake, live, entry, ids } = setup();
+      live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1), row("b", 1)], { rev: 100 }));
+      fake.disconnect();
+      fake.reconnect();
+      // B is not on the page: it is asked for by id, and so is C, which a patch names.
+      fake.answer("qd:col:sub", 1, snapshot([row("a", 2)], { rev: 300 }));
+      fake.deliver("qd:c", frame(400, [{ t: "patched", id: "c", d: { v: 5 } }]));
+      await tick(5);
+      const asked = () => fake.sent("qd:col:items").map(({ frame: sent }) => sent.ids);
+      expect(asked()).toEqual([["b", "c"]]);
+      fake.disconnect();
+      await tick(5);
+      fake.reconnect();
+      // Nothing happened to either since, so the resume names none.
+      fake.answer("qd:col:sub", 2, { ok: true, resumed: true, rev: 400, deltas: [] });
+      await tick(5);
+      expect(asked()).toEqual([
+        ["b", "c"],
+        ["b", "c"],
+      ]);
+      fake.answer("qd:col:items", 1, { ok: true, rev: 500, items: [row("c", 5)] });
+      expect(ids()).toEqual(["a", "c"]);
+      expect(entry()?.state?.byId.get("c")).toEqual(row("c", 5));
+      // Answered: the next load asks for none.
+      fake.disconnect();
+      fake.reconnect();
+      fake.answer("qd:col:sub", 3, { ok: true, resumed: true, rev: 500, deltas: [] });
+      await tick(5);
+      expect(asked()).toHaveLength(2);
+    });
+
+    it("asks for no item of a scope whose access was revoked meanwhile", async () => {
+      const { fake, live, ids } = setup();
+      const { controller } = live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a"), row("b")], { rev: 100 }));
+      fake.disconnect();
+      fake.reconnect();
+      fake.answer("qd:col:sub", 1, snapshot([row("a")], { rev: 300 }));
+      await tick(5);
+      fake.disconnect();
+      await tick(5);
+      fake.reconnect();
+      fake.answer("qd:col:sub", 2, {
+        ok: false,
+        e: { code: "FORBIDDEN", message: "Insufficient permissions" },
+      });
+      void controller.refresh();
+      fake.answer("qd:col:sub", 3, snapshot([row("a")], { rev: 400 }));
+      await tick(5);
+      expect(fake.sent("qd:col:items")).toHaveLength(1);
+      expect(ids()).toEqual(["a"]);
+    });
+
     it("a reload cancels the page in flight: its answer is dropped", async () => {
       vi.spyOn(Math, "random").mockReturnValue(0);
       const { fake, live, entry, ids } = setup();

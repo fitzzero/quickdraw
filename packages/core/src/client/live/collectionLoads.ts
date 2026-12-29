@@ -61,6 +61,10 @@ export interface LoadSteps {
   page: Promise<boolean> | undefined;
   /** The waits before a page or items are asked for again, each with what ends it early. */
   readonly waits: Map<ReturnType<typeof setTimeout>, () => void>;
+  /** Item ids patches found missing, or a reload left behind, loaded at the next microtask. */
+  readonly missing: Set<string>;
+  /** Those of them that were asked for in vain: asked for again after the next load. */
+  readonly unanswered: Set<string>;
   /** The page size to ask for now. */
   pageLimit(): number | undefined;
   currentState(): CollectionState | null;
@@ -268,4 +272,23 @@ export async function loadItems(p: LoadSteps, ids: readonly string[]): Promise<v
     return;
   }
   await Promise.all(chunks(wanted, MAX_ITEM_IDS).map((run) => requestItems(p, run)));
+}
+
+/** Loads the ids patches found missing, or a reload left behind, at the next microtask, together. */
+export function loadMissing(p: LoadSteps, ids: readonly string[]): void {
+  const first = p.missing.size === 0;
+  for (const id of ids) {
+    p.missing.add(id);
+  }
+  if (first && p.missing.size > 0) {
+    queueMicrotask(() => {
+      const wanted = [...p.missing];
+      p.missing.clear();
+      loadItems(p, wanted).catch(() => {
+        for (const id of wanted) {
+          p.unanswered.add(id);
+        }
+      });
+    });
+  }
 }
