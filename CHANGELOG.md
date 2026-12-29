@@ -104,6 +104,10 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **`qd.rooms` has `hostOf(room)` and `clearHost(room)`.** Its type declared
+  both, and a hook or a job that called one got a `TypeError`: only a handler's
+  `ctx.rooms` and `server.rooms` had them. An app that passed one of those along,
+  or left a room's host in place because of it, can call `qd.rooms`.
 - **A stream feed never shows the last user's items to the next one.** What is
   let go of stays for a moment, so that a component that comes right back finds
   it. When another user's hello arrived in that moment and the feed was held

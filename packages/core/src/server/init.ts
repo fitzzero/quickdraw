@@ -163,8 +163,9 @@ export interface Quickdraw<T extends QuickdrawTypes> {
    * App rooms from code that is not a handler (RFC 0003 section 12.5), through
    * the dispatcher this instance created last: a game loop's or a job's typed
    * room events (`qd.rooms.emit(room, contract, event, payload)`,
-   * `emitToUser`), and `qd.rooms.leave(room, { userId })`, which takes every
-   * socket of the user out of the room on every node. The same as the
+   * `emitToUser`), `qd.rooms.leave(room, { userId })`, which takes every
+   * socket of the user out of the room on every node, `size(room)`, and a
+   * room's host (`hostOf(room)`, `clearHost(room)`). The same as the
    * socket-free half of `ctx.rooms`; using it before any dispatcher exists
    * throws.
    */
@@ -229,7 +230,7 @@ function streamOf(
     async subscribers(...args: unknown[]): Promise<number> {
       return await (handle().subscribers as (...scope: unknown[]) => Promise<number>)(...args);
     },
-  }) as StreamHandle<AnyContract, string>;
+  } satisfies Record<keyof StreamHandle<AnyContract, string>, unknown>) as StreamHandle<AnyContract, string>;
 }
 
 /** `qd.presence`: presence through the current dispatcher. */
@@ -247,16 +248,19 @@ function presenceOf(current: Current): Presence {
 function roomsOf(current: Current): ServerRooms {
   const rooms = (): ServerRooms => (current() ?? noDispatcher("qd.rooms")).rooms;
   return Object.freeze({
-    emit: (...args: Parameters<ServerRooms["emit"]>) => {
-      rooms().emit(...args);
+    emit: (room, contract, event, payload) => {
+      rooms().emit(room, contract, event, payload);
     },
-    emitToUser: (...args: Parameters<ServerRooms["emitToUser"]>) => {
-      rooms().emitToUser(...args);
+    emitToUser: (userId, contract, event, payload) => {
+      rooms().emitToUser(userId, contract, event, payload);
     },
-    leave: async (room: string, target: Parameters<ServerRooms["leave"]>[1]) =>
-      await rooms().leave(room, target),
-    size: (room: string) => rooms().size(room),
-  }) as ServerRooms;
+    leave: async (room, target) => await rooms().leave(room, target),
+    size: (room) => rooms().size(room),
+    hostOf: (room) => rooms().hostOf(room),
+    clearHost: (room) => {
+      rooms().clearHost(room);
+    },
+  } satisfies ServerRooms);
 }
 
 /**
