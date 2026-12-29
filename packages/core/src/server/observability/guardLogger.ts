@@ -13,7 +13,10 @@
 // show a read-only member of its target unchanged, so a frozen logger could
 // not be guarded, nor the `write` of a Winston child called.
 //
-// Cost: about 0.2 microseconds a call, for its child logger and its record.
+// Cost: none that shows on a call over a socket (`bench/micro/dispatch.mts`),
+// because the framework's own lines, one for each call, go past the proxy
+// (`guardOwn`). With it they took 5 microseconds a call. A line that an app
+// logs through `ctx.log` takes some 2 microseconds more than its logger does.
 
 import { consoleLogger, type Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
@@ -129,6 +132,23 @@ function guard(held: Held): Logger {
   return new Proxy(held, TRAPS) as unknown as Logger;
 }
 
+const METHODS = ["debug", "info", "warn", "error", "child"] as const;
+
+/**
+ * The guarded logger that the framework itself calls: its five methods are
+ * members of it, and only what else an app asks of it goes to the proxy
+ * behind them.
+ */
+function guardOwn(held: Held): Logger {
+  const proxy = guard(held);
+  const own = Object.create(proxy) as Logger;
+  for (const method of METHODS) {
+    const value: unknown = Reflect.get(proxy, method, own);
+    Object.defineProperty(own, method, { value, enumerable: true });
+  }
+  return own;
+}
+
 /** Each logger's guarded one, so that one given in several places is told of once a minute, not once for each. */
 const GUARDED = new WeakMap<Logger, Logger>();
 
@@ -143,7 +163,7 @@ export function guardLogger(logger: Logger | undefined): Logger {
   const given = logger ?? consoleLogger;
   let guarded = GUARDED.get(given);
   if (guarded === undefined) {
-    guarded = guard({ logger: given, fault: createFault() });
+    guarded = guardOwn({ logger: given, fault: createFault() });
     GUARDED.set(given, guarded);
     // One that is guarded already stays as it is.
     GUARDED.set(guarded, guarded);

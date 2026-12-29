@@ -149,20 +149,29 @@ describe("what a guarded logger has beside the five methods", () => {
 
   it("is its own: methods, private fields, accessors and its class", () => {
     const lines: string[] = [];
-    const log = guardLogger(new AppLogger(lines)).child({ requestId: "r1" }) as AppLogger;
-    log.http("one");
-    log.level = "debug";
-    log.http("two");
-    expect(log.level).toBe("debug");
-    expect(lines).toEqual(['info {"requestId":"r1"} one', 'debug {"requestId":"r1"} two']);
-    expect(log).toBeInstanceOf(AppLogger);
-    expect("http" in log && !("trace" in log)).toBe(true);
-    expect(() => log.info()).not.toThrow();
+    const root = guardLogger(new AppLogger(lines)) as AppLogger;
+    // A call's `ctx.log`, and a channel's, which is the server's own logger.
+    for (const log of [root.child({ requestId: "r1" }), root]) {
+      log.http("one");
+      log.level = "debug";
+      log.http("two");
+      expect(log.level).toBe("debug");
+      expect(log).toBeInstanceOf(AppLogger);
+      expect("http" in log && !("trace" in log)).toBe(true);
+      expect(() => log.info()).not.toThrow();
+    }
+    expect(lines).toEqual([
+      'info {"requestId":"r1"} one',
+      'debug {"requestId":"r1"} two',
+      "info {} one",
+      "debug {} two",
+    ]);
   });
 
-  it("is there for a copy too, whose five methods are guarded as well", () => {
+  it("is there for a copy of ctx.log too, whose five methods are guarded as well", () => {
     const http = vi.fn();
-    const copy = { ...guardLogger({ ...failing(), http } as Logger) } as Logger & {
+    const child = () => ({ ...failing(), http });
+    const copy = { ...guardLogger({ ...failing(), child }).child({}) } as Logger & {
       http: (message: string) => void;
     };
     copy.http("hello");
