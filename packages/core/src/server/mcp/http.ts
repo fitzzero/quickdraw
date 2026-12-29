@@ -17,9 +17,9 @@
 // for (`session.ts`); a client that goes away cancels its call.
 
 import type { IncomingMessage } from "node:http";
-import { consoleLogger, type Logger } from "../../contract/logger";
 import { INTERNAL_MESSAGE, QuickdrawError } from "../../protocol/errors";
 import { QUICKDRAW_VERSION } from "../../version";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { describeError } from "../pipeline/metrics";
 import type { HttpRouter } from "../transports/http";
 import { requestGate, type AllowedOrigin, type RequestGate } from "./httpRequest";
@@ -124,7 +124,7 @@ function resolveSettings(options: McpHttpRouterOptions): Settings {
     registry: options.registry,
     prefix: normalizePath(options.path ?? "/mcp"),
     maxBodyBytes,
-    logger: options.logger ?? consoleLogger,
+    logger: guardLogger(options.logger),
     gate: requestGate(options.allowedOrigins, options.allowedHosts),
     serverInfo: Object.freeze({ name, version }),
   };

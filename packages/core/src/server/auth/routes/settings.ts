@@ -2,7 +2,7 @@
 // `createAuthRoutes`' options: the session keys, the origin allowlist, the
 // URLs, the cookie, and the process's record of redeemed OAuth states.
 
-import { consoleLogger, type Logger } from "../../../contract/logger";
+import { guardLogger, type Logger } from "../../observability/guardLogger";
 import {
   clearStaleHostSession,
   cookieDomainFromEnv,
@@ -257,7 +257,7 @@ export function routeSettings(options: AuthRoutesOptions): RouteSettings {
   }
   const successPath = landingPathOf(options.successPath, "successPath", "/");
   const cookie = cookieOf(options.cookie);
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   const publicUrl = publicUrlOf(options.publicUrl);
   const keys = checkSessionKeys(options, OWNER);
   const settings: RouteSettings = Object.freeze({

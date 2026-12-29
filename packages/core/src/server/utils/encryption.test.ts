@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { throwingLogger } from "../__tests__/fixtures";
 import { decrypt, decryptIfEncrypted, encrypt, isEncrypted, tryDecrypt } from "./encryption";
 
 const TEST_KEY = "0123456789abcdef".repeat(4);
@@ -40,6 +41,10 @@ describe("encryption", () => {
     const ciphertext = encrypt("value");
     process.env.ENCRYPTION_KEY = "fedcba9876543210".repeat(4);
     expect(tryDecrypt(ciphertext)).toBeNull();
+    // Also with a logger that throws.
+    const logger = throwingLogger();
+    expect(tryDecrypt(ciphertext, logger)).toBeNull();
+    expect(logger.tried).toHaveLength(1);
   });
 
   it("throws without a valid ENCRYPTION_KEY", () => {

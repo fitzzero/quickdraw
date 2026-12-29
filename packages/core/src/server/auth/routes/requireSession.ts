@@ -44,7 +44,7 @@
 // `loadPrincipal` still goes to `next(error)`.
 
 import type { ServerResponse } from "node:http";
-import { consoleLogger, type Logger } from "../../../contract/logger";
+import { guardLogger, type Logger } from "../../observability/guardLogger";
 import { httpCredentialOf, transportCookieNaming, type HttpRequest } from "../../transports/body";
 import type { Principal } from "../../types";
 import { checkTokenPrecedence, type TokenPrecedence } from "../restMiddleware";
@@ -181,7 +181,7 @@ function sessionCheck(
     options.allowedOrigins === undefined
       ? undefined
       : originAllowlist(options.allowedOrigins, owner, true);
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   const noList = noListMessage(owner);
   let toldNoList = false;
   return async (req) => {

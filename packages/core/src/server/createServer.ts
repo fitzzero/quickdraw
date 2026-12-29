@@ -13,7 +13,6 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from "node:http";
-import { consoleLogger, type Logger } from "../contract/logger";
 import {
   createDispatcher,
   detachDispatcher,
@@ -43,6 +42,7 @@ import {
   type ServerWatchdog,
   type StallWatchdogOptions,
 } from "./lifecycle";
+import { guardLogger, type Logger } from "./observability/guardLogger";
 import { editsGrants, type AnyService } from "./service";
 import {
   createGrantsSink,
@@ -587,7 +587,7 @@ export function createServer<const S extends readonly AnyService[]>(
   checkOptions(options);
   checkHostMode(options.services, options.peers === true);
   const legacyWire = resolveLegacyWire(options.legacyWire, options.services);
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   warnOnAuth(options.services, options.auth, logger);
   const watchdog = prepareWatchdog(options, options.stallWatchdog);
   const stats = prepareCallStats(options.callStats);

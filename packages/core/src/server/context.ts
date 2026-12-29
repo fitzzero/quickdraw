@@ -58,7 +58,11 @@ export interface BaseContext<P = Principal, M = McpContext> {
    * or runs past its time limit. Pass it to anything that can stop early.
    */
   readonly signal: AbortSignal;
-  /** A logger bound to this call's service, method and request id. */
+  /**
+   * A logger bound to this call's service, method and request id: a child of
+   * the app's own, with all that has. `debug`, `info`, `warn`, `error` and
+   * `child` never throw.
+   */
   readonly log: Logger;
   /** Identifies this call in logs and in its completion record. */
   readonly requestId: string;

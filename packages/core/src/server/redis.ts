@@ -31,11 +31,10 @@
  */
 
 import type { Server as SocketIOServer } from "socket.io";
-import type { Logger } from "../contract/logger";
-import { consoleLogger } from "../contract/logger";
 import { clusterTimeoutOf } from "./cluster/acks";
 import { watchAdapterClients } from "./cluster/adapterClients";
 import { deploymentOf } from "./cluster/deployment";
+import { guardLogger, type Logger } from "./observability/guardLogger";
 import { seedRoomHosts } from "./realtime/hosts";
 import { isModuleNotFound, loadRedisPeers } from "./redisPeers";
 import type { QuickdrawIo } from "./transports/types";
@@ -169,9 +168,7 @@ export async function setupRedisAdapter(
   io: SocketIOServer,
   options: RedisAdapterOptions = {},
 ): Promise<RedisAdapterResult> {
-  const logger =
-    options.logger?.child({ service: "RedisAdapter" }) ??
-    consoleLogger.child({ service: "RedisAdapter" });
+  const logger = guardLogger(options.logger).child({ service: "RedisAdapter" });
 
   const { host = "localhost", port = 6379, password, db = 0 } = options;
   const key = options.keyPrefix ?? deploymentOf(io);
