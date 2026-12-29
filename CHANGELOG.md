@@ -203,6 +203,10 @@ places of that change in an app, or makes the edit.
 - **A row stays in a person's own list, whichever server's check answers last.**
   In a cluster, when somebody leaves a project and is back at once, their
   `scopeAccess: "self"` list ends with the rows that they may see.
+- **What is let go of and held again within one tick goes on with what arrived in
+  between.** A component that comes right back keeps its row, list or feed and
+  asks for nothing. It now has the change, the answer or the end of access that
+  the server sent in just that moment, with the hooks and without React.
 
 ## [5.3.0] - 2026-12-26
 
