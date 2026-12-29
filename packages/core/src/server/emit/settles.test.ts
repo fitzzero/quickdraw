@@ -126,7 +126,7 @@ afterEach(async () => {
   await Promise.all(apps.splice(0).map(async (app) => await app.close()));
 });
 
-async function serve() {
+async function serve(limits?: { readonly maxInFlight: number }) {
   const { storage } = recordingStorage(h.storage, async (read) => {
     const members = read.model === "projectMember";
     if (!members && !isTaskRowRead(read)) {
@@ -147,6 +147,7 @@ async function serve() {
     db: h.db,
     storage,
     auth: { loadServiceAccess: () => ({}) },
+    ...(limits === undefined ? {} : { limits: { subscriptions: limits } }),
   });
   apps.push(app as unknown as TestApp);
   /** A tracked write, through with all it does to subscriptions, unless its checks wait for `gate`. */
@@ -166,6 +167,10 @@ async function serve() {
       write(() => h.db.projectMember.delete(member(projectId)), gate),
     moves: (projectId: string) =>
       write(() => h.db.task.update({ where: { id: board.t1 }, data: { projectId } })),
+    joins: (projectId: string) =>
+      write(() =>
+        h.db.projectMember.create({ data: { projectId, userId: board.bo, role: "Read" } }),
+      ),
     titled: (title: string) =>
       write(() => h.db.task.update({ where: { id: board.t1 }, data: { title } })),
   };
@@ -443,6 +448,122 @@ describe("a subscribe to rows answers with what holds when it answers", () => {
     expect(page.rooms()).toEqual([]);
   });
 
+  it.each([
+    ["it had before", true],
+    ["it asks for the first time", false],
+  ])("a row %s, that one change took and another gives back meanwhile", async (_what, had) => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    if (had) {
+      await page.sub();
+      own = [];
+    }
+    // Saved, and not heard yet.
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    steps = [desk.joins(board.p1)];
+    expect(await page.sub()).toEqual(["given"]);
+    expect(own).toEqual(["members", "members", "rows"]);
+    await settle(page);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Read`]);
+    expect(page.shows()).toMatchObject({ title: "T1" });
+  });
+
+  it("a row that comes back while the others are in their rooms already", async () => {
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p2, userId: board.bo },
+    });
+    const desk = await serve();
+    const page = await openPage(desk);
+    // T1 is read again, in its room; then bo joins P2, and T2 is written.
+    steps = [undefined, desk.titled("New"), desk.joins(board.p2)];
+    expect(await page.sub([board.t1, board.t2])).toEqual(["given", "given"]);
+    expect(steps).toEqual([]);
+    expect(page.rooms().sort()).toEqual(
+      [`qd:e:deskService:${board.t1}@Moderate`, `qd:e:deskService:${board.t2}@Read`].sort(),
+    );
+  });
+
+  describe("a row that its last look finds back", () => {
+    /** Bo's page, which may read T1; T2 is back once every look but the last has read. */
+    const backAtLast = async (then: (desk: Served) => (Step | undefined)[]) => {
+      await h.prisma.projectMember.deleteMany({
+        where: { projectId: board.p2, userId: board.bo },
+      });
+      const desk = await serve();
+      const page = await openPage(desk);
+      // Whoever cy is meanwhile, access is checked again.
+      const other = (role: string) => desk.role(role, board.cy);
+      steps = [
+        other("Moderate"),
+        undefined,
+        other("Read"),
+        other("Moderate"),
+        desk.joins(board.p2),
+        ...then(desk),
+      ];
+      const answers = await page.sub([board.t1, board.t2]);
+      expect(steps).toEqual([]);
+      await settle(page);
+      return { page, answers };
+    };
+
+    it("and that is lost again before it is in its room", async () => {
+      const { page, answers } = await backAtLast((desk) => [desk.leaves(board.p2)]);
+      expect(answers).toEqual(["given", "FORBIDDEN"]);
+      expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Moderate`]);
+    });
+
+    it("and that is written before the answer: whole", async () => {
+      const { page, answers } = await backAtLast((desk) => [
+        undefined,
+        desk.write(() => h.db.task.update({ where: { id: board.t2 }, data: { title: "New" } })),
+      ]);
+      expect(answers).toEqual(["given", "given"]);
+      expect(page.heard).toMatchObject([
+        ["qd:e", { t: "u", id: board.t2, d: { id: board.t2, title: "New" } }],
+      ]);
+    });
+  });
+
+  it("a row that comes back, but not for a page that let go of it", async () => {
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const desk = await serve();
+    const page = await openPage(desk);
+    steps = [
+      async () => {
+        await page.unsub();
+        await desk.joins(board.p1)();
+      },
+    ];
+    expect(await page.sub()).toEqual(["given"]);
+    expect(page.rooms()).toEqual([]);
+  });
+
+  it("and sends a row it refused, when the change that took it is heard and it is back by then", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await page.sub();
+    // Saved, and not heard yet.
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    expect(await page.sub()).toEqual(["FORBIDDEN"]);
+    expect(page.shows()).toBeUndefined();
+    await desk.joins(board.p1)();
+    await settle(page);
+    expect(page.rooms()).toEqual([`qd:e:deskService:${board.t1}@Read`]);
+    expect(page.shows()).toMatchObject({ title: "T1" });
+    // Once: the next check that keeps it sends nothing.
+    const heard = page.heard.length;
+    await desk.role("Moderate")();
+    await settle(page);
+    expect(page.heard).toHaveLength(heard);
+  });
+
   it("and sends no frame for a level it lost while the row was read", async () => {
     const desk = await serve();
     await desk.role("Admin")();
@@ -562,5 +683,49 @@ describe("a subscribe to a stream answers with what holds when it answers", () =
     atSeed = desk.role("Read");
     expect(await feed(page)).toEqual({ ok: true, seed: ["now"] });
     expect(page.rooms()).toHaveLength(1);
+  });
+});
+
+describe("a subscribe that waits for its turn hears that the page let go", () => {
+  /** What T1's page asks for and lets go of, and the room it is in between. */
+  const asks = () =>
+    [
+      ["qd:sub", "qd:unsub", { ids: [board.t1] }, `qd:e:deskService:${board.t1}@Moderate`],
+      ["qd:col:sub", "qd:col:unsub", { c: "byLabel", scope: label }, "qd:c:"],
+      ["qd:watch", "qd:unwatch", { topic: `byLabel:${label}` }, "qd:t:"],
+      ["qd:stream:sub", "qd:stream:unsub", { stream: "feed", scope: label }, "qd:s:"],
+    ] as const;
+
+  it.each([
+    ["a row", 0],
+    ["a list", 1],
+    ["a topic", 2],
+    ["a feed", 3],
+  ])("of %s", async (_what, index) => {
+    const [ask, letGo, rest, room] = asks()[index] ?? asks()[0];
+    const frame = { s: "deskService", ...rest };
+    const desk = await serve({ maxInFlight: 1 });
+    const page = await openPage(desk);
+    const gate = deferred();
+    steps = [() => gate.promise];
+    // T3's read has the only turn; the others wait for theirs.
+    const first = page.sub([t3]);
+    await vi.waitFor(() => {
+      expect(own).toHaveLength(1);
+    });
+    const second = emitWithAck(page.socket, ask, frame);
+    expect(await emitWithAck(page.socket, letGo, frame)).toEqual({ ok: true });
+    gate.resolve();
+    expect(await first).toEqual(["given"]);
+    expect(await second).toMatchObject({ ok: true });
+    const others = () => page.rooms().filter((name) => !name.includes(t3));
+    expect(others()).toEqual([]);
+    // In one tick, with nothing before it: the last of the three counts.
+    const again = [ask, letGo, ask].map((event) => emitWithAck(page.socket, event, frame));
+    expect(await Promise.all(again)).toMatchObject([{ ok: true }, { ok: true }, { ok: true }]);
+    expect(others()).toEqual([expect.stringContaining(room)]);
+    const gone = [ask, letGo].map((event) => emitWithAck(page.socket, event, frame));
+    await Promise.all(gone);
+    expect(others()).toEqual([]);
   });
 });

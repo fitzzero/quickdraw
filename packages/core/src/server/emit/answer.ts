@@ -129,17 +129,54 @@ export function onDisconnect(
   });
 }
 
+/** A subscription event a client sent, taken as it arrived. */
+export interface Ask {
+  /** Answers it, once its turn in the socket's lane comes. */
+  readonly work: () => Promise<unknown>;
+  /** It was answered, or refused before its turn came. */
+  readonly end: () => void;
+}
+
+/**
+ * Takes a subscribe as it arrives, before it waits for its turn: from now on
+ * what the client lets go of counts for it. `begin` starts that count for the
+ * request `read` reads from the frame, `work` gets what `begin` returned, and
+ * `end` stops it. What `read` throws is the answer, in its turn as well.
+ */
+export function takeAsk<R, C>(
+  read: () => R,
+  count: { readonly begin: (request: R) => C; readonly end: (request: R) => void },
+  work: (request: R, before: C) => Promise<unknown>,
+): Ask {
+  let request: R;
+  try {
+    request = read();
+  } catch (error) {
+    return {
+      work: async () => await Promise.reject(error),
+      end: () => undefined,
+    };
+  }
+  const before = count.begin(request);
+  return {
+    work: async () => await work(request, before),
+    end: () => {
+      count.end(request);
+    },
+  };
+}
+
 /**
  * Registers a listener for a subscription event a client sends with an
- * acknowledgement, answered by `work` run in the socket's lane
- * (`answerLater`): `RATE_LIMITED` when the lane is full. An event sent
- * without an acknowledgement is ignored.
+ * acknowledgement, which `take` takes as it arrives and which is answered in
+ * the socket's lane (`answerLater`): `RATE_LIMITED` when the lane is full. An
+ * event sent without an acknowledgement is ignored.
  */
 export function answerEvent(
   socket: QuickdrawServerSocket,
   context: SocketContext,
   event: string,
-  work: (frame: unknown) => Promise<unknown>,
+  take: (frame: unknown) => Ask,
 ): void {
   const lane = laneOf(socket, context);
   socket.on(event, (frame: unknown, ack: unknown) => {
@@ -150,6 +187,13 @@ export function answerEvent(
       });
       return;
     }
-    answerLater(socket, context, event, ack, () => lane(() => work(frame)));
+    answerLater(socket, context, event, ack, async () => {
+      const ask = take(frame);
+      try {
+        return await lane(ask.work);
+      } finally {
+        ask.end();
+      }
+    });
   });
 }

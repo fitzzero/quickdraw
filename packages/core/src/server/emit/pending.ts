@@ -1,8 +1,9 @@
 // The subscribes and watches a socket has in flight (RFC 0003 sections 6, 7.3
 // and 11.3), and how often its client unsubscribed from each while one ran.
-// A subscribe reads before it joins, so an unsubscribe that arrives while it
-// runs must stop its join: the subscribe notes the count when it begins and
-// joins only if the count did not move. The count matters only while a
+// A subscribe waits for its turn in the socket's lane and reads before it
+// joins, so an unsubscribe that arrives after it must stop its join: the
+// subscribe notes the count when its frame arrives (`takeAsk` in `answer.ts`)
+// and joins only if the count did not move. The count matters only while a
 // subscribe of the key is in flight, so nothing is kept for any other key:
 // a client unsubscribing from keys it never subscribed to costs no memory.
 
@@ -19,7 +20,7 @@ interface Pending {
 export class PendingKeys {
   readonly #sockets = new WeakMap<QuickdrawServerSocket, Map<string, Pending>>();
 
-  /** A subscribe of `keys` begins; returns how often each was unsubscribed from so far. */
+  /** A subscribe of `keys` arrived; returns how often each was unsubscribed from so far. */
   begin(socket: QuickdrawServerSocket, keys: Iterable<string>): Map<string, number> {
     const pending = this.#sockets.get(socket) ?? new Map<string, Pending>();
     this.#sockets.set(socket, pending);

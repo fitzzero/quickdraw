@@ -199,10 +199,25 @@ places of that change in an app, or makes the edit.
   The client takes an answer about a row only for the component or the script
   that still holds it as it asked. A row that is written while it is on its way
   to a page that asked goes to its subscribers whole, not as a patch.
+  A row that one change takes and another gives back at the same moment is there
+  in the end, also for a page that asks again for a row it has.
   A subscribe that no change overlaps costs the reads it did.
 - **A row stays in a person's own list, whichever server's check answers last.**
   In a cluster, when somebody leaves a project and is back at once, their
   `scopeAccess: "self"` list ends with the rows that they may see.
+- **A subscribe that waits for its turn hears that the page let go.** A socket
+  has eight subscribes answered at a time, and the others wait. One that the
+  client takes back in that time no longer enters its room, for a row, a list, a
+  topic and a stream.
+- **A list drops an item that left it, also when the line breaks twice in a
+  row.** After a lost connection the client asks once more for the items that the
+  first page doesn't bring. When the connection is lost again before that answer,
+  it now asks for them after the next one, and so it does for an item that a
+  change named and the list didn't have yet.
+- **What is let go of and held again within one tick goes on with what arrived in
+  between.** A component that comes right back keeps its row, list or feed and
+  asks for nothing. It now has the change, the answer or the end of access that
+  the server sent in just that moment, with the hooks and without React.
 
 ## [5.3.0] - 2026-12-26
 

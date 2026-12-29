@@ -2,7 +2,8 @@
 // hello, or a new socket, in between (RFC 0003 sections 6, 8.1 and 11.5). A
 // store keeps a record for a tick after its last holding ended, for a
 // remount; the user who comes then is shown nothing of the last one's, and
-// is asked for everything anew.
+// is asked for everything anew. For the same user the record goes on, with
+// whatever the server sent in between.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeConnection, fakeHello } from "./__tests__/fakeSocket";
@@ -108,4 +109,108 @@ describe.each(HELD)("$name held again", ({ hold, event, answer, shown, nothing: 
     await vi.advanceTimersByTimeAsync(300);
     expect(fake.sent(event)).toHaveLength(1);
   });
+});
+
+/** What the server says of what is held, once it was answered: what it changed to, and that it is over. */
+const NEWS = [
+  {
+    name: "a row",
+    change: ["qd:e", { t: "p", s: "chatService", id: "m1", rev: 5, d: { chatId: "c9" } }],
+    changed: { data: { id: "m1", chatId: "c9" } },
+    end: { kind: "entity", reason: "access", s: "chatService", id: "m1" },
+    ended: { data: undefined },
+  },
+  {
+    name: "a scope",
+    change: [
+      "qd:c",
+      {
+        s: "chatService",
+        c: "byChat",
+        scope: "c1",
+        rev: 5,
+        deltas: [{ t: "added", item: { id: "m2", chatId: "c1" } }],
+      },
+    ],
+    changed: {
+      items: [
+        { id: "m1", chatId: "c1" },
+        { id: "m2", chatId: "c1" },
+      ],
+    },
+    end: { kind: "collection", reason: "access", s: "chatService", c: "byChat", scope: "c1" },
+    ended: { items: [] },
+  },
+  {
+    name: "a feed",
+    change: ["qd:stream", ["chatService", "logs", null, "one more"]],
+    changed: { items: ["for u1", "one more"] },
+    end: { kind: "stream", reason: "access", s: "chatService", stream: "logs" },
+    ended: { items: [] },
+  },
+] as const;
+
+describe.each(HELD)("$name let go of and held again within one tick", (kind) => {
+  it("takes the answer that came in between", async () => {
+    const { hold, event, answer, shown } = kind;
+    const fake = fakeConnection();
+    const live = liveStoreOf(fake.connection);
+    const first = hold(live);
+    await vi.advanceTimersByTimeAsync(300);
+    first.release();
+    fake.answer(event, 0, answer);
+    const second = hold(live);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(second.current()).toMatchObject({ ...shown, isLoading: false, error: null });
+    expect(fake.sent(event)).toHaveLength(1);
+  });
+});
+
+describe.each(NEWS)("$name let go of and held again within one tick", (news) => {
+  /** Held, answered, let go of, and held again after `between`. */
+  async function heldAgain(between: (fake: ReturnType<typeof fakeConnection>) => void) {
+    const kind = HELD.find(({ name }) => name === news.name);
+    if (kind === undefined) {
+      throw new Error(`nothing holds ${news.name}`);
+    }
+    const fake = fakeConnection();
+    const live = liveStoreOf(fake.connection);
+    const first = kind.hold(live);
+    await vi.advanceTimersByTimeAsync(0);
+    fake.answer(kind.event, 0, kind.answer);
+    await vi.advanceTimersByTimeAsync(300);
+    first.release();
+    between(fake);
+    const second = kind.hold(live);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fake.sent(kind.event)).toHaveLength(1);
+    return second.current();
+  }
+
+  it("shows what changed in between", async () => {
+    const [event, frame] = news.change;
+    expect(await heldAgain((fake) => fake.deliver(event, frame))).toMatchObject(news.changed);
+  });
+
+  it("is over when the server ended it in between", async () => {
+    expect(await heldAgain((fake) => fake.deliver("qd:revoked", news.end))).toMatchObject({
+      ...news.ended,
+      error: { code: "FORBIDDEN" },
+    });
+  });
+});
+
+it("a row held again within one tick is asked for again, though another row's last holding ended", async () => {
+  const fake = fakeConnection();
+  const { entities } = liveStoreOf(fake.connection);
+  const releases = ["m1", "m2"].map((id) => entities.subscribe("chatService", [id]));
+  await vi.advanceTimersByTimeAsync(0);
+  // No answer in time: both wait to be asked for again.
+  fake.fail("qd:sub", 0);
+  releases[0]?.();
+  // Once M1 is closed, and before M2 is.
+  setTimeout(() => entities.subscribe("chatService", ["m2"]), 0);
+  releases[1]?.();
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(fake.sent("qd:sub")[1]?.frame).toMatchObject({ ids: ["m2"] });
 });
