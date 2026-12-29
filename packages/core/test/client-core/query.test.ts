@@ -333,6 +333,21 @@ describe("a held query", () => {
     await vi.waitFor(() => expect(titles).toEqual([undefined, "T1", "conflict", "T1"]));
   });
 
+  it("takes a kit's query too: a search, for the words it was held with", async () => {
+    const { app, board } = await start();
+    const live = lives.as(app, board.ada);
+    const search = (q: string) =>
+      core.holdQuery(
+        live,
+        { contract: taskContract, method: "search", input: { q } },
+        () => undefined,
+      );
+    const [found, none] = [search("t1"), search("nothing of it")];
+    await Promise.all([found.refresh(), none.refresh()]);
+    expect(found.current().data?.items.map(({ title }) => title)).toEqual(["T1"]);
+    expect(none.current().data?.items).toEqual([]);
+  });
+
   it("refuses what the contract does not declare, and what is no query", async () => {
     const { app, board } = await start();
     const live = lives.as(app, board.ada);

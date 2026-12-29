@@ -18,6 +18,32 @@ places of that change in an app, or makes the edit.
 
 ### Client
 
+- **An app without React has rooms and queries too, on `./client/core`.** Each
+  function takes the live store and a target typed by its contract, calls a
+  listener with what the hook would return, and gives back something with
+  `release()`. Both run the same code.
+  - `holdQuery(live, { contract, method, input }, listener)` is `useQuery` with
+    the contract's `watch`: it asks again when what the query watches changes,
+    when the user's grants do and after a lost connection, one question at a
+    time. A row that is the same in the next answer stays the same object, and
+    `refresh()` asks once more.
+  - `holdJoin` is `useJoin`: it runs the joining method on every connection.
+  - `channelOf` is `useChannel`: `send(payload)`, `isReady` and
+    `onReady(listener)`, also for a channel that a room's host serves.
+  - `onEvent` is `useEvent`, and `holdPresence` is `usePresence`.
+
+  What an app wrote for these by hand can go: a `connection.watch` around
+  `callData`, a joining call in `connection.onHello`,
+  `socket.emit("qd:ch", ...)`, `socket.on("qd:event", ...)`, and
+  `live.events.on(...)` with types of its own. A search while somebody types
+  and an admin's pages have no function yet, but `holdQuery` takes those kits'
+  methods. [`docs/clients.md`](docs/clients.md) has the whole list beside the
+  hooks.
+
+- **`refresh()` asks for one row again**, for a "Try again" after it was refused
+  or failed. `holdEntity`'s holding and `useEntity`'s result have it, as a
+  scope's have. What is shown stays until the answer. An app that let go of the
+  row and held it anew, or loaded the page again, no longer has to.
 - **What somebody sends is there at once, also without React: `mutationOf` on
   `./client/core`.** `mutationOf(live, { contract, method, optimistic })` is a
   mutation of a live store, and sends through the same code as `useMutation`.
@@ -44,6 +70,14 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **A stream feed never shows the last user's items to the next one.** What is
+  let go of stays for a moment, so that a component that comes right back finds
+  it. When another user's hello arrived in that moment and the feed was held
+  again, it went on with the last user's items and got no new ones. A row or a
+  scope was never asked for in that case, and stayed at `isLoading`. Each now
+  starts anew for whoever signed in, with the hooks and without React.
+- **An event handler that another one took off is no longer called for the same
+  event.**
 - **A message is no longer in its list and failed at the same time.** When the
   answer to a create got lost, `retry()` sent it again with the same id, and the
   first call's row arrived before the server answered `CONFLICT`, the item stood
