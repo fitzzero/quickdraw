@@ -24,14 +24,20 @@ import type { QuickdrawConnection } from "../connection";
 import type { RefusedItem } from "../refused";
 import { notifyEach } from "../watch";
 
-/** A row, scope or feed a script holds (`holdCollection`, `holdEntity`, `holdStream`). */
-export interface Holding<Snapshot> {
+/** Something a script listens to until it lets go of it (`onEvent`, and every {@link Holding}). */
+export interface Releasable {
+  /** Lets go of it: its listener is called no more. Calling it again does nothing. */
+  release(): void;
+}
+
+/** What a script holds of its live store: a row, a scope, a feed, a query (the `hold*` functions). */
+export interface Holding<Snapshot> extends Releasable {
   /** What the holding shows now: the same object while nothing it shows changed. */
   current(): Snapshot;
   /**
-   * Lets go of the row, scope or feed: the listener is called no more,
-   * `current()` keeps returning what it showed then, and the store
-   * unsubscribes it once nothing holds it. Calling it again does nothing.
+   * Lets go of what it holds: the listener is called no more, `current()`
+   * keeps returning what it showed then, and the store unsubscribes it once
+   * nothing holds it. Calling it again does nothing.
    */
   release(): void;
 }

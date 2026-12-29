@@ -39,7 +39,10 @@ export function createEventBus(): EventBus {
       handlers.set(key, set);
       // One entry per registration, so the same function may be registered twice.
       const entry: EventHandler = (payload) => {
-        handler(payload);
+        // Not one that a handler before it took off, during the same event.
+        if (set.has(entry)) {
+          handler(payload);
+        }
       };
       set.add(entry);
       return () => {

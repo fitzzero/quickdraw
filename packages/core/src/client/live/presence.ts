@@ -25,7 +25,8 @@ export interface PresenceStore {
   clear(): void;
 }
 
-const NOBODY: readonly string[] = Object.freeze([]);
+/** The users of a room the socket is not in: none. */
+export const NOBODY: readonly string[] = Object.freeze([]);
 
 function userList(value: unknown): readonly string[] | undefined {
   return Array.isArray(value) && value.every(isName)

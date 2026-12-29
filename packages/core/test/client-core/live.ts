@@ -5,9 +5,11 @@
 
 import { afterEach, expect, vi } from "vitest";
 import * as core from "../../src/client/core";
-import { as, type e2eApp } from "../fixtures/app";
+import type { TestApp } from "../../src/testing/index";
+import { as } from "../fixtures/app";
 
-export type App = Awaited<ReturnType<ReturnType<typeof e2eApp>["start"]>>["app"];
+/** What these tests need of a test app: where it listens, and its sockets. */
+export type App = Pick<TestApp, "url"> & { readonly server: Pick<TestApp["server"], "io"> };
 
 /** The live stores of a test file: call once per file, after `e2eApp()`, so they close before its apps. */
 export function liveStores() {

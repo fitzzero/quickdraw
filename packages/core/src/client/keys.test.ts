@@ -1,12 +1,13 @@
 // Query keys (RFC 0003 section 11.5), of method calls, live entities and live
 // collection scopes, and their prefixes, as TanStack Query matches them.
 
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, hashKey as tanstackHashKey } from "@tanstack/react-query";
 import { describe, expect, it } from "vitest";
 import {
   KEY_ROOT,
   collectionKey,
   entityKey,
+  hashKey,
   methodKey,
   methodKeyPrefix,
   serviceKeyPrefix,
@@ -65,5 +66,33 @@ describe("live keys", () => {
     expect(
       queryClient.getQueryCache().findAll({ queryKey: serviceKeyPrefix("taskService") }),
     ).toHaveLength(3);
+  });
+});
+
+describe("hashKey", () => {
+  it("gives what TanStack's does, whatever the order of the fields, at any depth", () => {
+    class Point {
+      constructor(
+        readonly y: number,
+        readonly x: number,
+      ) {}
+    }
+    const inputs = [
+      undefined,
+      null,
+      "text",
+      7,
+      [],
+      {},
+      { b: 1, a: { d: [1, { z: 1, y: undefined }], c: null } },
+      { at: new Date(0), where: new Point(1, 2), tags: new Set(["a"]) },
+      Object.assign(Object.create(null) as object, { b: 1, a: 2 }),
+    ];
+    for (const input of inputs) {
+      const key = methodKey("taskService", "list", input);
+      expect(hashKey(key)).toBe(tanstackHashKey(key));
+    }
+    expect(hashKey([{ b: [{ d: 1, c: 2 }], a: 1 }])).toBe(hashKey([{ a: 1, b: [{ c: 2, d: 1 }] }]));
+    expect(hashKey([{ a: [1, 2] }])).not.toBe(hashKey([{ a: [2, 1] }]));
   });
 });

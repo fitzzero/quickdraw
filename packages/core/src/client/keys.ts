@@ -7,7 +7,9 @@
 // share one cache entry whatever their key order. 4.1 put
 // `JSON.stringify(payload)` in the key
 // (4.1 `src/client/useServiceQuery.ts:88-91`), which made the cache depend
-// on key order and hid the input from `queryKey` filters.
+// on key order and hid the input from `queryKey` filters. `hashKey` here
+// gives what TanStack's own does, for code that compares two inputs without
+// it (`keys.test.ts` holds the two together).
 //
 // React-free: the hooks, the server-side caller and non-React code build the
 // same keys from here, so a query prefetched on the server is the one the
@@ -84,4 +86,26 @@ export function collectionKey(
   scope: string,
 ): CollectionQueryKey {
   return [KEY_ROOT, service, "c", collection, scope];
+}
+
+/** True for an object literal, or one made as JSON is read: not an array, nor an instance of a class. */
+export function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
+/** A key as text: the same for two keys whose inputs hold the same fields, in whatever order. */
+export function hashKey(key: readonly unknown[]): string {
+  return JSON.stringify(key, (_field, value: unknown) =>
+    isPlainObject(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((field) => [field, value[field]]),
+        )
+      : value,
+  );
 }
