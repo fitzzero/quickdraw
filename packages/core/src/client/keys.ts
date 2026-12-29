@@ -7,7 +7,9 @@
 // share one cache entry whatever their key order. 4.1 put
 // `JSON.stringify(payload)` in the key
 // (4.1 `src/client/useServiceQuery.ts:88-91`), which made the cache depend
-// on key order and hid the input from `queryKey` filters.
+// on key order and hid the input from `queryKey` filters. `hashKey` here
+// gives what TanStack's own does, for code that compares two inputs without
+// it (`keys.test.ts` holds the two together).
 //
 // React-free: the hooks, the server-side caller and non-React code build the
 // same keys from here, so a query prefetched on the server is the one the
@@ -84,4 +86,42 @@ export function collectionKey(
   scope: string,
 ): CollectionQueryKey {
   return [KEY_ROOT, service, "c", collection, scope];
+}
+
+/** True for an object literal, or one made as JSON is read: not an array, nor an instance of a class. */
+export function isPlainObject(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== "object" || value === null) {
+    return false;
+  }
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
+/** A key as text: the same for two keys whose inputs hold the same fields, in whatever order. */
+export function hashKey(key: readonly unknown[]): string {
+  return JSON.stringify(key, (_field, value: unknown) =>
+    isPlainObject(value)
+      ? Object.fromEntries(
+          Object.keys(value)
+            .sort()
+            .map((field) => [field, value[field]]),
+        )
+      : value,
+  );
+}
+
+/**
+ * A copy of `input`, for whoever sends it again later: what the caller does
+ * with its object after changes no field of it. Lists and plain objects are
+ * copied, and anything else (a `Date`, bytes) is taken as it is.
+ */
+export function copyOf<Input>(input: Input): Input {
+  if (Array.isArray(input)) {
+    return input.map(copyOf) as Input;
+  }
+  return isPlainObject(input)
+    ? (Object.fromEntries(
+        Object.entries(input).map(([field, value]) => [field, copyOf(value)]),
+      ) as Input)
+    : input;
 }

@@ -4,6 +4,232 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **An MCP tool that answers with a string sends that string.** `tools/call`,
+  over stdio and `POST /mcp`, and `toToolResult` wrote it as JSON, so an agent
+  read `"Done:\n  new \"Save\": button"` in one line. It now gets the text with
+  its line breaks and quotes. Code that calls `JSON.parse` on such an answer
+  has to take it as it is, and a filter that unpacked it can go. Any other
+  value is indented JSON as before, and so is an error. `POST /mcp/invoke`
+  answers as before. (note: mcp-text-answers)
+- **A logger that throws stops nothing.** Winston throws at its caller when a
+  `printf` format stumbles over one entry. With such a logger the stall
+  watchdog's warning or a hook that rejected ended the process, `qd.run`
+  rejected although its writes were saved, and a node of a cluster sent access
+  changes without waiting for the others until it was restarted. Now the entry
+  is lost and the server goes on, wherever an option takes a logger. The console
+  says so, at most once a minute (`category: "quickdraw.logger"`). `ctx.log`
+  is guarded too, so a handler that logs no longer fails because of it:
+  `debug`, `info`, `warn`, `error` and `child` never throw, and everything else
+  your logger has is passed on as it is. An `async` logger whose promise rejects
+  no longer ends the process either. (note: none, an app has nothing to change
+  for it)
+- **The log says so for as long as live updates come late, or don't come at
+  all.** They leave one batch at a time. When more batches came than could
+  leave, updates came minutes late for hours, and the log had one line about it
+  or none. When a batch never ended, because of a query that hung, all live
+  updates stopped, and nothing was logged. Now a warning a minute says how late
+  they come, how many batches, and which one took the longest. They are late
+  when they leave more than `slowMs` after their write, the wait and the batch's
+  own time together. A batch that doesn't end is named within a minute, once
+  another one waits behind it. A slow batch has its own warning as before. All
+  of them have `category: "quickdraw.flush"`. The line "Live updates wait … ms
+  for the batches before them" is gone: a log search for it has to look for
+  "Live updates came up to". (note: none, a log search or an alert is not in the
+  app's code)
+- **`useEntity`'s result has `refresh()`**, which asks for the row again: for a
+  "Try again" after it was refused or failed. `holdEntity`'s holding has it too.
+  What is shown stays until the answer. An app that let go of the row and held it
+  anew, or loaded the page again, no longer has to. An object that an app writes
+  out as a `UseEntityResult` or an `EntityStore`, a test's stand-in for the hook
+  for example, doesn't compile without the field: add
+  `refresh: () => Promise.resolve()`. A test that compares everything the hook
+  returns fails until it allows the field. (note: live-result-fields)
+- **A `holdCollection` snapshot has `pending`, `checking` and `refused`**, which
+  mean what they mean in `useCollection`: the ids on their way, those among them
+  whose line broke before the answer (the next load decides), and the items that
+  the server refused. These wait for `retry()` or `dismiss()`, also while nobody
+  holds the scope. An object that an app writes out as a `CollectionSnapshot` of
+  `./client` or `./client/core` doesn't compile without the three: add
+  `pending: new Set()`, `checking: new Set()` and `refused: []`. A test that
+  compares a whole snapshot fails until it allows them. (note: live-result-fields)
+- **The development mock's sign-in stays at the address that one came by.** Its
+  two redirects to the API itself, to the picker and from there to the callback,
+  are paths now and not `publicUrl`'s address. So a server that answers at two
+  addresses, localhost and a preview's, signs in at both. Code that cut the
+  address off can go. The mock runs only in development and in tests: a test
+  that reads one of these `Location`s has to take it as a path,
+  `new URL(location, apiUrl)`. What a real provider is told (`redirect_uri`), the
+  redirects to the app's pages, the allowed origins and the cookies are as
+  before. (note: mock-sign-in-path)
+- **A row that a page opens again has the fields of the level it has now.** That
+  holds after a lost connection too, on one server and in a cluster, for
+  `useEntity`, `holdEntity` and a query that returns one row. A service whose
+  contract gives some levels more `fields` than others sends the row whole each
+  time and doesn't answer "not modified": a page that opens its rows again costs
+  one read of all of them together. Its queries' answers have no `v`. A service
+  whose levels all see the same fields answers as before. A person's own list
+  (`scopeAccess: "self"`) that is opened again after a change to who may read a
+  parent row, a project's owner for example, loads a page. A test that expects
+  `nm: true` or a `v` from a service with such `fields` has to expect the row. A
+  query's own `version(input, ctx)` is asked as before: when its output has such
+  fields, it has to change with the caller's level too. (note: none, it is in
+  what the server answers and not in the app's code)
+
+### Client
+
+- **An app without React has rooms and queries too, on `./client/core`.** Each
+  function takes the live store and a target typed by its contract, and runs
+  the hook's own code. What shows something calls a listener with what the hook
+  would return, until `release()`.
+  - `holdQuery(live, { contract, method, input }, listener)` is `useQuery` with
+    the contract's `watch`: it asks again when what the query watches changes,
+    when the user's grants do and after a lost connection, one question at a
+    time. A row that is the same in the next answer stays the same object, and
+    `refresh()` asks once more.
+  - `holdJoin` is `useJoin`: it runs the joining method on every connection.
+  - `channelOf` is `useChannel`: `send(payload)`, `isReady` and
+    `onReady(listener)`, also for a channel that a room's host serves.
+  - `onEvent` is `useEvent`, and `holdPresence` is `usePresence`.
+
+  What an app wrote for these by hand can go: a `connection.watch` around
+  `callData`, a joining call in `connection.onHello`,
+  `socket.emit("qd:ch", ...)`, `socket.on("qd:event", ...)`, and
+  `live.events.on(...)` with types of its own. A search while somebody types
+  and an admin's pages have no function yet, but `holdQuery` takes those kits'
+  methods. [`docs/clients.md`](docs/clients.md) has the whole list beside the
+  hooks.
+
+- **What somebody sends is there at once, also without React: `mutationOf` on
+  `./client/core`.** `mutationOf(live, { contract, method, optimistic })` is a
+  mutation of a live store, and sends through the same code as `useMutation`.
+  `mutate(input)` returns nothing; `mutateAsync(input)` resolves with the
+  output, or rejects with the `QuickdrawError`. An edit shows at once in
+  `holdEntity` and in every held scope with that row, and so does what an
+  `optimistic` function adds or removes; it goes back when the server refuses
+  it. What becomes of an item stands in the snapshot's new `pending`, `checking`
+  and `refused` (above). So a chat without React needs no list of unsent
+  messages of its own. The types of an update (`OptimisticCacheOf`,
+  `RefusedItem` and the others) are on `./client/core` too.
+- **`callMethod(connection, { contract, method, input })` on `./client/core`**:
+  one call without React, typed by the contract as `.call(input)` is in the
+  typed client. A misspelled method, a wrong or missing input, or a `signal`
+  for a mutation doesn't compile. `callData` stays for code that has only
+  names. Lint's `quickdraw/no-untyped-client` knows `callMethod` too.
+- **A holding doesn't call its listener for rows that come again unchanged.** A
+  load that brought a scope's rows once more, with the same values, called it
+  again. A field that holds an object or a list still counts as changed when it
+  is loaded again.
+
+### Server
+
+- **A method that waits on purpose isn't logged as slow: `slowMs` on a method.**
+  A long poll that holds its answer for up to 50 seconds logged a warning for
+  every call. With `slowMs: 55_000` beside its `handler`, its calls log at
+  `debug` until they take longer than that, and then warn as any slow call does.
+  Without it, the server's `slowMs` counts as before. `onCall`, the statistics
+  and the traces have each call's whole time either way, and `stallWatchdog`
+  still warns of a handler that blocks the process. A log filter for such a
+  method can go.
+- **A stream and a channel say which kinds of principal they're for.** `kinds`
+  in `defineService`'s `streams: { requests: { kinds: ["user"] } }` and
+  `channels: { answer: { kinds: ["user"], handler } }` narrows the service's
+  list, by the rules a method's `kinds` has. An agent's token that subscribes
+  gets `FORBIDDEN` before the stream's `access` is asked, whatever its grants,
+  and its messages on such a channel are dropped. A check of
+  `ctx.principal.kind` in a stream's `seed` can go. An access snapshot
+  (`snapshotAccessMatrix`) gets a row for a stream as soon as it declares
+  `kinds`, but not for one that is open to an app room, and `quickdraw-docs
+--services` names the kinds. Without `kinds`, the service's list holds, and
+  snapshots and pages are as before.
+
+### Fixed
+
+- **`qd.rooms` has `hostOf(room)` and `clearHost(room)`.** Its type declared
+  both, and a hook or a job that called one got a `TypeError`: only a handler's
+  `ctx.rooms` and `server.rooms` had them. An app that passed one of those along,
+  or left a room's host in place because of it, can call `qd.rooms`.
+- **A host's own feed gets its first items, also when it subscribed before
+  `serve`.** The page that hosts a room reads the room's host-served streams like
+  any player. When it held one before `defineHost(...).serve(...)`, the feed
+  stayed at `isLoading` for good. It now gets its seed as soon as the page serves
+  that service, and every item after it. An app that waited with its own
+  `useStream` until it serves can hold it from the start.
+- **A stream feed never shows the last user's items to the next one.** What is
+  let go of stays for a moment, so that a component that comes right back finds
+  it. When another user's hello arrived in that moment and the feed was held
+  again, it went on with the last user's items and got no new ones. A row or a
+  scope was never asked for in that case, and stayed at `isLoading`. Each now
+  starts anew for whoever signed in, with the hooks and without React.
+- **An event handler that another one took off is no longer called for the same
+  event.**
+- **`refresh()` of a scope ends when no connection is coming.** After `close()`,
+  and once the server had ended the session, the promise of `useCollection`'s and
+  `holdCollection`'s `refresh()` never settled, and a spinner that waited for it
+  never stopped. It now resolves at once, and so does one before `open()`, where
+  a call fails. While the connection is only lost, it waits for the load after
+  the reconnect, as before.
+- **A message is no longer in its list and failed at the same time.** When the
+  answer to a create got lost, `retry()` sent it again with the same id, and the
+  first call's row arrived before the server answered `CONFLICT`, the item stood
+  in `items` and stayed in `useCollection().refused` too. It now leaves
+  `refused` as soon as its scope holds its id, as the README says.
+- **Two clicks on "Retry" send once.** A second `retry()` of a refused item,
+  before the first had ended, sent the same call again: two rows, when the
+  server makes the ids. It now waits for the first one.
+- **An app that also has `@fitzzero/quickdraw-ui`, or another package named
+  `@fitzzero/quickdraw-…` that core doesn't release, gets its daily upgrades
+  again.** The upgrade workflow took that package's version for a second one of
+  quickdraw, and stopped.
+- **A live subscription follows the newest of several access changes made at
+  once.** That holds whichever lookup answers first, on one server and behind a
+  cluster adapter, for rows, lists, topics and streams. A page that has a row
+  open ends with the fields of its level, also when the row is written at that
+  moment. Without an overlap a change costs the lookups it did. Only what moved
+  to another parent, such as a task to another project, is looked up once more
+  when access to such parents changed meanwhile.
+- **A subscribe answers with what holds when it answers.** Access that changes
+  while a row, a page of a list or a stream's computed seed is on its way counts
+  for the answer: the page gets the fields of the level it has then, or
+  `FORBIDDEN`, and enters a row's or a list's room at that level. That holds for a
+  page that asks for a row twice, or lets go of it meanwhile, and in a cluster.
+  The client takes an answer about a row only for the component or the script
+  that still holds it as it asked. A row that is written while it is on its way
+  to a page that asked goes to its subscribers whole, not as a patch.
+  A row that one change takes and another gives back at the same moment is there
+  in the end, also for a page that asks again for a row it has.
+  A subscribe that no change overlaps costs the reads it did.
+- **A row stays in a person's own list, whichever server's check answers last.**
+  In a cluster, when somebody leaves a project and is back at once, their
+  `scopeAccess: "self"` list ends with the rows that they may see.
+- **A subscribe that waits for its turn hears that the page let go.** A socket
+  has eight subscribes answered at a time, and the others wait. One that the
+  client takes back in that time no longer enters its room, for a row, a list, a
+  topic and a stream.
+- **A list drops an item that left it, also when the line breaks twice in a
+  row.** After a lost connection the client asks once more for the items that the
+  first page doesn't bring. When the connection is lost again before that answer,
+  it now asks for them after the next one, and so it does for an item that a
+  change named and the list didn't have yet.
+- **What is let go of and held again within one tick goes on with what arrived in
+  between.** A component that comes right back keeps its row, list or feed and
+  asks for nothing. It now has the change, the answer or the end of access that
+  the server sent in just that moment, with the hooks and without React.
+- **Each page hears of changed service grants from its own server, right after
+  they are in force there.** Behind a cluster adapter, the server that reloaded
+  a user's grants told the pages of all servers. A page could hear of a removal
+  before its own server had made it, or hear other grants than its socket held.
+  Now `qd:access` says what the page's own socket holds. A page that loses
+  something hears at once, and one that is given something hears once its server
+  has read it. While servers of 5.3 or older run beside new ones during a
+  deploy, a page on an old one may not be told of a reload on a new one. A grant
+  that is taken away is gone there at once, but the page can go on showing what
+  it has loaded until it loads that again
+  ([docs/deploying.md](docs/deploying.md), "What holds across nodes").
+
 ## [5.3.0] - 2026-12-26
 
 ### Behavior changes

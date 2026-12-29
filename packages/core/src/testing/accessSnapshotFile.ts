@@ -1,7 +1,7 @@
 // The access snapshot file (`accessSnapshot.ts`): `__access__/<test file>.json`
 // beside the test, `{ version: 1, principals, methods, subscriptions,
-// collections, excluded }` with every key sorted, so a change to who may
-// call what shows in a pull request as the lines that changed. What a run
+// collections, excluded }`, plus `streams` when a stream declares `kinds` of
+// its own, with every key sorted, so a change to who may call what shows in a pull request as the lines that changed. What a run
 // does with it:
 //
 // - no file: it is written; under CI (`CI=1` or `CI=true`) that fails
@@ -105,7 +105,7 @@ function isSnapshot(value: unknown): value is AccessSnapshot {
   const { principals, excluded } = value;
   return (
     ACCESS_SECTIONS.every((section) => {
-      const rows = value[section];
+      const rows = section === "streams" ? (value[section] ?? {}) : value[section];
       return isRecord(rows) && Object.values(rows).every(isRow);
     }) &&
     Object.values(principals).every(isPrincipal) &&

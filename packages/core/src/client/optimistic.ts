@@ -46,16 +46,16 @@
 //
 // The query hooks apply overlays to methods whose output is a projection
 // (one row, `nullable(...)` or `listOf(...)`, `overlayRows.ts`); the
-// live-data hooks apply them to entities and collection items through the
-// same `applyOverlay`. A store keeps at most 1,000 layers and forgets the
-// oldest finished ones first. It remembers the last revision of at most
-// 1,000 rows, plus every row that has a layer, so reading a large board
-// cannot push those out. What one mutation call opens, finishes and drops is
-// `optimisticCall.ts`.
+// live-data hooks and a live store's holdings apply them to entities and
+// collection items through the same `applyOverlay` (`live/shown.ts`). A store
+// keeps at most 1,000 layers and forgets the oldest finished ones first. It
+// remembers the last revision of at most 1,000 rows, plus every row that has
+// a layer, so reading a large board cannot push those out. What one mutation
+// call opens, finishes and drops is `optimisticCall.ts`.
 //
-// React-free: one store per `QueryClient`.
+// React-free, and TanStack-free: one store per cache, a `QueryClient`'s
+// (`queryOverlays.ts`) or a script's live store's (`live/liveStore.ts`).
 
-import type { QueryClient } from "@tanstack/react-query";
 import type { Revision } from "../protocol/envelope";
 import { isRecord } from "../protocol/guards";
 import {
@@ -65,6 +65,7 @@ import {
   type AddItemOptions,
   type Addition,
   type Additions,
+  type ReadScope,
   type Refusal,
   type RefusedAddition,
   type ScopeEvidence,
@@ -113,12 +114,13 @@ export interface OptimisticCache<
   /**
    * Shows `item` in scope `scope` of `collection` at once, in the
    * collection's order (give it the `order` fields; without them it shows
-   * last), flagged in `useCollection`'s `pending` while the call is in
-   * flight: a create shown before the server answers. A refused call drops
-   * it, or with `{ onRefused: "keep" }` moves it to `useCollection().refused`
-   * with the error, until the app dismisses it or sends the call again; the
-   * reply's `id` (the created row's) replaces its own, and the scope's own
-   * copy replaces it when it arrives.
+   * last), flagged in the scope's `pending` (`useCollection`'s, and
+   * `holdCollection`'s) while the call is in flight: a create shown before
+   * the server answers. A refused call drops it, or with
+   * `{ onRefused: "keep" }` moves it to the scope's `refused` with the
+   * error, until the app dismisses it or sends the call again; the reply's
+   * `id` (the created row's) replaces its own, and the scope's own copy
+   * replaces it when it arrives.
    */
   addItem<K extends keyof Items & string>(
     collection: K,
@@ -155,7 +157,7 @@ export interface OverlayOptions {
   readonly readAt?: number;
 }
 
-/** The overlays of one `QueryClient`. */
+/** The overlays of one cache: a `QueryClient`'s, or a live store's. */
 export interface OverlayStore {
   /**
    * `row` as the overlays of `service` show it: their fields over its own,
@@ -191,8 +193,8 @@ export interface OverlayView {
   added(collection: string, scope: string): readonly AddedItem[];
   /**
    * The items added to scope `scope` of `collection` with `onRefused:
-   * "keep"` whose call was refused, oldest first: shown in
-   * `useCollection().refused`, not among the items.
+   * "keep"` whose call was refused, oldest first: shown in the scope's
+   * `refused`, not among its items.
    */
   refused(collection: string, scope: string): readonly RefusedAddition[];
 }
@@ -245,7 +247,8 @@ export interface StoreInternals extends OverlayStore {
   discard(opened: Opened): void;
   /**
    * The call was refused: drops its layers and the additions it opened,
-   * except those added with `onRefused: "keep"`, which stay refused.
+   * except those added with `onRefused: "keep"`, which stay refused unless
+   * their scope holds them already.
    */
   refuse(opened: Opened, refusal: Refusal): void;
   /**
@@ -264,6 +267,10 @@ export interface StoreInternals extends OverlayStore {
   settle(service: string, collection: string, scope: string, evidence: ScopeEvidence): void;
   /** Drops every layer and every revision seen: the cache was emptied for another user. */
   reset(): void;
+  /** Waits no more for what is finished to expire, until `start` or the next call that finishes. */
+  stop(): void;
+  /** Waits again for what is finished to expire, after `stop`. */
+  start(): void;
 }
 
 /** The most layers a store keeps; past it the oldest finished ones go first. */
@@ -277,8 +284,6 @@ const MAX_REVISIONS = 1000;
 
 /** How long a finished layer stays when no frame and no read after its reply ends it. */
 const FINISHED_LAYER_MS = 10_000;
-
-const stores = new WeakMap<QueryClient, StoreInternals>();
 
 function rowKey(service: string, id: string): string {
   return `${service}\u0000${id}`;
@@ -643,10 +648,11 @@ function resetLayers(layers: Layers): void {
   changed(layers, services);
 }
 
-function createStore(queryClient: QueryClient): StoreInternals {
+/** The overlays of a new cache; `read` reads its collection scopes. */
+export function createOverlays(read: ReadScope): StoreInternals {
   const layers: Layers = {
     byRow: new Map(),
-    additions: createAdditions(queryClient),
+    additions: createAdditions(read),
     revisions: new Map(),
     pinned: new Map(),
     expiry: undefined,
@@ -714,55 +720,11 @@ function createStore(queryClient: QueryClient): StoreInternals {
     reset(): void {
       resetLayers(layers);
     },
+    stop(): void {
+      stopExpiry(layers);
+    },
+    start(): void {
+      armExpiry(layers);
+    },
   });
-}
-
-/** The store of `queryClient`, with what a mutation call does to it (`optimisticCall.ts`). */
-export function storeOf(queryClient: QueryClient): StoreInternals {
-  let store = stores.get(queryClient);
-  if (store === undefined) {
-    store = createStore(queryClient);
-    stores.set(queryClient, store);
-  }
-  return store;
-}
-
-/**
- * The overlay store of `queryClient`, made on first use. Code that shows
- * rows from somewhere other than a query hook (the live-data hooks, an app's
- * own cache) passes them through `applyOverlay`, and reports the revisions
- * it receives through `observe`.
- */
-export function overlaysOf(queryClient: QueryClient): OverlayStore {
-  return storeOf(queryClient);
-}
-
-/**
- * Drops every layer and every revision the overlay store of `queryClient`
- * holds, and tells its subscribers: the cache was emptied because another
- * user acts on the connection now (`session.ts`). A call still in flight
- * shows nothing more.
- */
-export function resetOverlays(queryClient: QueryClient): void {
-  stores.get(queryClient)?.reset();
-}
-
-/**
- * The state of scope `scope` of `collection` of `service` changed in the
- * cache of `queryClient`: its finished additions end when that state
- * accounts for them, because it holds the id their reply named (the
- * server's own copy is shown now), a delta just applied named it, or the
- * load just applied was sent after their call's reply (`readAt`) and so
- * would hold it if it were a member. Additions of calls in flight stay. The
- * live data's collection controllers settle a scope the same way, through
- * their host's overlays (`live/host.ts`).
- */
-export function settleAdditions(
-  queryClient: QueryClient,
-  service: string,
-  collection: string,
-  scope: string,
-  evidence: ScopeEvidence,
-): void {
-  stores.get(queryClient)?.settle(service, collection, scope, evidence);
 }

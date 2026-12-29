@@ -21,7 +21,7 @@ import type { StandardSchemaV1 } from "../../contract/standardSchema";
 import type { AccessForm } from "../access/types";
 import type { RunContext } from "../context";
 import type { QuickdrawServerSocket } from "../transports/types";
-import type { Principal, PrincipalOf, QuickdrawTypes } from "../types";
+import type { Principal, PrincipalKindOf, PrincipalOf, QuickdrawTypes } from "../types";
 
 /**
  * Who is online and who is in a room (RFC 0003 section 12.5): `ctx.presence`,
@@ -373,6 +373,20 @@ export interface StreamImplementation<
    */
   readonly seed?: StreamSeed<T, C, K>;
   /**
+   * The kinds of principal that may subscribe (RFC 0003 section 4.1),
+   * within the service's `kinds` (or the app's): `kinds: ["user"]` keeps
+   * an agent's token out of this stream alone. A principal of another
+   * kind, or without a `kind`, gets `FORBIDDEN` before the stream's
+   * `access` is asked, whatever its grants. An anonymous socket is left to
+   * `access`: a `"public"` stream takes no `kinds`, and one open to an app
+   * room's sockets lets a signed-out socket of that room in. Leave it out
+   * for the service's list.
+   *
+   * @example
+   * streams: { requests: { kinds: ["user"] } }
+   */
+  readonly kinds?: readonly PrincipalKindOf<T>[];
+  /**
    * When pushed items (and computed seeds) are checked against the item
    * schema: `"always"`, the default, or `"development"`, only while the
    * dispatcher checks its methods' outputs (`outputValidation`: on unless
@@ -389,7 +403,8 @@ export type StreamValidation = "always" | "development";
 
 /**
  * `defineService`'s `streams`: options per stream of the contract (any
- * subset): a seed computed at subscribe time, and when items are checked.
+ * subset): a seed computed at subscribe time, the kinds of principal it is
+ * for, and when items are checked.
  */
 export type StreamOptions<T extends QuickdrawTypes, C extends AnyContract> = {
   readonly [K in ServerStreamName<C>]?: StreamImplementation<T, C, K>;
@@ -450,6 +465,13 @@ export type ChannelImplementation<
        * the `channel-without-requires` warning the server raises otherwise.
        */
       readonly access?: ChannelAccess;
+      /**
+       * The kinds of principal whose messages the channel takes (RFC 0003
+       * section 4.1), within the service's `kinds` (or the app's): a
+       * message from a principal of another kind, or without a `kind`, is
+       * dropped. Leave it out for the service's list.
+       */
+      readonly kinds?: readonly PrincipalKindOf<T>[];
       readonly handler: ChannelHandler<T, Payload, Room>;
     };
 
@@ -540,8 +562,8 @@ export interface ServiceChannel {
    */
   readonly accessDeclared: boolean;
   /**
-   * The kinds of principal the channel's service admits, as a set for the
-   * per-message check: a message from a socket of another kind, or without
+   * The kinds of principal the channel takes messages from (its own
+   * `kinds`, else its service's), as a set for the per-message check: a message from a socket of another kind, or without
    * one, is dropped. `undefined` admits every kind.
    */
   readonly kinds: ReadonlySet<string> | undefined;
@@ -561,6 +583,11 @@ export interface ServiceStream {
   /** When items are checked against `item`: always, or only while the dispatcher checks outputs. */
   readonly validate: StreamValidation;
   readonly volatile: boolean;
+  /**
+   * The kinds of principal that may subscribe: its own `kinds`, else its
+   * service's, the same list; `undefined` admits every kind.
+   */
+  readonly kinds: readonly string[] | undefined;
   /**
    * The contract's access form as the access engine decides it, with the
    * scope as the `id` of an `entry` or `scope` form (the engine's input is

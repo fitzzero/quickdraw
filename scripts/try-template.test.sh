@@ -248,6 +248,40 @@ try check
 check "a second run on that clone tries the new packages too" equals "$(log check | grep '^core:')" "core: second"
 check "and commits nothing" equals "$(git -C "$template" rev-list --count HEAD)" 1
 
+# An app that has quickdraw-ui too, which core doesn't release: nobody packs it. The
+# manifest is of no workspace, so that bun doesn't fetch it from GitHub.
+for codemod in new old; do
+  app "ui-$codemod" "$codemod"
+  mkdir -p "$template/apps/web"
+  cat > "$template/apps/web/package.json" << 'JSON'
+{
+  "name": "web",
+  "dependencies": {
+    "@fitzzero/quickdraw-core": "^5.1.6",
+    "@fitzzero/quickdraw-ui": "github:fitzzero/quickdraw-ui#21a812a"
+  }
+}
+JSON
+  git -C "$template" add -A
+  git -C "$template" commit -qm "a second web app"
+  try
+  check "with quickdraw-ui in a manifest, every step is ok ($codemod codemod)" lines \
+    "install ok N" "generate ok N" "check ok N" "knip ok N" "build ok N" "test ok N"
+  check "and its entry is as it was" grep -qxF \
+    '    "@fitzzero/quickdraw-ui": "github:fitzzero/quickdraw-ui#21a812a"' "$template/apps/web/package.json"
+  # The stand-in for `upgrade` leaves this manifest alone, so only the old way shows here.
+  if [ "$codemod" = old ]; then
+    check "beside one of core's, which points at its tarball" grep -qE \
+      '^    "@fitzzero/quickdraw-core": "file:/.*/fitzzero-quickdraw-core-5\.1\.6\.tgz",$' \
+      "$template/apps/web/package.json"
+  fi
+  rm "$tarballs"/*core*
+  try
+  check "one of core's without a tarball still stops it" says \
+    "needs @fitzzero/quickdraw-core, and there are 0 tarballs of it"
+  check "as no red step" exits 1
+done
+
 app red
 touch "$template/fail-check" "$template/fail-build"
 try

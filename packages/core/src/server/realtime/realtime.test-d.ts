@@ -238,6 +238,27 @@ describe("the server", () => {
     });
   });
 
+  test("a stream's and a channel's kinds are kinds of the app's principal", () => {
+    const people = initQuickdraw<{ principal: { userId: string; kind: "user" | "agent" } }>();
+    const asks = defineContract("askService", {
+      methods: {},
+      streams: { asks: { item: z.string(), access: "authenticated" } },
+      channels: { wave: { payload: z.string() } },
+    });
+    const handler = () => undefined;
+    people.defineService(asks, {
+      methods: {},
+      streams: { asks: { kinds: ["user"] } },
+      channels: { wave: { kinds: ["agent"], handler } },
+    });
+    people.defineService(asks, {
+      methods: {},
+      // @ts-expect-error -- "robot" is no kind of the app's principal
+      streams: { asks: { kinds: ["robot"] } },
+      channels: { wave: handler },
+    });
+  });
+
   test("a stream's access may be an app room: its name, a prefix, or computed from the scope", () => {
     defineContract("roomStreamService", {
       streams: {

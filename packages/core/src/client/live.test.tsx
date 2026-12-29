@@ -13,8 +13,8 @@ import { as } from "../server/access/__tests__/board";
 import type { Principal } from "../server/index";
 import { callHoldOf, type QuickdrawConnection } from "./connection";
 import { createQuickdrawClient } from "./createClient";
-import { overlaysOf } from "./optimistic";
 import { QuickdrawProvider, useQuickdraw } from "./provider";
+import { overlaysOf } from "./queryOverlays";
 import { outgoing, until } from "./__tests__/fixtures";
 import { callsOf, framesOf, liveHarness, taskContract, watchersOf } from "./__tests__/live";
 

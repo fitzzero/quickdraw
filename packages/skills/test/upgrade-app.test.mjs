@@ -160,6 +160,17 @@ describe("the workflow that upgrades an app", () => {
     }
   });
 
+  it("counts the packages that `quickdraw-codemod upgrade` raises", () => {
+    const [, counted] = /^RELEASED='(.+)'$/m.exec(read("scripts/upgrade-app-lib.sh"));
+    const [, raised] = /^export const PACKAGES\b[^[]*\[\] = \[([^\]]+)\]/m.exec(
+      read("packages/codemod/src/upgrade/manifests.ts"),
+    );
+    assert.deepEqual(
+      counted.split("|"),
+      [...raised.matchAll(/"([^"]+)"/g)].map((name) => name[1]),
+    );
+  });
+
   it("names the command in one place", () => {
     const script = read("scripts/upgrade-app.sh");
     assert.equal(

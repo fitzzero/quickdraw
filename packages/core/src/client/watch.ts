@@ -165,7 +165,7 @@ function topicId(service: string, topic: string): string {
 }
 
 /** Throws `error` from a microtask of its own, where it is reported without unwinding the caller. */
-function rethrowLater(error: unknown): void {
+export function rethrowLater(error: unknown): void {
   queueMicrotask(() => {
     throw error;
   });

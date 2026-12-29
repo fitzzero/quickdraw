@@ -59,7 +59,7 @@ run("no-raw-socket", {
       errors: [
         {
           message:
-            "Raw `socket.emit()` bypasses the typed client: no input or access checks on the way, no revisions, no reconnect handling. Call methods through `qd.<service>.<method>` (`useQuery`, `useMutation`, `call`), read live data with `useEntity`, `useCollection`, `useStream` or `useEvent`, send with `useChannel`, and read the connection's state with `useQuickdraw()`.",
+            "Raw `socket.emit()` bypasses the typed client: no input or access checks on the way, no revisions, no reconnect handling. Call methods through `qd.<service>.<method>` (`useQuery`, `useMutation`, `call`), read live data with `useEntity`, `useCollection`, `useStream` or `useEvent`, send with `useChannel`, and read the connection's state with `useQuickdraw()`. Without React, `@fitzzero/quickdraw-core/client/core` has `callMethod`, `holdQuery`, `holdEntity`, `holdCollection`, `holdStream`, `onEvent` and `channelOf`.",
         },
       ],
     },

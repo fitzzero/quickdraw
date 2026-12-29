@@ -104,8 +104,9 @@ export interface ServerAuth<P extends Principal = Principal> {
    * the principal `authenticate` returned has none. `access.refresh(userId)`
    * calls it again, and behind a cluster adapter so does every other node
    * with a socket of that user, so pass it on every node. A socket that
-   * connects while its own user's grants change has them read a second time,
-   * and keeps the ones it connected with when that read fails.
+   * connects while its own user's grants change has them read a second time.
+   * When that read fails, it keeps the ones it connected with until another
+   * read finds the grants, such as a refresh that is still under way.
    *
    * It must read the database that takes the writes: no copy of it that can
    * lag, no cache, and no answer shared with a query that was already on its

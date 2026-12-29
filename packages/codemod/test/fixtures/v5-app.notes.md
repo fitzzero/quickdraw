@@ -84,11 +84,24 @@ Take the app's own handler of that path out, or give the router another `path`. 
 
 - [ ] `apps/api/src/mcp.ts:9` `post("/mcp")`
 
+### An MCP tool's string goes out as it is, not as JSON (`mcp-text-answers`, 5.1.6)
+
+If the tool answers with a string, take the text as it is: `JSON.parse` throws on it now, or makes something else of a text such as `42`. A filter that unpacked such strings can go. For a tool that answers with anything else, and for an error, there is nothing to do.
+
+- [ ] `apps/api/src/agent.ts:6` parses a text; the code can't show whether the tool answers with a string
+
 ### A mock client reads nothing while its session isn't known (`mock-session`, 5.1.6)
 
 Look at what the test or the story expects. With `isKnown: false` no query is read before `$session({ isKnown: true })`, and the same user who is known again reads each query once more, which `calls` counts.
 
 - [ ] `apps/web/test/page.test.tsx:8`
+
+### The mock's sign-in redirects by path, so the browser stays at the address it came by (`mock-sign-in-path`, 5.1.6)
+
+Read the `Location` of `/auth/mock/start` and of the mock's picker as a path of the API: `new URL(location, apiUrl)`. `new URL(location)` and Node's `fetch(location)` throw on it, and a test that expects the API's address there fails. Code of the app's own that cut the address off can go. The `redirect_uri` in it is the whole address as before, and so are the redirects to a real provider and to the app's pages.
+
+- [ ] `apps/api/test/sign-in.test.ts:7` `new URL` of a redirect; the code can't show whether it's one of the mock's
+- [ ] `apps/api/test/sign-in.test.ts:10` expects the API's address in a redirect of the mock's
 
 ### Lint asks which fields an admin may change (`admin-editable`, 5.1.6)
 
@@ -107,6 +120,12 @@ Keep them as they are with `bunx quickdraw-lint baseline`, which takes everythin
 Add the field: `stages: { input: 0, access: 0, version: 0, handler: 0, output: 0 }` to a record, and `bytes: () => 0` to shared data. Without it the object doesn't compile, or code that reads the field finds nothing.
 
 - [ ] `apps/api/test/records.test.ts:5` a `CallRecord` without `stages`
+
+### `UseEntityResult` and `EntityStore` have `refresh`, and `CollectionSnapshot` has `pending`, `checking` and `refused` (`live-result-fields`, 5.1.6)
+
+Add what is missing: `refresh: () => Promise.resolve()` to a result or a store, and `pending: new Set(), checking: new Set(), refused: []` to a snapshot. Without it the object doesn't compile. Two kinds of places don't name the type, so they aren't listed here: a mock's `mockReturnValue({ data, ... })` doesn't compile either, and a test that compares the hook's whole result or a whole snapshot fails. Let such a test compare the fields that it's about, with `toMatchObject` for example.
+
+- [ ] `apps/web/test/message.test.tsx:6` a `UseEntityResult` without `refresh`
 
 ### A hook that returns a Prisma query runs it (`hook-returns-query`, 5.1.6)
 

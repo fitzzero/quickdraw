@@ -583,8 +583,8 @@ makes a row's tiered fields optional, as a reader receives it.
 
 `qd.defineService(contract, definition)` implements a contract (design:
 section 3). `methods` must implement exactly the contract's methods; each is
-`{ access, handler }`, plus `timeoutMs`, and for a query `share`, `ttlMs` and
-`version`.
+`{ access, handler }`, plus `timeoutMs` and `slowMs`, and for a query `share`,
+`ttlMs` and `version`.
 
 <!-- example: apps/api/src/services/examples/handlers.ts#handler -->
 
@@ -643,6 +643,13 @@ export const taskService = qd.defineService(task, {
   answered `TIMEOUT` goes on to commit writes. A nested `ctx.services`
   call's writes flush with its caller's run, so the warning fires only when
   that outermost call answered `TIMEOUT`.
+- `slowMs` is for a method that waits on purpose, such as a long poll: how
+  long a call may take before the log warns of it, instead of the server's
+  `slowMs` (1 s). A method that holds its answer for up to 50 s sets
+  `slowMs: 55_000`, and `timeoutMs` above that. Only that warning changes.
+  `onCall`, the statistics and the traces have every call as before, and the
+  live updates of its writes go by the server's `slowMs`. A call that blocks
+  the event loop is not one that waits: `stallWatchdog` still warns of it.
 - `share: "caller"` runs identical concurrent calls of one principal once,
   `share: "all"` across principals; `ttlMs` keeps a shared result. A
   `"all"` run's handler sees the first caller's `ctx` and every caller gets
@@ -658,7 +665,9 @@ export const taskService = qd.defineService(task, {
   hide the same fields get one copy of its result, encoded once for all of
   their sockets.
   `version(input, ctx)` answers "not modified" for a query whose result the
-  caller already holds.
+  caller already holds. It has to change with everything the result depends
+  on, the caller's level on the row too when the output has `fields` for some
+  levels only.
 - Every call runs a pipeline: look up, concurrency (16 queries in flight per
   socket and 64 queued, then `RATE_LIMITED`; mutations are not queued behind
   queries), input validation, access, "not modified", sharing, the handler
@@ -822,7 +831,13 @@ export const taskService = qd.defineService(task, {
   `"public"` method takes no `kinds` of its own: a refused caller would call
   it signed out. A service's list also holds for its entity, collection,
   topic and stream subscriptions, and its channels drop the messages of
-  other kinds.
+  other kinds. One stream or channel narrows it further with `kinds` of its
+  own: `streams: { requests: { kinds: ["user"] } }`, and
+  `channels: { answer: { kinds: ["user"], handler } }`. A `"public"` stream
+  takes none, and in a stream open to an app room, the method that joins the
+  room says whether a signed-out socket gets in. A collection has no list of
+  its own: its rows also go out by `qd:sub`, which only the service's list
+  guards.
 - `initQuickdraw({ defaultKinds })` is what a service without `kinds`
   takes, within the app's `kinds`; it is `kinds` when left out. An app
   with machine credentials admits them in `kinds` and leaves them out of
@@ -873,11 +888,11 @@ export const taskService = qd.defineService(task, {
   that carries none: at a socket's handshake, for each HTTP call, and for
   an in-process caller (`qd.caller`) at its first call. With
   `auth.serviceAccessSource: { model: "user", column: "serviceAccess" }`, a
-  tracked write to that column refreshes the user's open sockets
-  (`qd:access`), and in-process callers load the grants again. A socket that
-  connects while its user's grants change can load them twice, and behind a
-  cluster adapter every node with a socket of the user loads them after a
-  change: pass `loadServiceAccess` on every node, and let it read the
+  tracked write to that column refreshes the user's open sockets, whose pages
+  then hear of it from their own server (`qd:access`), and in-process callers
+  load the grants again. A socket that connects while its user's grants change
+  can load them twice, and behind a cluster adapter every node with a socket of
+  the user loads them after a change: pass `loadServiceAccess` on every node, and let it read the
   database that takes the writes ([docs/deploying.md](https://github.com/fitzzero/quickdraw/blob/main/docs/deploying.md),
   "What holds across nodes").
 - Policies: `owner(field)`, `jsonAcl(field, { owner? })`,
@@ -949,6 +964,10 @@ export const taskService = qd.defineService(task, {
   client cannot see, so the cache is off by default. A lookup inside a
   transaction (`db.$transaction`, a sharing change) reads the database,
   never the cache.
+- Whatever decides access (the rows and memberships a policy reads, a
+  `resolver`'s own reads, `loadServiceAccess`) has to be read from the primary
+  database, never from a replica that can lag: access is checked again right
+  after a write, and a replica may still answer with what was there before it.
 
 ## Tracked writes
 
@@ -971,14 +990,16 @@ tracked client as `db`; the server finds the rest on it.
   column to the value it already held too: the values the framework reads
   before a write cannot prove it changed nothing, since another write may
   land between that read and the write.
-- Writes inside `db.$transaction` join the unit only when it commits; a
-  rollback drops them. Prefer the interactive form
-  (`db.$transaction(async (tx) => ...)`): an array-form
-  `db.$transaction([...])` has no transaction client, so the rows a
-  `deleteMany` or `updateMany` in it reads first, and the old values an
-  `update` that moves a row or changes who may see it reads first, are read
-  outside the batch, and rows its earlier statements changed may be missed
-  (a development warning names the model and operation).
+- Writes inside `db.$transaction` join the unit only when it commits; a rollback
+  drops them. Call `server.access.refresh(userId)` after the transaction that
+  changed a user's grants, never inside it: it reads them outside the
+  transaction, so before the commit it finds the old ones. Prefer the
+  interactive form (`db.$transaction(async (tx) => ...)`): an array-form
+  `db.$transaction([...])` has no transaction client, so the rows a `deleteMany`
+  or `updateMany` in it reads first, and the old values an `update` that moves a
+  row or changes who may see it reads first, are read outside the batch, and
+  rows its earlier statements changed may be missed (a development warning names
+  the model and operation).
 - A transaction nested in an interactive one,
   `tx.$transaction(async (inner) => ...)`, runs as a savepoint of it
   (Prisma 7) and is tracked the same way: its writes join the transaction
@@ -1216,7 +1237,10 @@ export const taskService = qd.defineService(task, {
   method under a form that checks no row (`"public"`, `"authenticated"`,
   `{ service: L }`): it answers before the handler runs, so it would tell
   any other caller that the row exists and has not changed. Any other
-  query runs its handler.
+  query runs its handler. A service whose `fields` give some levels more than
+  others never answers it: the row is read, so whoever opens it again gets the
+  fields of the level they have now. A `qd:sub` then costs one read of all its
+  rows.
 - Revisions are microseconds since the epoch: a flush takes
   `max(Date.now() * 1000, last + 1)`. Clients compare them as numbers.
 - Behind a cluster adapter (`setupRedisAdapter`), every touched row is read
@@ -1338,8 +1362,9 @@ export const taskService = qd.defineService(task, {
   `removed`, and a change to their membership of a parent row (or a reload
   of their grants) sends `reset`, so the list loads again; a client that
   resumes the list after such a change reads a page. A change to a parent
-  row's own access columns (a project's owner or access list) reaches the
-  list only at the rows' next write or the list's next load.
+  row's own access columns (a project's owner or access list) reaches an
+  open list only at the rows' next write; whoever opens the list again, or
+  resumes it, reads a page.
 - `requires: { service: L }`, beside `anchor` or `scopeAccess`, also asks
   for a service-wide grant of at least `L` on the collection's service, as
   its methods under `{ service: L }` do: both checks must pass, and a
@@ -1503,7 +1528,8 @@ nodes, so their rooms hear `left`, and waits for that presence work (at most
 `cluster.timeoutMs`), so the app can close its Valkey clients next.
 `handleSignals: true` calls it on SIGTERM and SIGINT. `server.rotate({ withinMs })` asks clients to reconnect
 within a window; `server.access.refresh(userId)` reloads a user's grants,
-pushes `qd:access` and resolves the user's entity subscriptions again;
+puts them in force on every server, each of which then pushes `qd:access` to
+its own pages of that user, and resolves the user's entity subscriptions again;
 `server.access.disconnectUser(userId, { sessionId? })` ends a user's (or one
 session's) sockets, on every node behind a cluster adapter.
 
@@ -1647,8 +1673,12 @@ createMcpStdioServer({ registry, name: "my-app", version: "1.0.0" });
   443).
 - An anonymous caller (the `principal` hook returned nothing) may call
   `"public"` methods, and custom tools that declare `access: "public"`; any
-  other tool answers `UNAUTHENTICATED` before it runs. A failed call reaches
-  the agent as a tool error carrying the code.
+  other tool answers `UNAUTHENTICATED` before it runs.
+- `tools/call` answers with one text: a string that the tool returns goes out
+  as it is, with its line breaks and quotes, and any other value as indented
+  JSON. `toToolResult` writes the same. (`POST /mcp/invoke` answers JSON, so
+  a string is a JSON string in `data`.) A failed call reaches the agent as a
+  tool error whose text is JSON carrying the code.
 - The tool list is the registry's, the same for every caller: `tools/list`
   and `GET /mcp/tools` are not filtered by the principal, so an agent sees
   tools it may not call (and its call is refused). Keep a tool out of the
@@ -1870,6 +1900,8 @@ export function TaskDetail({ id }: { readonly id: string }) {
   `FORBIDDEN`; where the difference matters, say "not found or not shared
   with you", or ask a method of the parent row (a list of the project's
   tasks) that can answer without leaking.
+- `refresh()` of `useEntity`'s result asks for the row again, for a "Try
+  again" after a refusal or a failure. What is shown stays until the answer.
 - A field the contract's `fields` map tiers (`notes` here) is optional in
   every row type a reader gets (`useEntity`, collection items, `"entity"`
   outputs, `EntityOf`, `ItemOf`), because a reader below its level receives
@@ -2069,6 +2101,9 @@ export function TaskList({ projectId }: { readonly projectId: string }) {
 }
 ```
 
+Without React, `mutationOf` makes the same create and `holdCollection` shows
+it: [Server components and other runtimes](#server-components-and-other-runtimes).
+
 `useQuickdraw()` says who the connection acts for. `userId` is `null` both
 for an anonymous socket and before the server's hello, so a gate waits for
 `isKnown` (the hello on the current credentials arrived; false again from
@@ -2139,29 +2174,39 @@ export async function TasksPage({ projectId, cookie }: { projectId: string; cook
 }
 ```
 
-A script, a CLI or a worker uses the connection directly, from
-`@fitzzero/quickdraw-core/client/core`: the client without React, for a
-process that installs neither React nor TanStack Query. It holds the
-connection, `call` and `callData`, `newId`, the auth helpers, a live store,
-peer links, host mode and everything on `./utils`. Nothing it imports, in
-its code or its types, is React or TanStack, and it carries no
-`"use client"`. `./client` re-exports all of it, the same functions:
+A script, a CLI, a worker or a page without React uses the connection
+directly, from `@fitzzero/quickdraw-core/client/core`: the client without
+React, for code that installs neither React nor TanStack Query. It holds the
+connection, `callMethod`, `call` and `callData`, `newId`, the auth helpers,
+a live store and its mutations, peer links, host mode and everything on
+`./utils`. Nothing it imports, in its code or its types, is React or
+TanStack, and it carries no `"use client"`. `./client` re-exports all of it,
+the same functions. `callMethod` is what `qd.<service>.<method>.call(input)`
+is to the typed client: the contract names the service and types the input
+and the output. (`callData` takes the names as strings and believes the
+output type it is given, for code that has only names.)
 
 <!-- example: apps/api/scripts/report.ts#script -->
 
 ```ts
-import { callData, createQuickdrawConnection } from "@fitzzero/quickdraw-core/client/core";
+import { callMethod, createQuickdrawConnection } from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
 
+const projectId = process.argv[2];
+if (projectId === undefined) {
+  throw new Error("usage: report <projectId>");
+}
 const connection = createQuickdrawConnection({
   url: "http://localhost:4000",
   // sent as auth.token
   auth: process.env.API_TOKEN,
 });
 connection.open();
-const count = await callData<number>(connection, {
-  service: "taskService",
+// the contract types the input, and the number it answers
+const count = await callMethod(connection, {
+  contract: taskContract,
   method: "countOnBoard",
-  input: { projectId: process.argv[2] },
+  input: { projectId },
 });
 process.stdout.write(`${String(count)} tasks\n`);
 connection.close();
@@ -2170,25 +2215,24 @@ connection.close();
 A script holds live data from the same entry, as the hooks do.
 `liveStoreOf(connection)` is the connection's live store, one per
 connection, made before `open()`; `holdCollection`, `holdEntity` and
-`holdStream` hold a collection scope, a row or a stream feed in it, typed
-by the contract, and call a listener with what they show: what
-`useCollection`, `useEntity` and `useStream` return, without the optimistic
-overlays (no mutation opens one there). The listener is first called once
-`hold*` has returned, then at most once a microtask while what it shows
-changes; `current()` reads it at any time, and `release()` lets go of it.
-The store follows the connection as the hooks' live data does: what it
-holds resumes from its revisions after a reconnect, loads again from
-scratch when another user signs in, and empties when the server ends the
-session. A scope that no other socket holds is read again after a
-reconnect, though: the server buffers a scope's deltas only while some
-socket subscribes to it. An entry stays while something holds it, and goes
-a tick after its last holding is released. A holding does not report a
-refused connection (bad credentials send no subscribe, so `error` stays
-`null`): watch `connection.getState().status` for `"refused"`, as the
-example does. A connection whose live data a `QueryClient`
-holds (a `QuickdrawProvider`'s) takes no live store, and the other way
-round: two on one socket would unsubscribe each other's rows and scopes,
-so `liveStoreOf` (or `liveDataOf`) throws.
+`holdStream` hold a collection scope, a row or a stream feed in it, typed by
+the contract, and call a listener with what they show: what `useCollection`,
+`useEntity` and `useStream` return. The listener is first called once
+`hold*` has returned, then at most once a microtask, and only when what it
+shows changed; `current()` reads it at any time, and `release()` lets go of
+it. The store follows the connection as the hooks' live data does: what it
+holds resumes from its revisions after a reconnect, loads again from scratch
+when another user signs in, and empties when the server ends the session. A
+scope that no other socket holds is read again after a reconnect, though:
+the server buffers a scope's deltas only while some socket subscribes to it.
+An entry stays while something holds it, and goes a tick after its last
+holding is released. A holding does not report a refused connection (bad
+credentials send no subscribe, so `error` stays `null`): watch
+`connection.getState().status` for `"refused"`, as the example does. A
+connection whose live data a `QueryClient` holds (a `QuickdrawProvider`'s)
+takes no live store, and the other way round: two on one socket would
+unsubscribe each other's rows and scopes, so `liveStoreOf` (or `liveDataOf`)
+throws.
 
 <!-- example: apps/api/scripts/waitForTask.ts#script -->
 
@@ -2244,6 +2288,190 @@ try {
   process.stdout.write(`${taskId}\n`);
 } finally {
   connection.close();
+}
+```
+
+What somebody sends is there at once without React too.
+`mutationOf(live, { contract, method, optimistic })` is a mutation of the
+live store, and sends through the same code as `useMutation`.
+`mutate(input)` sends it and returns nothing; `mutateAsync(input)` resolves
+with the output, or rejects with the `QuickdrawError`. `optimistic` is
+`useMutation`'s. Left out, an edit whose input has `id` and whose output is
+the entity shows at once, in `holdEntity` and in every held scope with that
+row, and goes back when the server refuses it. A function shows its own
+change through `cache`, and `false` shows nothing before the server answers.
+A scope's snapshot names what is on its way as `useCollection` does:
+`pending`, `checking` (the line broke before the answer, and the scope's
+next load decides) and `refused`, whose items wait there for `retry()` or
+`dismiss()`, also while nobody holds the scope. That is all a page needs to
+show a create, its failure and "Retry":
+
+<!-- example: apps/web/src/components/showTasks.ts#add -->
+
+```ts
+import {
+  holdCollection,
+  mutationOf,
+  newId,
+  type LiveStore,
+} from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
+
+/** Shows a project's board in `list`. Returns what adds a task to it, and what lets go of it. */
+export function showTasks(live: LiveStore, projectId: string, list: HTMLElement) {
+  const board = holdCollection(
+    live,
+    { contract: taskContract, collection: "board", scope: projectId },
+    // called with the whole board each time something on it changes
+    ({ items, pending, refused }) => {
+      list.replaceChildren(
+        // pending: the create is on its way; the card is the server's once it answers
+        ...items.map((task) => line(task.title, pending.has(task.id) ? "sending" : "sent")),
+        // refused: the server said no; the card waits here until retry() or dismiss()
+        ...refused.map(({ item, error, retry }) =>
+          line(`${item.title} (not added: ${error.code})`, "refused", retry),
+        ),
+      );
+    },
+  );
+  const create = mutationOf(live, {
+    contract: taskContract,
+    method: "create",
+    // the new card shows at once, last on the board (its ordinal), until the server's arrives
+    optimistic: (input, cache) => {
+      const card = { ...input, status: "open", ordinal: Number.MAX_SAFE_INTEGER, assigneeId: null };
+      cache.addItem("board", input.projectId, card, { onRefused: "keep" });
+    },
+  });
+  return {
+    // the id the client made: after a lost answer the board's next load finds the card
+    add: (title: string) => create.mutate({ id: newId(), projectId, title }),
+    close: board.release,
+  };
+}
+
+function line(text: string, className: string, retry?: () => Promise<void>): HTMLElement {
+  const item = document.createElement("li");
+  item.className = className;
+  item.textContent = text;
+  if (retry !== undefined) {
+    const button = document.createElement("button");
+    button.textContent = "Retry";
+    button.addEventListener("click", () => void retry());
+    item.append(button);
+  }
+  return item;
+}
+```
+
+A mutation made this way has no `isPending`, `onSuccess` or `onError`: the
+snapshot and the promise of `mutateAsync` say the same. When the answer got
+lost, that promise rejects with an error `isUnknownOutcome(error)` is true
+for, since the server may have made the write. What is sent while the
+connection is down shows at once and goes out on the reconnect; when that
+takes longer than a call may (`timeoutMs`), it is refused. `mutate` is quiet
+about a refusal, as the hook's is, and reports an error the update itself
+throws. When another user signs in, nothing of it shows any more, and a
+`retry()` still in somebody's hand is never sent as them.
+
+A query is held the same way, and kept current:
+`holdQuery(live, { contract, method, input }, listener)` shows
+`{ data, error, isLoading }`. It asks the server again when what the contract
+method `watch`es changes, when the user's grants do, and after a lost
+connection (within 2 s, at random, so that clients which lost it together
+don't all ask at once). One question is on its way at a time, however many
+hold the query, and one more follows for all that changed meanwhile. A row
+that is the same in the next answer stays the same object, and an answer with
+nothing new calls no listener. A refusal takes the last answer away; any other
+error stands beside it.
+
+<!-- example: apps/web/src/components/showCount.ts#count -->
+
+```ts
+import { holdQuery, type LiveStore } from "@fitzzero/quickdraw-core/client/core";
+import { taskContract } from "@project/shared";
+
+/** Shows how many tasks a project has in `line`. Returns what lets go of it. */
+export function showCount(live: LiveStore, projectId: string, line: HTMLElement) {
+  const count = holdQuery(
+    live,
+    { contract: taskContract, method: "countOnBoard", input: { projectId } },
+    // called again when the count is another: the contract says which changes to watch
+    ({ data, error, isLoading }) => {
+      line.textContent = isLoading ? "counting" : `${String(data ?? "?")} tasks`;
+      line.classList.toggle("failed", error !== null);
+    },
+  );
+  // asks once more, after an error; its promise says when that is answered
+  line.addEventListener("click", () => void count.refresh());
+  return count.release;
+}
+```
+
+`refresh()` asks once more and resolves when that is answered, or when no
+connection is coming. It never rejects: the snapshot shows the error. What
+`holdEntity` returns has it too, for a row that was refused or failed.
+
+While a query is held, a second `holdQuery` of it shows the last answer,
+however old, and asks nothing; `useQuery` asks again once that is stale. Call
+the second one's `refresh()` when the contract gives the query no `watch`. The
+kits' lists have none.
+
+A room takes four functions. `holdJoin` runs the joining method on every
+connection and shows what `useJoin` returns; `release()` ends the re-joins,
+and the socket stays in the room until a method leaves it. `channelOf` sends
+on a channel, to the room's host where that one serves it, and says whether
+the line takes a message (`isReady`, `onReady(listener)`). `onEvent` calls its
+listener with each payload as it arrives, and `holdPresence` with the user ids
+in the room.
+
+<!-- example: apps/web/src/components/kits/showRoom.ts#room -->
+
+```ts
+import {
+  channelOf,
+  holdJoin,
+  holdPresence,
+  onEvent,
+  type LiveStore,
+} from "@fitzzero/quickdraw-core/client/core";
+
+/** Shows in `line` who is on a project's board, and where a cursor is. */
+export function showRoom(live: LiveStore, projectId: string, line: HTMLElement) {
+  const seen = { here: 0, lastX: 0 };
+  const draw = (): void => {
+    line.textContent = `${String(seen.here)} here; a cursor at ${String(seen.lastX)}`;
+  };
+  const held = [
+    // joins the board's room on every connection: a reconnect is a new socket in no room
+    holdJoin(
+      live,
+      { contract: task, method: "enterBoard", input: { projectId } },
+      ({ status, error }) => {
+        line.className = status;
+        line.title = error?.message ?? "";
+      },
+    ),
+    // user ids, once enterBoard joined the room
+    holdPresence(live, { room: `board:${projectId}` }, (userIds) => {
+      seen.here = userIds.length;
+      draw();
+    }),
+    onEvent(live, { contract: task, event: "cursorMoved" }, ({ x }) => {
+      seen.lastX = x;
+      draw();
+    }),
+  ];
+  const cursor = channelOf(live, { contract: task, channel: "cursor" });
+  return {
+    // dropped, never kept for later, while there is no connection
+    move: (taskId: string, x: number) => cursor.send({ projectId, taskId, x }),
+    close: () => {
+      for (const each of held) {
+        each.release();
+      }
+    },
+  };
 }
 ```
 
@@ -3268,7 +3496,7 @@ export function TaskRoom({
   node's sockets: count with `subscribers`.
   A host-served stream's handle refuses it, as it refuses `push`: only the
   host's client knows who subscribes.
-- A service's `streams: { <name>: { seed, validate } }` (type
+- A service's `streams: { <name>: { seed, kinds, validate } }` (type
   `StreamImplementation`) computes a stream's seed per subscriber, `seed: (scope, ctx) => items` (the current state,
   where the items that follow are deltas; on whichever node the subscriber
   is on, under its principal, in the tick it joins the feed; a contract
@@ -3351,7 +3579,9 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   handlers of the events that arrived after the join's answer, so a list
   that `onJoined` sets and each event replaces stays at the newest. A list
   that an effect copies from `data` has no such order.
-  `connection.onHello(listener)` is the same hook without React.
+  Without React, `holdJoin` does the same, `channelOf` sends, `onEvent`
+  hears events and `holdPresence` shows who is there
+  ([Server components and other runtimes](#server-components-and-other-runtimes)).
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms
 through `qd.rooms` (also `server.rooms`); the service's `onRoomLeave` (above)
@@ -3807,7 +4037,8 @@ export function useArenaHost(arenaId: string): void {
   large for a message of its own is refused (`INTERNAL`), and what the
   relay drops on `rel` is sent again, in order. The host's own
   `useChannel` and `useStream` for its room reach it over an in-process
-  link, so the host's own client is one of its `peers` too. One
+  link, so the host's own client is one of its `peers` too. A feed held
+  before `serve` gets its seed once the page serves it. One
   connection serves several contracts in a room, one `serve` each, over
   the same links; serving one contract twice in a room throws.
 - `hostOf(connection, room)` and `onHostChange(connection, listener)`
@@ -4101,6 +4332,11 @@ nothing is cached:
   checks again. Set `mock({ internalUrl })` where the API
   cannot reach itself at `publicUrl`. Routes made with nothing that can
   sign anyone in (only a mock that is off) warn when they are made.
+- The mock is this same server, so its sign-in redirects by path, to its
+  picker and back to the callback. A server that answers at two addresses in
+  development, localhost and a preview's, keeps the browser at the one it came
+  by. Nothing that a request says about its host is in a redirect, and a real
+  provider is always told `publicUrl`'s address.
 - `publicUrl` is where providers send the browser back, so a deployment
   must set it to the API's public URL. A loopback `publicUrl`
   (`http://localhost:4000`, the usual fallback for an unset `API_URL`)
@@ -4471,7 +4707,9 @@ give the matrix a principal of each kind it refuses.
 `snapshotAccessMatrix(app, { principals, reset, rows })` records the whole
 matrix instead of chosen cases: every method of the app's services (or of
 `services`), each entity subscribe (`qd:sub`) and each collection scope
-(`qd:col:sub`), as every principal and anonymously. The first run writes the
+(`qd:col:sub`), as every principal and anonymously. A stream that declares
+`kinds` of its own is in it too (`qd:stream:sub`), unless an app room decides
+who may subscribe: the matrix joins none. The first run writes the
 outcomes to `__access__/<test file>.json` beside the test, and every later
 run compares its matrix with that file, so each changed cell is a decision
 someone made. Commit the file. Use it to pin a service's table, and before
@@ -4824,6 +5062,14 @@ names and codes of its `meta` (never a value, nor the database's own text,
 which quotes the row), the reason a validation error gives, and its stack
 frames: its message renders the call, values included.
 
+A logger that throws stops nothing. Winston's does when a `printf` format
+stumbles over one entry, and a server logs in many places where an error would
+end the process. So quickdraw guards your logger wherever it takes one: the
+entry is lost, the server goes on, and the console says so, at most once a
+minute (`category: "quickdraw.logger"`). `ctx.log` is a child of your logger,
+guarded too: `debug`, `info`, `warn`, `error` and `child` never throw. All else
+your logger has, such as Winston's `http` or pino's `level`, is there as it is.
+
 `createServer({ callStats: true })` says what is slow from the log alone.
 Slow calls are logged one by one and fast ones are not, so a log holds no
 method's p50 or p95. With the option on, the server counts every call in
@@ -4983,7 +5229,8 @@ Every point carries `quickdraw.service`, `quickdraw.method`,
 `quickdraw.transport`; a call to a method that does not exist is recorded as
 `_unknown`, so no client can add attribute values. With or without them,
 calls slower than `slowMs` (default 1 s) or larger than `maxResponseBytes`
-(default 1 MiB) log at `warn`.
+(default 1 MiB) log at `warn`. A method that waits on purpose has a `slowMs`
+of its own, which counts instead for its calls ([Services](#services)).
 
 `tracing` runs each call inside its span, so whatever the call does lands
 inside it: the spans the handler starts, the calls it makes through
@@ -5055,8 +5302,20 @@ for each batch once its frames were sent: `requestId`, the `service` and
 sending every frame). A long `waitMs` points at another batch: the one with
 the long `runMs` before it. So a batch whose `runMs` passes `slowMs` logs one
 warning (`category: "quickdraw.flush"`), with or without the hook, and the
-batches it held up log none. When waits pass `slowMs` and no batch was slow,
-because there are too many of them, one warning says that.
+batches it held up log none.
+
+Live updates also come late when more batches come than can leave, and they
+stop when one never ends, because one of its queries hangs for example. While
+they leave more than `slowMs` after their write, `waitMs` and `runMs` together,
+one warning a minute says so, for as long as it lasts: how late they came, how
+many batches, and which one took the longest. A batch that doesn't end is named
+within a minute, once another one waits behind it, and once a minute from then
+on:
+
+```
+Live updates came up to 4900 ms late (214 batches), because they leave one batch at a time. The longest batch: taskService.rename took 90 ms for 1 row
+The live updates of taskService.rename took 20000 ms for 1 row so far and have not ended, and 3 batches wait behind them: no live update leaves until they end. Look for a query that hangs
+```
 
 The hook may write to the database, in `qd.run` like any job. What it writes
 is a batch too: it leaves in its turn, counts in the statistics, and gets the
@@ -5254,7 +5513,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
 | `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
-| `./client/core`    | the client without React or TanStack: `createQuickdrawConnection`, `call`, `callData`, `newId`, the auth helpers, `createPeerLink`, `defineHost`, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`); everything in `./utils`                      |
+| `./client/core`    | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |

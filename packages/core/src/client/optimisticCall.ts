@@ -8,23 +8,19 @@
 // update of a mutation whose input has `id` and whose output is `"entity"`
 // overlays the input's other fields on that row; a custom one writes
 // through the `OptimisticCache` it is given (`patchEntity`, `removeEntity`,
-// `patchItem`, `addItem`, `addEntity`).
+// `patchItem`, `addItem`, `addEntity`). A mutation hook's attempt
+// (`mutation.ts`) and a live store's (`mutationOf.ts`) are both
+// `attemptMutation`.
 //
-// React-free.
+// React-free, and TanStack-free.
 
-import { notifyManager, type QueryClient } from "@tanstack/react-query";
 import type { CollectionDef } from "../contract/collections";
-import { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
 import { entityScopes, newItem, type AddedRow, type AddItemOptions } from "./additions";
-import { isUnknownOutcome } from "./call";
-import {
-  storeOf,
-  type OptimisticCache,
-  type OptimisticUpdate,
-  type Opened,
-  type StoreInternals,
-} from "./optimistic";
+import { callData, failureOf, isNotModified, isUnknownOutcome } from "./call";
+import type { QuickdrawConnection } from "./connection";
+import type { MethodTarget } from "./members";
+import type { OptimisticCache, OptimisticUpdate, Opened, StoreInternals } from "./optimistic";
 
 // For the mutation hook (`mutation.ts`), which holds lint's ten imports.
 export type { OptimisticCache, OptimisticUpdate } from "./optimistic";
@@ -51,13 +47,6 @@ function keepsRefused(owner: string, options: AddItemOptions | undefined): boole
     throw new TypeError(`${owner}: onRefused is "keep" or "drop"`);
   }
   return onRefused === "keep";
-}
-
-/** A call's failure as the refused item shows it. */
-function refusalError(error: unknown): QuickdrawError {
-  return error instanceof QuickdrawError
-    ? error
-    : new QuickdrawError("INTERNAL", error instanceof Error ? error.message : String(error));
 }
 
 function cacheFor(
@@ -126,12 +115,13 @@ function openLayers(
   return opened;
 }
 
-/** How a mutation hook runs its calls' optimistic updates (`mutation.ts`). */
+/** How whoever makes a mutation's calls runs their optimistic updates. */
 export interface MutationRun {
   /**
-   * Sends the call again through the hook's own mutation, for a refused
-   * item's `retry()`, so the hook's `isPending` and its callbacks follow it.
-   * Default: the call is sent again directly.
+   * Sends the call again, for a refused item's `retry()`: a hook's through
+   * its own mutation, so its `isPending` and its callbacks follow it
+   * (`mutation.ts`), and a live store's as the user who made it
+   * (`mutationOf.ts`). Default: the call is sent again directly.
    */
   readonly resend?: () => Promise<unknown>;
   /**
@@ -143,17 +133,17 @@ export interface MutationRun {
 }
 
 /**
- * Runs one mutation call with its optimistic layers: opens them, sends the
- * call with `send`, then finishes them with the reply or drops them when the
- * call fails. `send` is given `replied`, to call with the reply's data the
- * moment it arrives (`CallRequest.onReply`): a frame handled after that is
- * after the reply, even when the call's promise has not settled yet, as on
- * Node, where one read of the socket can hand over the reply and the
- * flush's frames together. A `send` that never calls it has its layers
- * finished when its promise resolves.
+ * Runs one mutation call with its optimistic layers in `store`: opens them,
+ * sends the call with `send`, then finishes them with the reply or drops
+ * them when the call fails. `send` is given `replied`, to call with the
+ * reply's data the moment it arrives (`CallRequest.onReply`): a frame
+ * handled after that is after the reply, even when the call's promise has
+ * not settled yet, as on Node, where one read of the socket can hand over
+ * the reply and the flush's frames together. A `send` that never calls it
+ * has its layers finished when its promise resolves.
  */
 export async function mutateOptimistically<T>(
-  queryClient: QueryClient,
+  store: StoreInternals,
   target: OptimisticTarget,
   optimistic: false | OptimisticUpdate<unknown> | undefined,
   input: unknown,
@@ -164,7 +154,6 @@ export async function mutateOptimistically<T>(
   if (optimistic === false) {
     return await send(ignore);
   }
-  const store = storeOf(queryClient);
   const opened = openLayers(store, target, optimistic, input);
   if (opened.layers.length === 0 && opened.additions.length === 0) {
     return await send(ignore);
@@ -183,9 +172,8 @@ export async function mutateOptimistically<T>(
   } catch (error) {
     // Kept additions stay, refused; `retry` sends the same call again, its update adding them anew.
     const refusal = {
-      error: refusalError(error),
-      retry:
-        run.resend ?? (() => mutateOptimistically(queryClient, target, optimistic, input, send)),
+      error: failureOf(error),
+      retry: run.resend ?? (() => mutateOptimistically(store, target, optimistic, input, send)),
     };
     const apply = (): void => {
       if (isUnknownOutcome(error)) {
@@ -204,39 +192,42 @@ export async function mutateOptimistically<T>(
   }
 }
 
-/** What each `QueryClient`'s mutations hold back until their state turns to error, by their variables. */
-const heldFailures = new WeakMap<QueryClient, Map<unknown, (() => void)[]>>();
+/** One attempt of a mutation: its input, its `optimistic` option, and how it runs. */
+export interface MutationAttempt extends MutationRun {
+  readonly input: unknown;
+  readonly optimistic: false | OptimisticUpdate<unknown> | undefined;
+}
 
 /**
- * Runs `apply` when the mutation of `queryClient` called with `variables`
- * (that very value) turns to error, inside TanStack's notify batch of that
- * change: what the failure does to the overlays then shows in the render
- * that shows the mutation's error and `isPending` false (finding F8.3 of the
- * quickdraw-chat migration). The mutation function's call fails before
- * TanStack runs its `onError` and `onSettled` and then sets the state.
+ * Makes one attempt of mutation `target` over `connection`: runs its
+ * optimistic update in `store`, sends the call, and gives the reply to the
+ * update the moment it arrives. Resolves with the output, or rejects with
+ * the call's `QuickdrawError`, or with what the update threw, nothing sent.
  */
-export function applyWhenMutationFails(
-  queryClient: QueryClient,
-  variables: unknown,
-  apply: () => void,
-): void {
-  let held = heldFailures.get(queryClient);
-  if (held === undefined) {
-    const byVariables = new Map<unknown, (() => void)[]>();
-    held = byVariables;
-    heldFailures.set(queryClient, byVariables);
-    queryClient.getMutationCache().subscribe((event) => {
-      if (event.type !== "updated" || event.action.type !== "error") {
-        return;
-      }
-      const { variables: failed } = event.mutation.state;
-      const waiting = byVariables.get(failed);
-      byVariables.delete(failed);
-      for (const run of waiting ?? []) {
-        // Queued in the batch the mutation's observers are told in: one render shows both.
-        notifyManager.schedule(run);
-      }
-    });
-  }
-  held.set(variables, [...(held.get(variables) ?? []), apply]);
+export async function attemptMutation<Output>(
+  store: StoreInternals,
+  connection: QuickdrawConnection,
+  target: MethodTarget,
+  { input, optimistic, ...run }: MutationAttempt,
+): Promise<Output> {
+  const { service, method, output, collections } = target;
+  return await mutateOptimistically<Output>(
+    store,
+    { service, entityOutput: output === "entity", collections },
+    optimistic,
+    input,
+    (replied) =>
+      callData<Output>(connection, {
+        service,
+        method,
+        input,
+        kind: "mutation",
+        onReply: (reply) => {
+          if (!isNotModified(reply)) {
+            replied(reply.d as Output);
+          }
+        },
+      }),
+    run,
+  );
 }

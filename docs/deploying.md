@@ -57,7 +57,10 @@ names its pub/sub channels, not these keys; `setupRedisAdapter` takes it from
 
 Behind another adapter (one whose client the server cannot reach, and no
 `cluster.client`), revisions stay per process and the guarantees below about
-the counter do not hold.
+the counter do not hold: a page that opens a row or a list while another node
+writes it, after the row was read and before the page joined its room, misses
+that write until the next change or reconnect. Give `cluster.client` a client
+for the counter there.
 
 The Valkey must allow `EVAL`/`EVALSHA` with `TIME`, `GET`, `SET`, `INCRBY`
 and pub/sub. Use a single-shard instance (cluster mode disabled) or give
@@ -183,7 +186,13 @@ until it is replaced.
   its way. On a single server, too, it mustn't answer from a cache, which can
   give a grant back that was just taken away. When it fails on a node, that
   node logs an error, and its sockets of the user get no new grant until the
-  grants are reloaded or the sockets reconnect.
+  grants are reloaded or the sockets reconnect. Each node tells its own pages
+  (`qd:access`), right after their sockets hold the grants: of a removal, or
+  when nothing changes, at once, and of a grant that is given after its read.
+  While 5.3 or older runs beside a newer version during a deploy, a page on an
+  old node may not be told when a new node reloads the grants. A grant that's
+  taken away is gone there at once, but the page can go on showing what it has
+  loaded, also after it reconnects, until it loads that again.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a
@@ -299,8 +308,7 @@ statements and bytes) and the split end-to-end suite:
   the writer too, up to `cluster.timeoutMs`; the writer then logs that a node
   did not answer ("When a node stops answering"). One that is given also has
   that node resolve the user's subscriptions twice, before the read and after
-  it, and the user's pages there hear of it twice (`qd:access`), so they can
-  refetch their queries twice;
+  it. The user's pages there hear of it once (`qd:access`), after the read;
 - a collection resume (`qd:col:sub` with `since`) always reads a page, and
   "not modified" comes from `versionColumn` only: a process's change log and
   delta buffer see its own flushes;

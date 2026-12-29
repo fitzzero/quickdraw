@@ -91,8 +91,8 @@ export const taskService = qd.defineService(task, {
   `@fitzzero/quickdraw-core/prisma`, applied as the last extension.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
-  quickdraw-access.md), `timeoutMs`, and for queries `share` (`"caller"` or
-  `"all"`), `ttlMs` and `version`. A service takes `kinds` too: the kinds of
+  quickdraw-access.md), `timeoutMs`, `slowMs`, and for queries `share`
+  (`"caller"` or `"all"`), `ttlMs` and `version`. A service takes `kinds` too: the kinds of
   principal its methods and subscriptions admit.
 - `timeoutMs` (else `limits.callTimeoutMs`, 30 s) is how long the caller
   waits: at the limit it gets `TIMEOUT` and `ctx.signal` aborts, but the
@@ -104,6 +104,10 @@ export const taskService = qd.defineService(task, {
   commit writes. A nested `ctx.services` call's writes flush with its
   caller's run, so the warning fires only when that outermost call answered
   `TIMEOUT`.
+- A method that waits on purpose (a long poll) says how long with
+  `slowMs: 55_000`: the log then warns of its calls only beyond that, not
+  beyond the server's `slowMs` (1 s). Never filter such warnings out of the
+  log, which hides a call that hangs as well.
 - `share: "all"` runs one handler for every caller, with the first caller's
   `ctx`, and gives every caller its result: use it only for a result that
   depends on the input alone. Its handler reads nothing of the caller
@@ -540,7 +544,8 @@ again.
 on the input alone); `versionColumn: "updatedAt"` answers "not modified"
 cheaply, for a query whose form checked the row its `id` names (an `entry`
 form on `id`), or that says `rowless: true` under a form that checks no
-row. The quickdraw lint rules enforce most of this file (`no-untracked-write`,
+row, and only while the contract's `fields` give no level more than another
+(such a row is always read). The quickdraw lint rules enforce most of this file (`no-untracked-write`,
 `no-foreign-write`, `no-nested-write`, `no-raw-sql-write`, `no-manual-emit`,
 `no-unbounded-read`, `no-db-call-in-loop`, `no-load-then-filter`,
 `prefer-kit`): fix the code, not the rule. In development the server also
@@ -565,7 +570,9 @@ collection read (a `qd:col:sub` snapshot, a resume, a `qd:col:items` page).
 Live updates leave after the reply, one batch at a time for the whole
 server: `onFlush` reports each batch's wait (`waitMs`), which is another
 batch's doing, and its own time (`runMs`); it may write to the database, and
-is not called for what it writes. `otelOnCall`, `otelOnCollectionRead` and
+is not called for what it writes. The log names a batch slower than `slowMs`,
+and says once a minute that live updates come late, or that one batch doesn't
+end and holds up all others (`category: "quickdraw.flush"`). `otelOnCall`, `otelOnCollectionRead` and
 `otelOnFlush` from `@fitzzero/quickdraw-core/server/otel` record them with
 OpenTelemetry, and `createServer({ tracing: otelTracing({ tracer }) })` runs
 each call inside a span, with its queries in it once the app registers

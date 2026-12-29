@@ -10,12 +10,11 @@ import { tick } from "../../server/__tests__/fixtures";
 import { createQuickdrawClient } from "../createClient";
 import { QuickdrawError } from "../../protocol/errors";
 import { collectionKey, entityKey } from "../keys";
-import { overlaysOf } from "../optimistic";
 import { mutateOptimistically } from "../optimisticCall";
 import { QuickdrawProvider } from "../provider";
 import { outgoing, until } from "../__tests__/fixtures";
-import { CACHES, queryClientCache, type TestCache } from "./__tests__/caches";
-import { as, freshClient, liveDataHarness, taskContract } from "./__tests__/server";
+import { CACHES, type TestCache } from "./__tests__/caches";
+import { as, liveDataHarness, taskContract } from "./__tests__/server";
 import type { CollectionEntry, CollectionTarget } from "./collectionLoads";
 import { emptyCollection, loadedIds } from "./collectionStore";
 import type { EntityEntry } from "./entities";
@@ -115,22 +114,24 @@ describe.each(CACHES)("over $name", (kind) => {
       const { app } = await live.start();
       const board = live.board();
       const ada = await client(app.url, board.ada);
-      ada.data.entities.subscribe("taskService", [board.t1]);
-      await until(() => entityOf(ada, board.t1)?.data !== undefined);
-      const loaded = entityOf(ada, board.t1);
+      const project = (): EntityEntry | undefined =>
+        ada.cache.entry(entityKey("projectService", board.p1));
+      ada.data.entities.subscribe("projectService", [board.p1]);
+      await until(() => project()?.data !== undefined);
+      const loaded = project();
 
       const first = ada.connection.socket.id;
       app.server.rotate({ withinMs: 0 });
       await until(() => framesOf(ada.sent, "qd:sub").length === 2);
       expect(ada.connection.socket.id).not.toBe(first);
       expect(framesOf(ada.sent, "qd:sub")[1]).toEqual({
-        s: "taskService",
-        ids: [board.t1],
+        s: "projectService",
+        ids: [board.p1],
         revs: [loaded?.rev],
       });
       await tick(100);
       // Not modified: the very same entry, data and revision.
-      expect(entityOf(ada, board.t1)).toBe(loaded);
+      expect(project()).toBe(loaded);
     });
 
     it("drops a row whose access is revoked, and shows FORBIDDEN", async () => {
@@ -422,41 +423,41 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(framesOf(ada.sent, "qd:sub")).toHaveLength(1);
     });
   });
-});
 
-describe("an optimistic layer, over a QueryClient", () => {
-  it("asks a held scope for a load once when a call that added to it ends without an outcome", async () => {
-    const { app } = await live.start();
-    const board = live.board();
-    const queryClient = freshClient();
-    const ada = await clientOver(app.url, board.ada, queryClientCache(queryClient));
-    ada.data.collections.subscribe(targetOf("board"), board.p1);
-    await until(() => hasState(ada, "board", board.p1));
-    const target = { service: "taskService", entityOutput: false } as const;
-    const add = (id: string) =>
-      mutateOptimistically(
-        queryClient,
-        target,
-        (_input, cache) =>
-          cache.addItem("board", board.p1, { id, title: id }, { onRefused: "keep" }),
-        { id },
-        // The socket stays up: the call timed out, and the server may still run it.
-        () => Promise.reject(new QuickdrawError("TIMEOUT", "No answer within 50 ms")),
-      );
-    const before = framesOf(ada.sent, "qd:col:sub").length;
-    await expect(add("made-1")).rejects.toMatchObject({ code: "TIMEOUT" });
-    const view = overlaysOf(queryClient).view("taskService");
-    // The resume sent for it answers without the item: refused, kept as asked.
-    await until(() => view.refused("board", board.p1).length === 1);
-    expect(view.added("board", board.p1)).toEqual([]);
-    expect(framesOf(ada.sent, "qd:col:sub").slice(before)).toEqual([
-      expect.objectContaining({
-        s: "taskService",
-        c: "board",
-        scope: board.p1,
-        since: expect.any(Number),
-      }),
-    ]);
+  describe("an optimistic layer", () => {
+    it("asks a held scope for a load once when a call that added to it ends without an outcome", async () => {
+      const { app } = await live.start();
+      const board = live.board();
+      const ada = await client(app.url, board.ada);
+      ada.data.collections.subscribe(targetOf("board"), board.p1);
+      await until(() => hasState(ada, "board", board.p1));
+      const target = { service: "taskService", entityOutput: false } as const;
+      const overlays = ada.cache.overlays();
+      const add = (id: string) =>
+        mutateOptimistically(
+          overlays,
+          target,
+          (_input, cache) =>
+            cache.addItem("board", board.p1, { id, title: id }, { onRefused: "keep" }),
+          { id },
+          // The socket stays up: the call timed out, and the server may still run it.
+          () => Promise.reject(new QuickdrawError("TIMEOUT", "No answer within 50 ms")),
+        );
+      const before = framesOf(ada.sent, "qd:col:sub").length;
+      await expect(add("made-1")).rejects.toMatchObject({ code: "TIMEOUT" });
+      const view = overlays.view("taskService");
+      // The resume sent for it answers without the item: refused, kept as asked.
+      await until(() => view.refused("board", board.p1).length === 1);
+      expect(view.added("board", board.p1)).toEqual([]);
+      expect(framesOf(ada.sent, "qd:col:sub").slice(before)).toEqual([
+        expect.objectContaining({
+          s: "taskService",
+          c: "board",
+          scope: board.p1,
+          since: expect.any(Number),
+        }),
+      ]);
+    });
   });
 });
 

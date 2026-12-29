@@ -97,6 +97,13 @@ function accessText(access: StreamAccess | undefined): string {
   return code(`{ ${parts.join(", ")} }`);
 }
 
+/** The kinds of principal a member is for, when it declares its own; nothing where its service's list holds. */
+function kindsText(kinds: readonly string[] | undefined): string | undefined {
+  return kinds === undefined
+    ? undefined
+    : `${kinds.map(code).join(", ")}: every other kind is refused`;
+}
+
 /** A stream's section of a page; `service` with `--services`. */
 export function streamSection(
   name: string,
@@ -119,6 +126,7 @@ export function streamSection(
       ],
       ["Volatile", stream.volatile === true ? "yes" : "no"],
       ["Access", accessText(stream.access)],
+      ["Principal kinds", kindsText(served?.kinds)],
       [
         "Checked",
         served === undefined
@@ -154,6 +162,7 @@ export function channelSection(
       ],
       ["Requires", requiresText(channel.requires)],
       ["Access", served ? accessFormText(service?.channels.get(name)) : undefined],
+      ["Principal kinds", kindsText(service?.channelKinds.get(name))],
     ]),
   ]);
 }

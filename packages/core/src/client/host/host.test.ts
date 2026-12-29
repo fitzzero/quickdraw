@@ -31,7 +31,7 @@ import { createQuickdrawConnection, type QuickdrawConnection } from "../connecti
 import { until } from "../__tests__/fixtures";
 import { controlOf } from "../peer/core";
 import { onPeerRequest } from "../peer/link";
-import { defineHost, type HostChannelContext } from "./host";
+import { defineHost, type Host, type HostChannelContext } from "./host";
 import { hostOf } from "./hosts";
 import { hostLinksOf, type HostFeed } from "./links";
 import {
@@ -575,6 +575,67 @@ describe("a host and its peers against a server", () => {
     host.close();
     await until(() => host.peers.length === 0);
     expect(own?.link.closeReason).toBe("bye");
+  });
+
+  it("seeds its own client's feed held before serve, once serve has returned the host", async () => {
+    const { hostConnection } = await hostedWorld();
+    await until(() => hostOf(hostConnection, WORLD) === hostConnection.socket.id);
+    const own = feed();
+    const links = hostLinksOf(hostConnection);
+    links.subscribe(WORLD, own);
+    const define = (tick: number) =>
+      defineHost(gameContract, {
+        channels: { move: () => undefined },
+        streams: { world: { seed: () => [snapshot(tick + host.peers.length)] } },
+      });
+    // A seed may read the host that `serve` returns.
+    let host: Host<typeof gameContract> = define(0).serve(hostConnection, { room: WORLD });
+    await until(() => own.seeds.length > 0);
+    host.stream("world").push(WORLD_ID, snapshot(5));
+    expect([own.seeds, own.items, own.errors]).toEqual([[[snapshot(1)]], [snapshot(5)], []]);
+    // Served again, by another host of the page: the feed was held all along.
+    host.close();
+    host = define(10).serve(hostConnection, { room: WORLD });
+    await until(() => own.seeds.length > 1);
+    expect(own.seeds).toEqual([[snapshot(1)], [snapshot(11)]]);
+    host.close();
+  });
+
+  it("seeds its own client's feed of a service it serves after another", async () => {
+    const { hostConnection } = await hostedWorld();
+    await until(() => hostOf(hostConnection, WORLD) === hostConnection.socket.id);
+    const newsContract = defineContract("newsService", {
+      methods: {},
+      streams: {
+        world: {
+          item: z.string(),
+          scope: "worldId",
+          access: { room: (worldId) => worldRoom(worldId) },
+          serve: "host",
+        },
+      },
+    });
+    const [own, news] = [feed(), feed("newsService")];
+    const links = hostLinksOf(hostConnection);
+    links.subscribe(WORLD, own);
+    links.subscribe(WORLD, news);
+    const game = defineHost(gameContract, {
+      channels: { move: () => undefined },
+      streams: { world: { seed: () => [snapshot(0)] } },
+    }).serve(hostConnection, { room: WORLD });
+    await until(() => own.seeds.length === 1);
+    // Nothing serves it yet, as a peer's subscribe would hear.
+    expect(news.errors).toEqual([expect.objectContaining({ code: "NOT_FOUND" })]);
+    const second = defineHost(newsContract, {
+      streams: { world: { seed: () => ["first"] } },
+    }).serve(hostConnection, { room: WORLD });
+    await until(() => news.seeds.length > 0);
+    second.stream("world").push(WORLD_ID, "next");
+    expect([news.seeds, news.items]).toEqual([[["first"]], ["next"]]);
+    // The other one's feed was subscribed all along: it is not asked for again.
+    expect(own.seeds).toHaveLength(1);
+    game.close();
+    second.close();
   });
 
   it("lags its own client's play as setLag on that client's link asks, both ways", async () => {

@@ -17,7 +17,7 @@
 // longer than 256 characters is cut to 256.
 
 import { MAX_SCOPE_LENGTH } from "../../protocol/version";
-import { failureOf, reply } from "../emit/answer";
+import { failureOf, reply, type Ask } from "../emit/answer";
 import { laneOf } from "../emit/lane";
 import type {
   CallOutcome,
@@ -97,8 +97,8 @@ function answeredOf(answer: unknown): Answered {
 }
 
 /**
- * Registers the listener of a collection read, `work` answered in the
- * socket's lane as `answerEvent` answers it, and each read handed to
+ * Registers the listener of a collection read, which `take` takes as it
+ * arrives, answered in the socket's lane as `answerEvent` answers it, and each read handed to
  * `recorder`. Never throws, and the promise it starts never rejects.
  */
 export function answerCollectionRead(
@@ -108,7 +108,7 @@ export function answerCollectionRead(
   context: SocketContext,
   event: string,
   read: "sub" | "items",
-  work: (frame: unknown) => Promise<unknown>,
+  take: (frame: unknown) => Ask,
 ): void {
   const lane = laneOf(socket, context);
   socket.on(event, (frame: unknown, ack: unknown) => {
@@ -121,6 +121,7 @@ export function answerCollectionRead(
     }
     const startedAt = performance.now();
     const start = startOf(hub, read, frame, crypto.randomUUID());
+    const ask = take(frame);
     const answerRead = async (done?: (record: CollectionReadRecord) => void): Promise<void> => {
       recorder.start(start);
       let queueMs: number | undefined;
@@ -128,10 +129,12 @@ export function answerCollectionRead(
       try {
         answer = await lane(async (slot) => {
           queueMs = slot.queueMs;
-          return await work(frame);
+          return await ask.work();
         });
       } catch (error) {
         answer = failureOf(context, socket, event, error);
+      } finally {
+        ask.end();
       }
       const durationMs = performance.now() - startedAt;
       const answered = answeredOf(answer);

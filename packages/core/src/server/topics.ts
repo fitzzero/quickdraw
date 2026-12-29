@@ -41,8 +41,8 @@ import type { Ok } from "../protocol/envelope";
 import { QuickdrawError } from "../protocol/errors";
 import type { CollectionHub } from "./collections/bind";
 import { createTopicSink } from "./collections/changed";
-import { answerEvent, answerNow, onDisconnect } from "./emit/answer";
-import { readWatch, TopicIndex } from "./topicIndex";
+import { answerEvent, answerNow, onDisconnect, takeAsk } from "./emit/answer";
+import { readWatch, TopicIndex, type TopicWatch } from "./topicIndex";
 import { createTopicRevocation, joinWatch, targetOf } from "./topicRevocation";
 import type { QuickdrawServerSocket, SocketContext } from "./transports/types";
 
@@ -55,9 +55,8 @@ async function watchTopic(
   hub: CollectionHub,
   index: TopicIndex,
   socket: QuickdrawServerSocket,
-  frame: unknown,
+  [watch, unwatches]: readonly [TopicWatch, number],
 ): Promise<Ok> {
-  const watch = readWatch(frame, CLIENT_EVENTS.watch);
   const target = targetOf(hub, watch);
   if (hub.storage === undefined) {
     throw new QuickdrawError(
@@ -65,7 +64,7 @@ async function watchTopic(
       "Change topics follow tracked writes: pass db as trackPrisma(prisma)",
     );
   }
-  await joinWatch(hub, index, socket, [watch, target]);
+  await joinWatch(hub, index, socket, [watch, target, unwatches]);
   return { ok: true };
 }
 
@@ -109,7 +108,16 @@ export function createTopics(hub: CollectionHub): Topics {
     revocation: createTopicRevocation(hub, index),
     extension: (socket: QuickdrawServerSocket, context: SocketContext): void => {
       answerEvent(socket, context, CLIENT_EVENTS.watch, (frame) =>
-        watchTopic(hub, index, socket, frame),
+        takeAsk(
+          () => readWatch(frame, CLIENT_EVENTS.watch),
+          {
+            begin: ({ s, topic }) => index.begin(socket, topicRoom(s, topic)),
+            end: ({ s, topic }) => {
+              index.end(socket, topicRoom(s, topic));
+            },
+          },
+          async (watch, unwatches) => await watchTopic(hub, index, socket, [watch, unwatches]),
+        ),
       );
       socket.on(CLIENT_EVENTS.unwatch, (frame: unknown, ack: unknown) => {
         answerNow(socket, context, CLIENT_EVENTS.unwatch, ack, () =>

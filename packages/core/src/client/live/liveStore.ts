@@ -4,7 +4,8 @@
 // neither React nor TanStack Query: a Node script, a CLI, a worker. It holds
 // rows, collection scopes and stream feeds as the hooks do, and a script
 // reads them through the holdings (`holdCollection.ts`, `holdEntity.ts`,
-// `holdStream.ts`).
+// `holdStream.ts`). The queries a script holds (`holdQuery.ts`) are beside
+// it, made when the first one is (`queries.ts`).
 //
 // - One per connection (`liveStoreOf`), as `liveDataOf` keeps one per
 //   connection and `QueryClient`: two on one socket would unsubscribe each
@@ -22,16 +23,18 @@
 //   again, and while new credentials await their hello the holdings show
 //   nothing of what is cached. The same user's new credentials read nothing
 //   again; the stores resume what they hold on the connect.
-// - No optimistic layer opens here: those open only through a mutation on a
-//   `QueryClient` (`../optimisticCall.ts`), so the stores tell
-//   `NO_LIVE_OVERLAYS`.
+// - It has overlays of its own (`../optimistic.ts`), which its mutations
+//   (`../mutationOf.ts`) open and its holdings show, as a `QueryClient` has
+//   for the hooks. They go with the entries when the session empties the
+//   cache, and the wait for what is finished to expire stops while the
+//   connection is closed, so it keeps no script running.
 //
 // React-free, and TanStack-free.
 
-import { cacheSessionOf } from "../cacheSession";
+import { cacheSessionOf, type CacheSession } from "../cacheSession";
 import type { QuickdrawConnection } from "../connection";
+import { createOverlays, type StoreInternals } from "../optimistic";
 import { listenToFrames } from "./demux";
-import { NO_LIVE_OVERLAYS } from "./host";
 import { createMemoryCache, type MemoryCache } from "./memoryCache";
 import { claimLive } from "./owner";
 import { createStores, followConnection, type LiveData } from "./stores";
@@ -42,36 +45,51 @@ export interface LiveStore extends LiveData {
   readonly connection: QuickdrawConnection;
 }
 
+/** What a live store works over: its cache, the overlays of its mutations, and its cache's session. */
+interface Backing {
+  readonly cache: MemoryCache;
+  readonly overlays: StoreInternals;
+  readonly session: CacheSession;
+}
+
 const stores = new WeakMap<QuickdrawConnection, LiveStore>();
-const caches = new WeakMap<LiveStore, MemoryCache>();
+const backings = new WeakMap<LiveStore, Backing>();
 
 function createLiveStore(connection: QuickdrawConnection): LiveStore {
   const cache = createMemoryCache();
-  const live = createStores({ connection, cache, overlays: NO_LIVE_OVERLAYS });
+  const overlays = createOverlays((key) => cache.get(key));
+  const live = createStores({ connection, cache, overlays });
   listenToFrames(connection.socket, live);
-  followConnection(
-    connection,
-    () =>
-      cacheSessionOf(connection, cache, {
-        empty: () => {
-          cache.clear();
-        },
-        refresh: () => undefined,
-      }),
-    live,
-  );
+  // Made once `followConnection` listens to the socket, and the same one after.
+  const session = (): CacheSession =>
+    cacheSessionOf(connection, cache, {
+      empty: () => {
+        cache.clear();
+        overlays.reset();
+      },
+      refresh: () => undefined,
+    });
+  followConnection(connection, session, live);
+  connection.subscribe(() => {
+    if (connection.getState().status === "idle") {
+      overlays.stop();
+    } else {
+      overlays.start();
+    }
+  });
   const store: LiveStore = Object.freeze({ ...live, connection });
-  caches.set(store, cache);
+  backings.set(store, { cache, overlays, session: session() });
   return store;
 }
 
 /**
  * The live store of `connection`, made on first use and kept as long as the
  * connection: its rows, collection scopes and stream feeds, held through
- * `holdCollection`, `holdEntity` and `holdStream`. Make it before
- * `connection.open()`. Throws for a connection whose live data a
- * `QueryClient` holds (a `QuickdrawProvider`'s): the two would unsubscribe
- * each other's rows and scopes on the one socket.
+ * `holdCollection`, `holdEntity` and `holdStream`, which show at once what
+ * its mutations (`mutationOf`) send. Make it before `connection.open()`.
+ * Throws for a connection whose live data a `QueryClient` holds (a
+ * `QuickdrawProvider`'s): the two would unsubscribe each other's rows and
+ * scopes on the one socket.
  *
  * @example
  * const connection = createQuickdrawConnection({ url, auth: token });
@@ -89,11 +107,25 @@ export function liveStoreOf(connection: QuickdrawConnection): LiveStore {
   return store;
 }
 
-/** The cache of `store`: what its holdings read and listen to. Not on `./client/core`. */
-export function liveCacheOf(store: LiveStore): MemoryCache {
-  const cache = caches.get(store);
-  if (cache === undefined) {
+function backingOf(store: LiveStore): Backing {
+  const backing = backings.get(store);
+  if (backing === undefined) {
     throw new TypeError("not a live store: make one with liveStoreOf(connection)");
   }
-  return cache;
+  return backing;
+}
+
+/** The cache of `store`: what its holdings read and listen to. Not on `./client/core`. */
+export function liveCacheOf(store: LiveStore): MemoryCache {
+  return backingOf(store).cache;
+}
+
+/** The overlays of `store`: what its mutations open, and its holdings show. Not on `./client/core`. */
+export function liveOverlaysOf(store: LiveStore): StoreInternals {
+  return backingOf(store).overlays;
+}
+
+/** The session of `store`'s cache: what each hello means for what it holds. Not on `./client/core`. */
+export function liveSessionOf(store: LiveStore): CacheSession {
+  return backingOf(store).session;
 }

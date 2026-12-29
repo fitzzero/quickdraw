@@ -5,7 +5,9 @@
 //
 // - the last release closes the record a tick later, unless it is acquired
 //   again first, so React's strict mode (which mounts effects twice) and a
-//   remount keep the subscription instead of ending and starting it;
+//   remount keep the subscription instead of ending and starting it. Until
+//   it is closed the record counts as held: held again within the tick, it
+//   goes on and asks for nothing, so it has to hear what arrives meanwhile;
 // - nothing is cleared when the connection drops. Records outlive a
 //   disconnect, and their store subscribes them again on the next connect,
 //   from the revisions it holds; 4.1 cleared every record on a disconnect
@@ -26,10 +28,18 @@ export interface Holding<Entry> {
 export interface Registry<Entry> {
   /** Holds the record of `key`, made with `open` when there is none. */
   acquire(key: string, open: () => Entry): Holding<Entry>;
-  /** The record of `key` while it is held; `undefined` once its last holding ended. */
+  /** The record of `key` until it is closed, a tick after its last holding ended. */
   get(key: string): Entry | undefined;
-  /** Every record held now. */
+  /** Every record not closed yet. */
   held(): Entry[];
+  /**
+   * Closes every record nobody holds, without waiting for its tick to end,
+   * and returns those held: for what the connection's life does to all of
+   * them (another user's hello, a new socket). Held again within its tick, a
+   * record that did not reach would go on with the last user's state, or be
+   * asked for by nobody.
+   */
+  settled(): Entry[];
 }
 
 interface Slot<Entry> {
@@ -45,19 +55,25 @@ interface Slot<Entry> {
 export function createRegistry<Entry>(close: (entry: Entry, key: string) => void): Registry<Entry> {
   const slots = new Map<string, Slot<Entry>>();
 
+  function end(key: string, slot: Slot<Entry>): void {
+    clearTimeout(slot.closing);
+    slot.closing = undefined;
+    if (slot.refs === 0 && slots.get(key) === slot) {
+      slots.delete(key);
+      close(slot.entry, key);
+    }
+  }
+
   function release(key: string, slot: Slot<Entry>): void {
     slot.refs -= 1;
-    if (slot.refs > 0) {
-      return;
+    if (slot.refs === 0) {
+      slot.closing = setTimeout(() => {
+        end(key, slot);
+      }, 0);
     }
-    slot.closing = setTimeout(() => {
-      slot.closing = undefined;
-      if (slot.refs === 0 && slots.get(key) === slot) {
-        slots.delete(key);
-        close(slot.entry, key);
-      }
-    }, 0);
   }
+
+  const held = (): Entry[] => [...slots.values()].map((slot) => slot.entry);
 
   return Object.freeze({
     acquire(key: string, open: () => Entry): Holding<Entry> {
@@ -70,23 +86,26 @@ export function createRegistry<Entry>(close: (entry: Entry, key: string) => void
       clearTimeout(slot.closing);
       slot.closing = undefined;
       slot.refs += 1;
-      const held = slot;
+      const current = slot;
       let released = false;
       return {
-        entry: held.entry,
+        entry: current.entry,
         isNew,
         release: () => {
           if (!released) {
             released = true;
-            release(key, held);
+            release(key, current);
           }
         },
       };
     },
-    get(key: string): Entry | undefined {
-      const slot = slots.get(key);
-      return slot !== undefined && slot.refs > 0 ? slot.entry : undefined;
+    get: (key: string): Entry | undefined => slots.get(key)?.entry,
+    held,
+    settled(): Entry[] {
+      for (const [key, slot] of [...slots]) {
+        end(key, slot);
+      }
+      return held();
     },
-    held: () => [...slots.values()].filter((slot) => slot.refs > 0).map((slot) => slot.entry),
   });
 }

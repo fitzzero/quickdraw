@@ -10,8 +10,8 @@
 // checks. `access: { room }` asks no engine: the subscribing socket must be
 // in that app room (a method joined it), signed in or not. A stream whose
 // contract declares no access is closed: `FORBIDDEN` for everyone. Before
-// any of it, a principal of a kind the service does not admit is `FORBIDDEN`
-// (`../access/kinds.ts`), whatever the form.
+// any of it, a principal of a kind the service, or the stream's own `kinds`,
+// does not admit is `FORBIDDEN` (`../access/kinds.ts`), whatever the form.
 
 import { streamRoom } from "../../contract/names";
 import { QuickdrawError } from "../../protocol/errors";
@@ -113,8 +113,8 @@ export function inStreamRoom(
 
 /**
  * Authorizes a subscriber of `target`: rejects with `FORBIDDEN` for a
- * principal of a kind the service does not admit, for a closed stream, or
- * for a socket outside the app room `access: { room }` names, and otherwise
+ * principal of a kind the service or the stream does not admit, for a closed
+ * stream, or for a socket outside the app room `access: { room }` names, and otherwise
  * as the access engine decides the stream's form (`UNAUTHENTICATED` for an
  * anonymous socket unless the form is `"public"`).
  */
@@ -123,8 +123,10 @@ export async function authorizeStream(
   socket: QuickdrawServerSocket,
   target: StreamTarget,
 ): Promise<void> {
-  checkKind(target.service.kinds, socket.data.principal, target.service.name);
-  const { room } = target.stream;
+  const { service, stream } = target;
+  checkKind(service.kinds, socket.data.principal, service.name);
+  checkKind(stream.kinds, socket.data.principal, `${service.name}.${stream.name}`);
+  const { room } = stream;
   if (room !== undefined) {
     if (!inStreamRoom(socket, room, target.scope)) {
       throw new QuickdrawError(

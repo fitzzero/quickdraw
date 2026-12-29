@@ -1,6 +1,6 @@
 // The live data of one connection and one `QueryClient` (RFC 0003 sections 6,
 // 7 and 11.5): its stores (`stores.ts`) over the client's cache
-// (`queryCache.ts`) and optimistic overlays (`../optimistic.ts`), the frame
+// (`queryCache.ts`) and optimistic overlays (`../queryOverlays.ts`), the frame
 // listeners that feed them (`demux.ts`), and the cache session of the
 // connection and client (`../session.ts`), which the stores follow.
 //
@@ -17,7 +17,7 @@
 
 import type { QueryClient } from "@tanstack/react-query";
 import type { QuickdrawConnection } from "../connection";
-import { storeOf } from "../optimistic";
+import { storeOf } from "../queryOverlays";
 import { sessionOf } from "../session";
 import { listenToFrames } from "./demux";
 import type { LiveHost } from "./host";

@@ -174,11 +174,27 @@ describe("qd.rooms and server.rooms", () => {
     expect(ada.events).toEqual([]);
   });
 
+  it("have the same members, and so do qd.presence, qd.collections and qd.stream", async () => {
+    const { app } = await start();
+    const { dispatcher } = app.server;
+    const members = (value: object) => Object.keys(value).sort();
+    expect(members(qd.rooms)).toEqual(members(app.server.rooms));
+    expect(members(qd.presence)).toEqual(members(dispatcher.presence));
+    expect(members(qd.collections)).toEqual(members(dispatcher.collections));
+    const stream = Object.keys(liveContract.streams)[0] as keyof typeof liveContract.streams;
+    expect(members(qd.stream(liveContract, stream))).toEqual(
+      members(dispatcher.stream(liveContract, stream)),
+    );
+  });
+
   it("need a dispatcher: qd.rooms of an instance that never made one throws INTERNAL", async () => {
     const fresh = initQuickdraw();
     expect(() => {
       fresh.rooms.emit("lobby", liveContract, "celebrated", { taskId: "t" });
     }).toThrow(expect.objectContaining({ code: "INTERNAL" }));
+    expect(() => fresh.rooms.hostOf("lobby")).toThrow(
+      expect.objectContaining({ code: "INTERNAL" }),
+    );
     await expect(fresh.rooms.leave("lobby", { userId: "u" })).rejects.toMatchObject({
       code: "INTERNAL",
     });

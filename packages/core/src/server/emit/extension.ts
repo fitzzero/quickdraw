@@ -26,7 +26,7 @@ import { MAX_SUBSCRIBE_IDS } from "../../protocol/version";
 import { checkKind } from "../access/kinds";
 import { unreadable } from "../transports/ack";
 import type { QuickdrawServerSocket, SocketContext } from "../transports/types";
-import { answerEvent, answerNow, onDisconnect } from "./answer";
+import { answerEvent, answerNow, onDisconnect, takeAsk, type Ask } from "./answer";
 import { liveService, type Hub } from "./hub";
 import { subscribe, type SubscribeRequest } from "./subscribe";
 
@@ -80,9 +80,9 @@ function readSubscribe(value: unknown): SubscribeRequest {
 async function onSubscribe(
   hub: Hub,
   socket: QuickdrawServerSocket,
-  frame: unknown,
+  request: SubscribeRequest,
+  unsubscribes: ReadonlyMap<string, number>,
 ): Promise<EntitySubscribeReply> {
-  const request = readSubscribe(frame);
   const target = liveService(hub, request.s);
   if (socket.data.principal === null) {
     throw new QuickdrawError("UNAUTHENTICATED", "Authentication required");
@@ -94,7 +94,21 @@ async function onSubscribe(
       "Entity subscriptions read rows through the dispatcher's storage adapter: pass db as trackPrisma(prisma)",
     );
   }
-  return { ok: true, r: await subscribe(hub, socket, target, request) };
+  return { ok: true, r: await subscribe(hub, socket, target, { ...request, unsubscribes }) };
+}
+
+/** Takes a `qd:sub` as it arrives. */
+function takeSubscribe(hub: Hub, socket: QuickdrawServerSocket, frame: unknown): Ask {
+  return takeAsk(
+    () => readSubscribe(frame),
+    {
+      begin: ({ s, ids }) => hub.subscriptions.begin(socket, s, ids),
+      end: ({ s, ids }) => {
+        hub.subscriptions.end(socket, s, ids);
+      },
+    },
+    async (request, unsubscribes) => await onSubscribe(hub, socket, request, unsubscribes),
+  );
 }
 
 /** Serves `qd:unsub`: checked as `qd:sub` is, then each row's subscription ends. */
@@ -118,7 +132,7 @@ export function entitySubscriptions(
   hub: Hub,
 ): (socket: QuickdrawServerSocket, context: SocketContext) => void {
   return (socket, context) => {
-    answerEvent(socket, context, CLIENT_EVENTS.sub, (frame) => onSubscribe(hub, socket, frame));
+    answerEvent(socket, context, CLIENT_EVENTS.sub, (frame) => takeSubscribe(hub, socket, frame));
     socket.on(CLIENT_EVENTS.unsub, (frame: unknown, ack: unknown) => {
       answerNow(socket, context, CLIENT_EVENTS.unsub, ack, () => onUnsubscribe(hub, socket, frame));
     });

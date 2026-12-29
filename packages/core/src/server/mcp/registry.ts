@@ -14,9 +14,9 @@
 // and a call that sends a bound argument its tool does not fill is refused
 // (`FORBIDDEN`).
 
-import { consoleLogger, type Logger } from "../../contract/logger";
 import { QuickdrawError } from "../../protocol/errors";
 import type { Dispatcher, PrincipalOfServices } from "../dispatcher";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import type { AnyService } from "../service";
 import type { AuthenticateResult } from "../transports/auth";
 import type { MaybePromise } from "../types";
@@ -268,7 +268,7 @@ function resolveRegistry(options: McpRegistryOptions<readonly AnyService[]>): Re
     })),
     fail,
   );
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   return {
     dispatcher: options.dispatcher,
     // Warns once per registry, in development, when the hook throws anything but a QuickdrawError.

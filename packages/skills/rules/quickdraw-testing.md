@@ -135,7 +135,8 @@ expect(report.inconclusive).toEqual([]);
 ```
 
 - It runs every method of the app's services (or `services`), each entity
-  subscribe and each collection scope, as every principal and anonymously,
+  subscribe, each collection scope and each stream with `kinds` of its own
+  (not one open to an app room), as every principal and anonymously,
   and writes `__access__/<test file>.json` beside the test on the first run:
   commit it. Each cell is the exact outcome (`"ok"` or the error code).
 - `reset` runs first and after every mutation access let through, so no cell

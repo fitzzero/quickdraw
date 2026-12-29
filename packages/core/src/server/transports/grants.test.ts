@@ -9,6 +9,7 @@
 // server.
 
 import { EventEmitter } from "node:events";
+import { Manager } from "socket.io-client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineContract, type EntityFrame } from "../../index";
@@ -19,6 +20,7 @@ import { as, seedBoard, type Board } from "../access/__tests__/board";
 import { defineTaskService, projectService, qd as liveQd, sub } from "../emit/__tests__/live";
 import { resolver, type Principal, type ServiceGrants } from "../index";
 import { entityRoom } from "../../contract/names";
+import { PROTOCOL_VERSION } from "../../protocol/version";
 import { frames, settle } from "../realtime/__tests__/fixture";
 import { createGrantReads, lowerGrants, sameGrants } from "./grantReads";
 import { createHandshakes, createPasses } from "./grantState";
@@ -121,13 +123,106 @@ describe("another node's message about a user's grants", () => {
     const { hears, holds, reads, told, di } = await node(NONE);
     const answered = hears(ADMIN);
     await settle(di);
-    // The writer's own notice may be there already; a page that loaded again on it was refused here.
+    // A page that heard now would load again and be refused here.
     expect(told).toEqual([]);
     reads[0]?.resolve(ADMIN);
     await answered;
     expect(holds()).toEqual(ADMIN);
     await settle(di);
     expect(told).toEqual([{ serviceAccess: ADMIN }]);
+  });
+
+  it("is told at once to a page that loses something, while the read is still out, and once", async () => {
+    const { hears, holds, reads, told, di } = await node(ADMIN);
+    const heldThen: unknown[] = [];
+    di.socket.on("qd:access", () => heldThen.push(holds()));
+    const removal = hears(NONE);
+    await settle(di);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+    expect(heldThen).toEqual([NONE]);
+    reads[0]?.resolve(NONE);
+    await removal;
+    await settle(di);
+    expect(told).toHaveLength(1);
+  });
+
+  it("that changes nothing is told to each page at once, while the read is still out, and once", async () => {
+    const { app, hears, reads, told, di } = await node(ADMIN);
+    const other = await app.connect(as(board.di, ADMIN));
+    const otherTold = frames<{ serviceAccess: ServiceGrants }>(other, "qd:access");
+    await hears(ADMIN);
+    await Promise.all([settle(di), settle(other)]);
+    expect(told).toEqual([{ serviceAccess: ADMIN }]);
+    expect(otherTold).toEqual([{ serviceAccess: ADMIN }]);
+    reads[0]?.resolve(ADMIN);
+    await tick();
+    await Promise.all([settle(di), settle(other)]);
+    expect(told).toHaveLength(1);
+    expect(otherTold).toHaveLength(1);
+  });
+
+  it("that names a new grant is told to a page once when the read fails, with what its socket holds", async () => {
+    const { hears, reads, told, di } = await node(NONE);
+    const answered = hears(ADMIN);
+    await settle(di);
+    expect(told).toEqual([]);
+    reads[0]?.reject(new Error("the database is down"));
+    expect(await answered).toBe(false);
+    await settle(di);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+  });
+
+  it("is not told for a socket that left during the read, when its page is back on the same connection", async () => {
+    const { app, hears, reads } = await node(NONE);
+    const { io } = app.server;
+    // Another namespace of the app keeps the connection open.
+    io.of("/chat").on("connection", () => undefined);
+    let brings = NONE;
+    let knows: unknown;
+    const manager = new Manager(app.url, { transports: ["websocket"], autoConnect: false });
+    const chat = manager.socket("/chat");
+    const page = manager.socket("/", {
+      auth: (send) => {
+        const qd = { protocol: PROTOCOL_VERSION, client: "test" };
+        send({ principal: as(board.di, brings), qd });
+      },
+    });
+    const learn = (frame: { readonly serviceAccess: ServiceGrants }): void => {
+      knows = frame.serviceAccess;
+    };
+    page.on("qd:hello", learn);
+    page.on("qd:access", learn);
+    try {
+      chat.connect();
+      page.connect();
+      await vi.waitFor(() => {
+        expect(chat.connected).toBe(true);
+        expect(knows).toEqual(NONE);
+      });
+      const left = page.id ?? "";
+      const answered = hears(ADMIN);
+      page.disconnect();
+      await vi.waitFor(() => {
+        expect(io.sockets.sockets.has(left)).toBe(false);
+      });
+      brings = ADMIN;
+      page.connect();
+      await vi.waitFor(() => {
+        expect(knows).toEqual(ADMIN);
+      });
+      reads[0]?.resolve(ADMIN);
+      await answered;
+      // Whatever was sent on the connection before this answer is there with it.
+      const answer = new Promise((resolve) => {
+        page.once("test:last", resolve);
+      });
+      io.sockets.sockets.get(page.id ?? "")?.emit("test:last");
+      await answer;
+      expect(knows).toEqual(ADMIN);
+    } finally {
+      page.disconnect();
+      chat.disconnect();
+    }
   });
 
   it("that is older than what the sockets hold gives nothing back, not for a moment", async () => {
@@ -138,7 +233,7 @@ describe("another node's message about a user's grants", () => {
     reads[0]?.resolve(NONE);
     await late;
     expect(holds()).toEqual(NONE);
-    // The client, which the other node told of the older grants, hears the stored ones.
+    // The page hears what its socket holds, never what the message named.
     await settle(di);
     expect(told).toEqual([{ serviceAccess: NONE }]);
   });
@@ -324,6 +419,75 @@ describe("reads of a user's grants that overlap", () => {
   });
 });
 
+describe("a removal, when a listener of the app throws as a page is told", () => {
+  it.each(["another node's message", "access.refresh"])(
+    "still reaches every socket and its open rows: %s",
+    async (how) => {
+      const { app, di, hears, reads, logger } = await node(ADMIN);
+      const { io } = app.server;
+      const tabs = [
+        di,
+        await app.connect(as(board.di, ADMIN)),
+        await app.connect(as(board.di, ADMIN)),
+      ];
+      for (const tab of tabs) {
+        // Only the service-wide grant lets di read T2.
+        expect(await sub(tab, "taskService", [board.t2])).toMatchObject({ r: [{ ok: true }] });
+      }
+      const open = () =>
+        [...io.sockets.adapter.rooms.keys()].filter((room) => room.includes(board.t2));
+      expect(open()).not.toEqual([]);
+      io.sockets.sockets.get(di.socket.id ?? "")?.onAnyOutgoing((event: string) => {
+        if (event === "qd:access") {
+          throw new Error("a listener of the app");
+        }
+      });
+      const done = how === "access.refresh" ? app.server.access.refresh(board.di) : hears(NONE);
+      reads[0]?.resolve(NONE);
+      await done;
+      expect(
+        tabs.map(({ socket }) => io.sockets.sockets.get(socket.id ?? "")?.data.principal),
+      ).toEqual(tabs.map(() => expect.objectContaining({ serviceAccess: NONE })));
+      expect(open()).toEqual([]);
+      expect(logger.at("error").map(({ message }) => message)).toEqual([
+        expect.stringContaining("Telling a page"),
+      ]);
+    },
+  );
+});
+
+describe("access.refresh on a node", () => {
+  it.each([
+    ["changes nothing", ADMIN],
+    ["takes a grant away", NONE],
+  ])("tells each page of the user once when it %s", async (_name, found) => {
+    const { app, reads, told, di } = await node(ADMIN);
+    const other = await app.connect(as(board.di, ADMIN));
+    const otherTold = frames<{ serviceAccess: ServiceGrants }>(other, "qd:access");
+    const refreshed = app.server.access.refresh(board.di);
+    reads[0]?.resolve(found);
+    await refreshed;
+    await Promise.all([settle(di), settle(other)]);
+    expect(told).toEqual([{ serviceAccess: found }]);
+    expect(otherTold).toEqual([{ serviceAccess: found }]);
+  });
+
+  it("tells a page what its socket holds while a later read is still out", async () => {
+    const { app, holds, reads, told, di } = await node(NONE);
+    const both = [app.server.access.refresh(board.di), app.server.access.refresh(board.di)];
+    // The older read may be out of date, so its grant is not given.
+    reads[0]?.resolve(ADMIN);
+    await both[0];
+    await settle(di);
+    expect(holds()).toEqual(NONE);
+    expect(told).toEqual([{ serviceAccess: NONE }]);
+    reads[1]?.resolve(ADMIN);
+    await both[1];
+    await settle(di);
+    expect(told.slice(1)).toEqual([{ serviceAccess: ADMIN }]);
+  });
+});
+
 /** A server whose sockets sign in as the principal they connect with, once the test lets each. */
 async function handshaking(stored: (userId: string) => ServiceGrants | Promise<ServiceGrants>) {
   const entered: Deferred<void>[] = [];
@@ -499,6 +663,44 @@ describe("a socket that connects while grants change", () => {
     found[1]?.resolve(now);
     await tick();
     expect(holds(open)).toEqual(now);
+  });
+
+  it("tells each page of the change once, one that signs in meanwhile too", async () => {
+    const TABS = 8;
+    const found: Deferred<ServiceGrants>[] = [];
+    const { app, begins, holds } = await handshaking((): Promise<ServiceGrants> => {
+      const read = deferred<ServiceGrants>();
+      found.push(read);
+      return read.promise;
+    });
+    const first = await begins(as(board.di, NONE));
+    first.signIn();
+    const open = await first.connecting;
+    const tabs: Awaited<ReturnType<typeof begins>>[] = [];
+    for (let n = 0; n < TABS; n += 1) {
+      tabs.push(await begins(as(board.di, NONE)));
+    }
+    const refreshed = app.server.access.refresh(board.di);
+    for (const { signIn } of tabs) {
+      signIn();
+    }
+    const connections = [open, ...(await Promise.all(tabs.map(({ connecting }) => connecting)))];
+    const told = connections.map((page) =>
+      frames<{ serviceAccess: ServiceGrants }>(page, "qd:access"),
+    );
+    await vi.waitFor(() => {
+      expect(found).toHaveLength(TABS + 1);
+    });
+    for (const read of found) {
+      read.resolve(ADMIN);
+    }
+    await refreshed;
+    await tick();
+    await Promise.all(connections.map((connection) => settle(connection)));
+    expect(connections.map((connection) => holds(connection))).toEqual(
+      connections.map(() => ADMIN),
+    );
+    expect(told).toEqual(connections.map(() => [{ serviceAccess: ADMIN }]));
   });
 
   it("reads them again for itself alone: its second read counts for no other handshake", async () => {
@@ -721,9 +923,10 @@ describe("the passes over a user's subscriptions", () => {
   const DOWN = new Error("the database is down");
 
   /**
-   * A user's open row, and the passes that set its level, as `../emit/revocation.ts` does: to
-   * what the user held when the pass began, unless another one set it meanwhile. The changes of
-   * the user's grants are counted, and `level` says which one the row is on.
+   * A user's open row, and the passes that set its level: to what the user held when the pass
+   * began, unless another one set it meanwhile. That is harder on the passes than
+   * `../emit/revocation.ts`, where the last one to begin counts. The changes of the user's
+   * grants are counted, and `level` says which one the row is on.
    */
   function openRow() {
     let held = 0;
@@ -872,7 +1075,6 @@ describe("the order of a user's reads", () => {
     expect(a.done(ADMIN)).toEqual({ may: "lower", grants: ADMIN });
     b.failed();
     expect(reads.reading("u1")).toBe(false);
-    expect(reads.begin("u1").overlapped()).toBe(false);
   });
 
   it("lets the read of a change give, whatever a connecting socket's read after it does", () => {

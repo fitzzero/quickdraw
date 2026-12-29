@@ -316,7 +316,7 @@ function receive(deps: ChannelDeps, state: SocketChannels, frame: unknown): void
     return;
   }
   const { principal } = state.socket.data;
-  // Of a kind the service does not admit (`../access/kinds.ts`); no list
+  // Of a kind the channel, or its service, does not admit (`../access/kinds.ts`); no list
   // holds "", so a principal without a kind is dropped too.
   if (principal === null || channel.kinds?.has(principal.kind ?? "") === false) {
     return;

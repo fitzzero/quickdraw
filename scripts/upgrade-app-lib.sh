@@ -38,13 +38,20 @@ sorted() { sed 's/-/~/' | sort -Vu | sed 's/~/-/'; }
 # older <version> <version>: whether the first one is older.
 older() { [ "$1" != "$2" ] && [ "$(printf '%s\n' "$1" "$2" | sorted | sed -n 1p)" = "$1" ]; }
 
-# locked <commit or tree>: every version of a quickdraw package that its bun.lock
+# The packages that core releases, all with core's version. Only these say which version
+# of quickdraw an app has: another one, @fitzzero/quickdraw-ui for example, has versions of
+# its own, and an upgrade leaves it alone. Keep this the same as PACKAGES in
+# packages/codemod/src/upgrade/manifests.ts (packages/skills/test/upgrade-app.test.mjs
+# compares the two).
+RELEASED='core|lint|skills|codemod'
+
+# locked <commit or tree>: every version of the RELEASED packages that its bun.lock
 # has, once each. Also what is no version, the path of a tarball for example.
 locked() {
   local lockfile
   lockfile="$(git show "$1:bun.lock")" || return 1
-  { grep -oE '\["@fitzzero/quickdraw-[a-z0-9-]+@[^"]*"' <<< "$lockfile" || true; } \
-    | sed -E 's/^\["@fitzzero\/quickdraw-[a-z0-9-]+@(.*)"$/\1/' \
+  { grep -oE '\["@fitzzero/quickdraw-('"$RELEASED"')@[^"]*"' <<< "$lockfile" || true; } \
+    | sed -E 's/^\["@fitzzero\/quickdraw-('"$RELEASED"')@(.*)"$/\2/' \
     | sort -u
 }
 
@@ -84,7 +91,7 @@ size_from() {
 # say that git shows no diff of bun.lock.
 newest_ever() {
   git log --text --first-parent -p --format= "$1" -- bun.lock \
-    | sed -nE 's/^\+.*\["@fitzzero\/quickdraw-[a-z0-9-]+@([0-9][^"]*)".*/\1/p' \
+    | sed -nE 's/^\+.*\["@fitzzero\/quickdraw-('"$RELEASED"')@([0-9][^"]*)".*/\2/p' \
     | sorted | tail -n 1
 }
 

@@ -96,8 +96,10 @@ export const teamService = qd.defineService(teamContract, {
     ping: { access: "authenticated", handler: nothing },
     roster: { access: { entry: "Read", id: "teamId" }, handler: nothing },
   },
-  streams: { feed: { seed: () => [], validate: "development" } },
-  channels: { cursor: { access: { service: "Read" }, handler: () => undefined } },
+  streams: { feed: { seed: () => [], kinds: ["user"], validate: "development" } },
+  channels: {
+    cursor: { access: { service: "Read" }, kinds: ["agent"], handler: () => undefined },
+  },
 });
 
 export const playerService = qd.defineService(playerContract, {

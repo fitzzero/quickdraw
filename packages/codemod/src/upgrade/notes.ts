@@ -16,9 +16,12 @@ import { connectionRecovery } from "./notes/connection-recovery";
 import { devSignInEnv } from "./notes/dev-sign-in-env";
 import { hookReturnsQuery } from "./notes/hook-returns-query";
 import { kitShareAll } from "./notes/kit-share-all";
+import { liveResultFields } from "./notes/live-result-fields";
 import { loaderReadsPrimary } from "./notes/loader-reads-primary";
 import { mcpOrigins } from "./notes/mcp-origins";
+import { mcpTextAnswers } from "./notes/mcp-text-answers";
 import { mockSession } from "./notes/mock-session";
+import { mockSignInPath } from "./notes/mock-sign-in-path";
 import { ownMcpRoute } from "./notes/own-mcp-route";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
@@ -75,9 +78,12 @@ export const NOTES: readonly UpgradeNote[] = [
   mcpOrigins,
   trackedType,
   ownMcpRoute,
+  mcpTextAnswers,
   mockSession,
+  mockSignInPath,
   adminEditable,
   webSizeBudgets,
   callRecordStages,
+  liveResultFields,
   hookReturnsQuery,
 ];

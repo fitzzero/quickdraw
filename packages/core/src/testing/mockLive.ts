@@ -9,6 +9,7 @@
 // changes what it shows.
 
 import { useSyncExternalStore } from "react";
+import type { EntitySnapshot } from "../client/live/holding";
 import type {
   UseEntitiesResult,
   UseEntityOptions,
@@ -17,7 +18,7 @@ import type {
 import type { AnyContract } from "../contract/defineContract";
 import type { QuickdrawError } from "../protocol/errors";
 import { mockAdminNamespace } from "./mockAdmin";
-import { mockCollectionMember } from "./mockCollections";
+import { idle, mockCollectionMember } from "./mockCollections";
 import { mockRealtimeMembers } from "./mockRealtime";
 import type { EntityMock, MockScope, SessionState } from "./mockTypes";
 
@@ -123,8 +124,8 @@ export function createMockStore(base: SessionState): MockStore {
   };
 }
 
-/** What `useEntity` shows of a mocked row. */
-function rowResult(state: RowState | undefined, active: boolean): UseEntityResult<unknown> {
+/** What is shown of a mocked row. */
+function rowResult(state: RowState | undefined, active: boolean): EntitySnapshot<unknown> {
   if (state === undefined) {
     return { data: undefined, isLoading: active, isRemoved: false, error: null };
   }
@@ -172,9 +173,10 @@ function useMockRow(
   const rowId = typeof id === "string" ? id : "";
   const active = options.enabled !== false && rowId !== "";
   const read = (): UseEntityResult<unknown> =>
-    store.read(keyOf("row", service, rowId, String(active)), () =>
-      rowResult(active ? store.row(service, rowId) : undefined, active),
-    );
+    store.read(keyOf("row", service, rowId, String(active)), () => ({
+      ...rowResult(active ? store.row(service, rowId) : undefined, active),
+      refresh: idle,
+    }));
   return useSyncExternalStore(store.subscribe, read, read);
 }
 

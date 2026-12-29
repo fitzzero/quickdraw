@@ -95,6 +95,8 @@ export interface ServiceMethod {
   readonly ttlMs: number | undefined;
   /** The method's time limit; the dispatcher's `callTimeoutMs` when unset. */
   readonly timeoutMs: number | undefined;
+  /** How long a call may take before the log warns of it; the dispatcher's `slowMs` when unset. */
+  readonly slowMs: number | undefined;
   /** The query's current version for "not modified" replies. */
   readonly version: ((input: unknown, ctx: AnyContext) => MaybePromise<Version>) | undefined;
   /**

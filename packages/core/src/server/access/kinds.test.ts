@@ -4,7 +4,8 @@
 // any of them may beat, only a user may mint. Its task service is for users
 // alone, so an agent's token acting for Ada, who owns P1 and so every row
 // here, is refused by every method and subscription of it, and its channel
-// messages are dropped, while Ada herself passes. No grant gets past the
+// messages are dropped, while Ada herself passes. One stream and one channel
+// of the token service are for users alone. No grant gets past the
 // check, an anonymous caller is left to the access form, and a principal
 // without a kind, or of a kind the app never admitted, is refused everywhere.
 
@@ -46,10 +47,20 @@ const tokenContract = defineContract("tokenService", {
     mint: mutation({ input: z.object({ label: z.string() }), output: z.string() }),
     heartbeat: mutation({ input: z.undefined(), output: z.string() }),
   },
+  streams: {
+    /** For users alone, with nothing the service computes: `kinds` is the whole check. */
+    requests: { item: z.string(), seed: 1, access: "authenticated" },
+    /** The service's list. */
+    beats: { item: z.string(), access: "authenticated" },
+  },
+  channels: { answer: { payload: z.object({ n: z.number() }) } },
 });
 
 /** The `wave` messages that reached the handler. */
 const waves: { readonly userId: string; readonly n: number }[] = [];
+
+/** The `answer` messages that reached the handler, by the sender's kind. */
+const answers: string[] = [];
 
 const taskService = qd.defineService(taskContract, {
   model: "task",
@@ -84,6 +95,16 @@ const tokenService = qd.defineService(tokenContract, {
     },
     heartbeat: { access: "authenticated", handler: ({ ctx }) => String(ctx.principal.kind) },
   },
+  streams: { requests: { kinds: ["user"] } },
+  channels: {
+    answer: {
+      access: "authenticated",
+      kinds: ["user"],
+      handler: (payload, ctx) => {
+        answers.push(`${String(ctx.principal.kind)} ${payload.n}`);
+      },
+    },
+  },
 });
 
 let h: Harness;
@@ -103,6 +124,7 @@ beforeEach(async () => {
   await h.database.reset();
   board = await seedBoard(h.prisma);
   waves.length = 0;
+  answers.length = 0;
 });
 
 afterEach(async () => {
@@ -178,6 +200,43 @@ function refused(what: string, kind: string | undefined) {
         : `${what} is not open to principals of kind "${kind}"`,
   };
 }
+
+describe("a stream's and a channel's own kinds", () => {
+  const subscribe = async (app: App, principal: Principal | null, stream: string) => {
+    const { socket } = await app.connect(principal);
+    return await emitWithAck(socket, "qd:stream:sub", { s: "tokenService", stream });
+  };
+
+  it("refuse an agent this one stream, whatever its grants, and leave an anonymous socket to its access", async () => {
+    const app = await start();
+    const { user, agent, admin } = principals();
+    app.server.stream(tokenContract, "requests").push("Bo asks to join");
+    expect(await subscribe(app, user, "requests")).toEqual({ ok: true, seed: ["Bo asks to join"] });
+    for (const principal of [agent, admin]) {
+      expect(await subscribe(app, principal, "requests")).toEqual({
+        ok: false,
+        e: refused("tokenService.requests", "agent"),
+      });
+    }
+    // The service's other stream is still for both.
+    expect(await subscribe(app, agent, "beats")).toEqual({ ok: true, seed: [] });
+    expect(await subscribe(app, null, "requests")).toMatchObject({
+      ok: false,
+      e: { code: "UNAUTHENTICATED" },
+    });
+  });
+
+  it("drop an agent's messages on this one channel", async () => {
+    const app = await start();
+    const { user, agent } = principals();
+    for (const [n, principal] of [agent, user].entries()) {
+      const { socket } = await app.connect(principal);
+      socket.emit("qd:ch", ["tokenService", "answer", { n }]);
+      await settle(socket);
+    }
+    expect(answers).toEqual(["user 1"]);
+  });
+});
 
 describe("a method's kinds", () => {
   it("refuses an agent on every transport, whatever its grants, and leaves an anonymous caller to the form", async () => {

@@ -17,6 +17,7 @@ import { createServer } from "../createServer";
 import type { CallRecord, CollectionReadRecord, FlushRecord } from "../pipeline/metrics";
 import { createWriteTracker } from "../uow/unitOfWork";
 import { callStatsSettings, createCallStats, type CallStats } from "./callStats";
+import { guardLogger } from "./guardLogger";
 import { COARSE_MS, FINE_MS, percentile, read } from "./histogram";
 import { readStatsLine } from "./statsLine";
 
@@ -70,6 +71,10 @@ function batch(fields: Partial<FlushRecord> = {}): FlushRecord {
 }
 
 const running: CallStats[] = [];
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function start(top = 40, logger = captureLogger()) {
   const stats = createCallStats({ logger, everyMs: 60_000, top });
@@ -276,13 +281,15 @@ describe("the statistics", () => {
   it("survive a logger that throws, on the timer and as they stop", () => {
     const logger = captureLogger();
     const tried: string[] = [];
-    const { stats } = start(40, {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const throwing = {
       ...logger,
-      info: (message) => {
+      info: (message: string) => {
         tried.push(message.split(":")[0] ?? "");
         throw new Error("disk full");
       },
-    });
+    };
+    const { stats } = start(40, guardLogger(throwing) as typeof logger);
     stats.call(call("get", 5));
     stats.call(call("list", 4));
     expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
@@ -418,6 +425,7 @@ describe("createServer({ callStats })", () => {
 
   it("closes with a logger that throws", async () => {
     const logger = captureLogger();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const info = vi.fn(() => {
       throw new Error("disk full");
     });

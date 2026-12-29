@@ -12,13 +12,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { deferred, tick } from "../../server/__tests__/fixtures";
 import { collectionKey } from "../keys";
-import { overlaysOf } from "../optimistic";
 import { mutateOptimistically } from "../optimisticCall";
 import { CACHES } from "./__tests__/caches";
-import { fakeConnection, testQueryClient } from "./__tests__/fakeSocket";
+import { fakeConnection } from "./__tests__/fakeSocket";
 import type { CollectionEntry, CollectionTarget } from "./collectionLoads";
 import { loadedIds } from "./collectionStore";
-import { liveDataOf } from "./liveData";
 
 interface Row {
   readonly id: string;
@@ -82,7 +80,7 @@ describe.each(CACHES)("over $name", (kind) => {
       const state = entry()?.state;
       return state === null || state === undefined ? [] : loadedIds(state);
     };
-    return { fake, live, entry, ids };
+    return { fake, live, entry, ids, overlays: cache.overlays() };
   }
 
   describe("4.1 useCollection cases, on the controller", () => {
@@ -281,6 +279,61 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(ids()).toEqual(["a", "b", "c"]);
     });
 
+    it("asks again for the items it did not refresh, or was missing, when the line breaks before their answer", async () => {
+      const { fake, live, entry, ids } = setup();
+      live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1), row("b", 1)], { rev: 100 }));
+      fake.disconnect();
+      fake.reconnect();
+      // B is not on the page: it is asked for by id, and so is C, which a patch names.
+      fake.answer("qd:col:sub", 1, snapshot([row("a", 2)], { rev: 300 }));
+      fake.deliver("qd:c", frame(400, [{ t: "patched", id: "c", d: { v: 5 } }]));
+      await tick(5);
+      const asked = () => fake.sent("qd:col:items").map(({ frame: sent }) => sent.ids);
+      expect(asked()).toEqual([["b", "c"]]);
+      fake.disconnect();
+      await tick(5);
+      fake.reconnect();
+      // Nothing happened to either since, so the resume names none.
+      fake.answer("qd:col:sub", 2, { ok: true, resumed: true, rev: 400, deltas: [] });
+      await tick(5);
+      expect(asked()).toEqual([
+        ["b", "c"],
+        ["b", "c"],
+      ]);
+      fake.answer("qd:col:items", 1, { ok: true, rev: 500, items: [row("c", 5)] });
+      expect(ids()).toEqual(["a", "c"]);
+      expect(entry()?.state?.byId.get("c")).toEqual(row("c", 5));
+      // Answered: the next load asks for none.
+      fake.disconnect();
+      fake.reconnect();
+      fake.answer("qd:col:sub", 3, { ok: true, resumed: true, rev: 500, deltas: [] });
+      await tick(5);
+      expect(asked()).toHaveLength(2);
+    });
+
+    it("asks for no item of a scope whose access was revoked meanwhile", async () => {
+      const { fake, live, ids } = setup();
+      const { controller } = live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a"), row("b")], { rev: 100 }));
+      fake.disconnect();
+      fake.reconnect();
+      fake.answer("qd:col:sub", 1, snapshot([row("a")], { rev: 300 }));
+      await tick(5);
+      fake.disconnect();
+      await tick(5);
+      fake.reconnect();
+      fake.answer("qd:col:sub", 2, {
+        ok: false,
+        e: { code: "FORBIDDEN", message: "Insufficient permissions" },
+      });
+      void controller.refresh();
+      fake.answer("qd:col:sub", 3, snapshot([row("a")], { rev: 400 }));
+      await tick(5);
+      expect(fake.sent("qd:col:items")).toHaveLength(1);
+      expect(ids()).toEqual(["a"]);
+    });
+
     it("a reload cancels the page in flight: its answer is dropped", async () => {
       vi.spyOn(Math, "random").mockReturnValue(0);
       const { fake, live, entry, ids } = setup();
@@ -449,34 +502,32 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(fake.sent("qd:col:sub")).toHaveLength(9);
     });
   });
-});
 
-describe("an optimistic layer, over a QueryClient", () => {
-  it("keeps an optimistic layer over a snapshot read before the write and applied after its reply", async () => {
-    const fake = fakeConnection();
-    const queryClient = testQueryClient();
-    const live = liveDataOf(fake.connection, queryClient);
-    const overlays = overlaysOf(queryClient);
-    const { controller } = live.collections.subscribe(target, SCOPE);
-    fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
-    const reply = deferred<unknown>();
-    const done = mutateOptimistically(
-      queryClient,
-      { service: "chatService", entityOutput: true },
-      undefined,
-      { id: "a", v: 9 },
-      () => reply.promise,
-    );
-    // A reload is asked for while the write is in flight, and answered after its reply.
-    const refreshed = controller.refresh();
-    reply.resolve(row("a", 9));
-    await done;
-    fake.answer("qd:col:sub", 1, snapshot([row("a", 1)], { rev: 300 }));
-    await refreshed;
-    const shown = () => overlays.applyOverlay("chatService", row("a", 1), { collection: "byChat" });
-    expect(shown()).toEqual(row("a", 9));
-    // The write's own frame ends it.
-    fake.deliver("qd:c", frame(301, [{ t: "patched", id: "a", d: { v: 9 } }]));
-    expect(shown()).toEqual(row("a", 1));
+  describe("an optimistic layer", () => {
+    it("keeps an optimistic layer over a snapshot read before the write and applied after its reply", async () => {
+      const { fake, live, overlays } = setup();
+      const { controller } = live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      const reply = deferred<unknown>();
+      const done = mutateOptimistically(
+        overlays,
+        { service: "chatService", entityOutput: true },
+        undefined,
+        { id: "a", v: 9 },
+        () => reply.promise,
+      );
+      // A reload is asked for while the write is in flight, and answered after its reply.
+      const refreshed = controller.refresh();
+      reply.resolve(row("a", 9));
+      await done;
+      fake.answer("qd:col:sub", 1, snapshot([row("a", 1)], { rev: 300 }));
+      await refreshed;
+      const shown = () =>
+        overlays.applyOverlay("chatService", row("a", 1), { collection: "byChat" });
+      expect(shown()).toEqual(row("a", 9));
+      // The write's own frame ends it.
+      fake.deliver("qd:c", frame(301, [{ t: "patched", id: "a", d: { v: 9 } }]));
+      expect(shown()).toEqual(row("a", 1));
+    });
   });
 });

@@ -20,11 +20,12 @@ import { deferred, tick, type Deferred } from "../server/__tests__/fixtures";
 import type { QuickdrawConnection } from "./connection";
 import { createQuickdrawClient } from "./createClient";
 import { collectionKey, entityKey, methodKey } from "./keys";
+import type { EntityEntry } from "./live/entities";
 import { fakeConnection, fakeHello } from "./live/__tests__/fakeSocket";
 import { as, freshClient, liveDataHarness, taskContract } from "./live/__tests__/server";
-import { overlaysOf } from "./optimistic";
 import { mutateOptimistically } from "./optimisticCall";
 import { QuickdrawProvider, useQuickdraw } from "./provider";
+import { overlaysOf, storeOf } from "./queryOverlays";
 import { renderWithQuickdraw } from "../testing/client";
 import { cacheSessionOf } from "./cacheSession";
 import { placeholderFromSession } from "./index";
@@ -74,7 +75,7 @@ describe("the session of a connection and a QueryClient", () => {
       fill();
       const overlays = overlaysOf(queryClient);
       void mutateOptimistically(
-        queryClient,
+        storeOf(queryClient),
         { service: "taskService", entityOutput: true },
         undefined,
         { id: "t1", title: "Pending" },
@@ -140,7 +141,7 @@ describe("the session of a connection and a QueryClient", () => {
     queryClient.setQueryData(["app", "own"], "kept");
     const overlays = overlaysOf(queryClient);
     void mutateOptimistically(
-      queryClient,
+      storeOf(queryClient),
       { service: "taskService", entityOutput: true },
       undefined,
       { id: "t1", title: "Pending" },
@@ -398,7 +399,7 @@ describe("switching users on one provider", () => {
     expect(shownTo(seen, board.ed).filter((shown) => shown.includes("T1"))).toEqual([]);
   });
 
-  it("keeps the cache of the same user on new credentials, and refetches it with the versions held", async () => {
+  it("keeps the cache of the same user on new credentials, and refetches it", async () => {
     const { app, board } = await started();
     const { tree, grabbed, queryClient } = switchable(app.url);
     const seen: Seen = [];
@@ -419,7 +420,8 @@ describe("switching users on one provider", () => {
     await screen.findByText("row T1");
     const key = qd.task.get.key({ id: board.t1 });
     const result = queryClient.getQueryData(key);
-    const entry = queryClient.getQueryData(entityKey("taskService", board.t1));
+    const rowKey = entityKey("taskService", board.t1);
+    const entry = queryClient.getQueryData<EntityEntry>(rowKey);
     const socket = grabbed.connection?.socket.id;
     const before = seen.length;
     view.rerender(ui({ principal: as(board.ada), refreshed: true }));
@@ -428,9 +430,11 @@ describe("switching users on one provider", () => {
     );
     await until(() => framesOf(grabbed.sent, "qd:sub").length === 2);
     await tick(200);
-    expect(callsOf(grabbed.sent, "get")[1]).toHaveProperty("v");
     expect(queryClient.getQueryData(key)).toBe(result);
-    expect(queryClient.getQueryData(entityKey("taskService", board.t1))).toBe(entry);
+    // The row names the revision held, and comes whole: its fields depend on the level.
+    expect(framesOf(grabbed.sent, "qd:sub")[1]).toHaveProperty("revs", [entry?.rev]);
+    const { data, error } = entry ?? {};
+    expect(queryClient.getQueryData(rowKey)).toMatchObject({ data, error });
     // While the new credentials awaited their hello the hooks showed nothing; the hello
     // named Ada again, so the kept cache shows again.
     const awaiting = seen.slice(before).filter(([user]) => user === null);

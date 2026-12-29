@@ -314,6 +314,7 @@ export function createDispatcher<const S extends readonly AnyService[]>(
   registerLive(dispatcher, settings.live);
   LOOPS.set(dispatcher, settings.loops);
   DETACHES.set(dispatcher, () => {
+    settings.stopLateWatch();
     // The access cache stops hearing the client's writes, which other dispatchers go on making;
     // the tracker detaches even when that throws.
     try {

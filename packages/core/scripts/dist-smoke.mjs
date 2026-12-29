@@ -22,8 +22,10 @@
 //   that need them, `./client` re-exports it (the same functions), and it
 //   runs: scripts/client-core-smoke.mjs, in a process whose module hooks
 //   refuse React and TanStack Query (scripts/refuse-react.mjs), calls a
-//   built server through it over a v5 socket and over HTTP, and holds a
-//   stream's seed through its live store (`liveStoreOf`, `holdStream`);
+//   built server through it over a v5 socket and over HTTP, holds a stream's
+//   seed, a query and a room, sends on a channel, hears an event and sends a
+//   mutation through its live store (`liveStoreOf`), and ends once its
+//   connection is closed;
 // - every source module is emitted into exactly one output file (entries share
 //   chunks; with `splitting` off each entry would carry its own copy);
 // - no dependency is bundled (every source path is the package's own);
@@ -300,6 +302,7 @@ const expectations = {
       "createQuickdrawConnection",
       "call",
       "callData",
+      "callMethod",
       "isNotModified",
       "isUnknownOutcome",
       "shouldRetry",
@@ -323,7 +326,13 @@ const expectations = {
       "liveStoreOf",
       "holdCollection",
       "holdEntity",
+      "holdQuery",
       "holdStream",
+      "holdJoin",
+      "holdPresence",
+      "channelOf",
+      "onEvent",
+      "mutationOf",
       "createServerCaller",
       "methodKey",
       "entityKey",
@@ -1276,7 +1285,7 @@ assert.equal(replies[0].result.protocolVersion, mcp.MCP_PROTOCOL_VERSION);
 assert.deepEqual(replies[1], {
   jsonrpc: "2.0",
   id: 2,
-  result: { content: [{ type: "text", text: '"hello smoke from agent via mcp"' }] },
+  result: { content: [{ type: "text", text: "hello smoke from agent via mcp" }] },
 });
 console.log("ok the built MCP bridge lists a contract's tools and serves a call over stdio");
 
@@ -1589,10 +1598,10 @@ try {
   const manual = { redirect: "manual" };
   const started = await fetch(`${authUrl}/auth/mock/start?returnTo=${appOrigin}`, manual);
   assert.equal(started.status, 302);
-  const authorize = new URL(started.headers.get("location"));
+  const authorize = new URL(started.headers.get("location"), authUrl);
   authorize.searchParams.set("email", "smoke@demo.local");
   const consented = await fetch(authorize, manual);
-  const callback = await fetch(consented.headers.get("location"), {
+  const callback = await fetch(new URL(consented.headers.get("location"), authUrl), {
     ...manual,
     headers: { cookie: firstCookie(started, "qd_oauth") },
   });

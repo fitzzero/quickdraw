@@ -24,8 +24,8 @@
 // finds them, but out of their room until they settled: nothing reaches a
 // socket that is then refused. Entity batches and collection scopes settle
 // by the same rules in their own modules (`subscribe.ts`,
-// `../collections/subscribe.ts`), in their room already: they need it to
-// catch every change after the snapshot they read.
+// `../collections/subscribe.ts`), before they join their room and again in
+// it: they read once more what changed between their snapshot and the join.
 
 import { QuickdrawError } from "../../protocol/errors";
 import type { QuickdrawServerSocket } from "../transports/types";

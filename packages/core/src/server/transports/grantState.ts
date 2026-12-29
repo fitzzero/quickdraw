@@ -10,10 +10,10 @@
 //   `authenticate` brings itself, from a token say, are as old as it has
 //   them), so a socket's second read counts for no other one. Another user's
 //   grants never count, so a socket keeps what `authenticate` gave it.
-// - Passes over a user's subscriptions (`LiveData.regranted`): of two that
-//   overlap, the one that ends first may be the older, and the other is then
-//   dropped (`../emit/revocation.ts`). So one that began beside another is
-//   followed by one more, once none runs, with the grants held then.
+// - Passes over a user's subscriptions (`LiveData.regranted`): one that began
+//   beside another is followed by one more, once none runs, with the grants
+//   held then. Of two that overlap, the answers of the one that began last
+//   count without it (`recheck` in `../emit/revocation.ts`).
 
 import type { Logger } from "../../contract/logger";
 import type { ResolvePrincipal, ServerAuth } from "./auth";

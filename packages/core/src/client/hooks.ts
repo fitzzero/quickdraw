@@ -42,7 +42,7 @@ import {
 import type { QuickdrawError } from "../protocol/errors";
 import { shouldRetry } from "./call";
 import { useAwaitingHello, useQueriesHello, useQuickdrawContext } from "./context";
-import { methodKey, type MethodQueryKey } from "./keys";
+import { hashKey, methodKey, type MethodQueryKey } from "./keys";
 import type { MethodTarget } from "./members";
 import { fetchMethodQuery } from "./query";
 import {
@@ -97,6 +97,7 @@ export function useMethodQuery<Output, Data = Output, Input = unknown>(
   const { enabled, retry, structuralSharing, select, ...rest } = options;
   const queryKey = methodKey(target.service, target.method, input);
   const topic = enabled === false ? undefined : topicOf(target, input);
+  const watched = { service: target.service, topic, key: hashKey(queryKey) };
   useTopicWatch({
     connection,
     coordinator,
@@ -110,7 +111,7 @@ export function useMethodQuery<Output, Data = Output, Input = unknown>(
     ...rest,
     queryKey,
     queryFn: async ({ signal }) => {
-      await readAfterJoin(connection, target.service, topic, queryKey, signal);
+      await readAfterJoin(connection, watched, signal);
       return await fetchMethodQuery<Output>(
         connection,
         queryClient,

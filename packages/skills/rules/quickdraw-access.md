@@ -81,7 +81,11 @@ export const tokenService = qd.defineService(token, {
   caller of a refused kind would call it signed out. It keeps its service's
   list, which holds for signed-in callers.
 - A service's list also refuses other kinds on `qd:sub`, `qd:col:sub`,
-  `qd:watch` and `qd:stream:sub`, and its channels drop their messages.
+  `qd:watch` and `qd:stream:sub`, and its channels drop their messages. For
+  one stream or channel, narrow it there: `streams: { requests: { kinds:
+["user"] } }`, `channels: { answer: { kinds: ["user"], handler } }`. Never
+  check the kind in a stream's `seed`. A `"public"` stream takes no `kinds`,
+  and a collection has none of its own.
 - Kinds separate only what the hooks label: label an MCP caller
   `kind: "agent"` in the bridge's `principal` hook (`bearerAuth` with
   `loadPrincipal: (userId) => ({ userId, kind: "agent" })`), or a method

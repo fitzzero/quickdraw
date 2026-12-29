@@ -239,6 +239,26 @@ export function defineTaskService(
   });
 }
 
+/**
+ * The tasks with no field for some levels only: every reader sees the same of
+ * them, so what they hold can be answered "not modified".
+ */
+export const openTaskContract = defineContract("openTaskService", {
+  entity: taskEntity,
+  methods: { get: query({ input: id, output: "entity" }) },
+});
+
+export function defineOpenTaskService(options: { readonly versionColumn?: "updatedAt" } = {}) {
+  return qd.defineService(openTaskContract, {
+    model: "task",
+    access: inherit({ from: projectContract, via: "projectId" }),
+    versionColumn: options.versionColumn,
+    methods: {
+      get: { access: { entry: "Read" }, handler: ({ input, db }) => findTask(db, input.id) },
+    },
+  });
+}
+
 /** A second service on the task model: a card whose `label` is computed by `map`. */
 export const cardContract = defineContract("cardService", {
   entity: z.object({ id: z.string(), title: z.string(), label: z.string() }),

@@ -80,7 +80,10 @@ export interface AuthRoutesOptions {
   readonly allowedOrigins: readonly AllowedOrigin[];
   /**
    * The API's public URL, such as `"https://api.example.com"`. Each
-   * provider's redirect URI is `{publicUrl}{basePath}/{provider}/callback`.
+   * provider's redirect URI is `{publicUrl}{basePath}/{provider}/callback`,
+   * whatever address a sign-in began at. The development mock's pages are
+   * this server's own: the browser goes there by path, and stays at the
+   * address it came by.
    */
   readonly publicUrl: string;
   /** The path the routes are served under, whatever the app mounts them at. Default `"/auth"`. */

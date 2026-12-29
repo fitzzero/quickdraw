@@ -97,17 +97,23 @@ case "$(tar -xzOf "${codemod[0]}" package/dist/cli.js)" in
   *"the only transform is v5"*) upgrades=no ;;
 esac
 
-# Every entry needs a tarball. Without `upgrade`, it's pointed at it too: as text,
-# so that the formatter still finds the manifests as they were.
+# The packages that core releases, and so the ones with a tarball. The library only
+# defines things, and in a shell of its own none of them reaches this script.
+# shellcheck source=scripts/upgrade-app-lib.sh
+released="$(. "$(dirname "${BASH_SOURCE[0]}")/upgrade-app-lib.sh" && echo "$RELEASED")"
+
+# Every entry of these needs a tarball. Without `upgrade`, it's pointed at it too: as
+# text, so that the formatter still finds the manifests as they were. Another package,
+# @fitzzero/quickdraw-ui for example, stays the one that the template asks for.
 # shellcheck disable=SC2016
 node -e '
   const fs = require("fs");
-  const [upgrades, folder, ...manifests] = process.argv.slice(1);
+  const [upgrades, released, folder, ...manifests] = process.argv.slice(1);
   const tarballs = fs.readdirSync(folder);
   const pointed = new Set();
   for (const manifest of manifests) {
     const text = fs.readFileSync(manifest, "utf8");
-    const entry = /"@fitzzero\/(quickdraw-[a-z0-9-]+)"(\s*:\s*)"[^"]*"/g;
+    const entry = new RegExp(`"@fitzzero/(quickdraw-(?:${released}))"(\\s*:\\s*)"[^"]*"`, "g");
     const next = text.replace(entry, (_, name, colon) => {
       const found = tarballs.filter((it) => new RegExp(`^fitzzero-${name}-\\d.*\\.tgz$`).test(it));
       if (found.length !== 1) {
@@ -122,10 +128,10 @@ node -e '
     if (upgrades === "no" && next !== text) fs.writeFileSync(manifest, next);
   }
   if (pointed.size === 0) {
-    console.error("try-template: no manifest of the template has a @fitzzero/quickdraw-* entry");
+    console.error("try-template: no manifest of the template has an entry of @fitzzero/quickdraw-(" + released + ")");
     process.exit(1);
   }
-' "$upgrades" "$copies" "${manifests[@]}" || fail "the template's manifests don't fit the tarballs"
+' "$upgrades" "$released" "$copies" "${manifests[@]}" || fail "the template's manifests don't fit the tarballs"
 
 # `upgrade` wants a tree without changes, and a run before this one leaves some.
 # As a commit they stay, also an edit that somebody tries in the clone.

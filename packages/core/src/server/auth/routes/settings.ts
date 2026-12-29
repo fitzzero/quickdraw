@@ -2,7 +2,7 @@
 // `createAuthRoutes`' options: the session keys, the origin allowlist, the
 // URLs, the cookie, and the process's record of redeemed OAuth states.
 
-import { consoleLogger, type Logger } from "../../../contract/logger";
+import { guardLogger, type Logger } from "../../observability/guardLogger";
 import {
   clearStaleHostSession,
   cookieDomainFromEnv,
@@ -257,7 +257,7 @@ export function routeSettings(options: AuthRoutesOptions): RouteSettings {
   }
   const successPath = landingPathOf(options.successPath, "successPath", "/");
   const cookie = cookieOf(options.cookie);
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   const publicUrl = publicUrlOf(options.publicUrl);
   const keys = checkSessionKeys(options, OWNER);
   const settings: RouteSettings = Object.freeze({
@@ -289,6 +289,18 @@ export function routeSettings(options: AuthRoutesOptions): RouteSettings {
 /** Where a provider sends the browser back: `{publicUrl}{basePath}/{id}/callback`. */
 export function redirectUriOf(settings: RouteSettings, providerId: string): string {
   return `${settings.publicUrl}${settings.basePath}/${providerId}/callback`;
+}
+
+/**
+ * `path` of the routes as a redirect to this same server names it: a path,
+ * under `publicUrl`'s own if it has one, so the browser stays at the address
+ * it came by (a server in development answers at localhost and at a
+ * preview's). Nothing the request says about its host is in it.
+ */
+export function ownPathOf(settings: RouteSettings, path: string): string {
+  const { pathname } = new URL(settings.publicUrl);
+  // One leading slash: "//name" would be another host.
+  return `${pathname}${path}`.replace(/^\/+/, "/");
 }
 
 /** Where a sign-in lands on `origin`: the success path, or the error path with `?error=`. */

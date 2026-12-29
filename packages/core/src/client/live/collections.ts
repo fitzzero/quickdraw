@@ -175,7 +175,7 @@ export function createCollectionHub(host: LiveHost): CollectionHub {
     }
   });
   const each = (act: (controller: CollectionController) => void): void => {
-    registry.held().forEach(act);
+    registry.settled().forEach(act);
   };
   const checks = createResumeChecks(() => {
     each((controller) => controller.resume("check"));
@@ -221,13 +221,13 @@ export function createCollectionHub(host: LiveHost): CollectionHub {
       }
     },
     reopen: () => {
-      reopen(host, registry.held());
+      reopen(host, registry.settled());
     },
     revoked(service: string, collection: string, scope: string, reason: RevokeReason): void {
       held(service, collection, scope)?.revoked(reason);
     },
     resume(reason: ResumeReason): void {
-      const scopes = registry.held();
+      const scopes = registry.settled();
       for (const controller of scopes) {
         controller.resume(reason);
       }

@@ -11,6 +11,7 @@ import { QueryClient } from "@tanstack/react-query";
 import type { HelloFrame } from "../../../protocol/version";
 import type { ConnectionState, QuickdrawConnection } from "../../connection";
 import { createSubscriptionLane, type LaneCallback } from "../../lane";
+import type { TopicWatch } from "../../watch";
 
 /** The hello a fake connection holds for `userId`: a new object each time, as each connect brings one. */
 export function fakeHello(userId: string | null = "u1"): HelloFrame {
@@ -47,6 +48,8 @@ export function fakeConnection() {
   };
   const socket = {
     connected: true,
+    // What Socket.IO holds back while its engine is gone: nothing here.
+    sendBuffer: [] as unknown[],
     on(event: string, listener: Listener) {
       const set = listeners.get(event) ?? new Set<Listener>();
       set.add(listener);
@@ -79,9 +82,19 @@ export function fakeConnection() {
     backoff: {},
   };
   const stateListeners = new Set<() => void>();
+  const reconnectListeners = new Set<() => void>();
+  const helloListeners = new Set<(hello: HelloFrame) => void>();
+  const watches = new Set<TopicWatch>();
+  let joining: Promise<void> | undefined;
+  let calls = 0;
   const connection = {
     socket,
     subscriptionLane,
+    timeoutMs: 10_000,
+    nextCallId: () => {
+      calls += 1;
+      return calls;
+    },
     getState: () => state,
     subscribe: (listener: () => void) => {
       stateListeners.add(listener);
@@ -89,6 +102,30 @@ export function fakeConnection() {
         stateListeners.delete(listener);
       };
     },
+    onReconnect: (listener: () => void) => {
+      reconnectListeners.add(listener);
+      return () => {
+        reconnectListeners.delete(listener);
+      };
+    },
+    onHello: (listener: (hello: HelloFrame) => void) => {
+      helloListeners.add(listener);
+      queueMicrotask(() => {
+        if (state.hello !== null && helloListeners.has(listener)) {
+          listener(state.hello);
+        }
+      });
+      return () => {
+        helloListeners.delete(listener);
+      };
+    },
+    watch: (watch: TopicWatch) => {
+      watches.add(watch);
+      return () => {
+        watches.delete(watch);
+      };
+    },
+    waitForJoin: () => joining,
     reportRateLimited: () => undefined,
     backoffRemaining: () => 0,
   } as unknown as QuickdrawConnection;
@@ -97,6 +134,9 @@ export function fakeConnection() {
     state = { ...state, ...patch };
     for (const listener of [...stateListeners]) {
       listener();
+    }
+    for (const listener of patch.hello ? [...helloListeners] : []) {
+      listener(patch.hello as HelloFrame);
     }
   };
   /** Drops the socket: unanswered frames fail as Socket.IO fails them. */
@@ -119,7 +159,7 @@ export function fakeConnection() {
 
   return {
     connection,
-    /** Changes the connection's state and tells its subscribers, as the connection does. */
+    /** Changes the connection's state and tells its subscribers, and then who waits for a hello, as the connection does. */
     setState,
     emitted,
     /** The frames of `event` the client emitted, in order. */
@@ -144,6 +184,35 @@ export function fakeConnection() {
     reconnect(): void {
       socket.connected = true;
       fire("connect");
+      for (const listener of [...reconnectListeners]) {
+        listener();
+      }
+    },
+    /** The topics watched now, each with the models a watch of the service names. */
+    watched: (): string[] =>
+      [...watches].map(({ topic, models = [] }) => [topic, ...models].join(" ")),
+    /** From now on a topic is being joined, until the returned function is called. Else each is joined at once. */
+    holdJoins(): () => void {
+      let join = (): void => undefined;
+      joining = new Promise((resolve) => {
+        join = resolve;
+      });
+      return () => {
+        joining = undefined;
+        join();
+      };
+    },
+    /** Tells every watch that its topic was joined only now, after its read. */
+    joinLate(): void {
+      for (const { onJoined } of [...watches]) {
+        onJoined?.();
+      }
+    },
+    /** Tells every watch that its topic has changed. */
+    change(): void {
+      for (const { service, topic, onChanged } of [...watches]) {
+        onChanged({ s: service, topic, rev: 1 });
+      }
     },
     /** Closes the connection as the app does: the socket drops and the connection is idle. */
     close(): void {
@@ -151,6 +220,8 @@ export function fakeConnection() {
       setState({ status: "idle", reconnecting: false });
     },
     listenerCount: (event: string): number => socket.listeners(event).length,
+    /** How many subscribe to the connection's state. */
+    subscribers: (): number => stateListeners.size,
   };
 }
 

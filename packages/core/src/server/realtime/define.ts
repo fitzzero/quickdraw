@@ -1,8 +1,9 @@
 // The run-time half of `defineService`'s channels and streams (RFC 0003
 // section 12.5): one handler per channel of the contract, no more and no
 // fewer, with its access; each stream's access form as the access engine
-// decides it; and the service's own stream options (a seed computed when a
-// socket subscribes). The types make the same checks; these catch
+// decides it; the service's own stream options (a seed computed when a
+// socket subscribes); and the kinds of principal each is for, within the
+// service's. The types make the same checks; these catch
 // JavaScript callers and casts when the service is defined.
 
 import { isAccessLevel } from "../../contract/access";
@@ -19,6 +20,7 @@ import {
   type StreamAccess,
   type StreamDef,
 } from "../../contract/realtime";
+import { narrowKinds, type KindsAbove } from "../access/kinds";
 import type { AccessForm } from "../access/types";
 import type {
   AnyChannelHandler,
@@ -97,6 +99,8 @@ function compileRequires(def: ChannelDef): ServiceChannel["requires"] {
   };
 }
 
+const CHANNEL_KEYS = ["access", "kinds", "handler"];
+
 function checkChannelAccess(owner: string, access: unknown, fail: Fail): ChannelAccess {
   if (access === undefined || access === "authenticated") {
     return "authenticated";
@@ -108,12 +112,24 @@ function checkChannelAccess(owner: string, access: unknown, fail: Fail): Channel
   return Object.freeze({ service: access.service });
 }
 
+/** A channel's or stream's own `kinds`, within its service's; the service's list itself when it declares none. */
+function kindsWithin(
+  owner: string,
+  value: unknown,
+  service: KindsAbove["kinds"],
+  fail: Fail,
+): readonly string[] | undefined {
+  return narrowKinds(value, { kinds: service, by: "its service" }, (message) =>
+    fail(`${owner}: ${message}`),
+  );
+}
+
 function checkChannel(
   service: string,
   name: string,
   def: ChannelDef,
   entry: unknown,
-  kinds: ReadonlySet<string> | undefined,
+  serviceKinds: readonly string[] | undefined,
   fail: Fail,
 ): ServiceChannel {
   const owner = `channel "${name}"`;
@@ -121,12 +137,13 @@ function checkChannel(
   if (!isRecord(implementation) || typeof implementation.handler !== "function") {
     fail(`${owner} must be a handler function or { access, handler }`);
   }
-  const unknownKey = Object.keys(implementation).find(
-    (key) => !["access", "handler"].includes(key),
-  );
+  const unknownKey = Object.keys(implementation).find((key) => !CHANNEL_KEYS.includes(key));
   if (unknownKey !== undefined) {
-    fail(`${owner} has an unknown option "${unknownKey}"; the options are access, handler`);
+    fail(
+      `${owner} has an unknown option "${unknownKey}"; the options are ${CHANNEL_KEYS.join(", ")}`,
+    );
   }
+  const kinds = kindsWithin(owner, implementation.kinds, serviceKinds, fail);
   const ratePerSecond = def.ratePerSecond ?? CHANNEL_DEFAULT_RATE;
   return Object.freeze({
     service,
@@ -138,15 +155,15 @@ function checkChannel(
     requires: compileRequires(def),
     access: checkChannelAccess(owner, implementation.access, fail),
     accessDeclared: implementation.access !== undefined,
-    kinds,
+    kinds: kinds === undefined ? undefined : new Set(kinds),
     handler: implementation.handler as AnyChannelHandler,
   });
 }
 
 /**
  * The channels of a service: `defineService`'s `channels` option checked
- * against the contract's channels, one implementation each, with the kinds
- * of principal the service admits (`undefined`: every kind) as a set.
+ * against the contract's channels, one implementation each, whose own
+ * `kinds` narrow those the service admits (`undefined`: every kind).
  */
 export function compileChannels(
   contract: AnyContract,
@@ -167,7 +184,6 @@ export function compileChannels(
     fail(`channels has no implementation for ${missing.map((name) => `"${name}"`).join(", ")}`);
   }
   const channels = new Map<string, ServiceChannel>();
-  const admitted = kinds === undefined ? undefined : new Set(kinds);
   for (const [name, entry] of Object.entries(value)) {
     const def = Object.hasOwn(contract.channels, name) ? contract.channels[name] : undefined;
     if (def === undefined) {
@@ -178,7 +194,7 @@ export function compileChannels(
         `channel "${name}" is served by the room's host (serve: "host"): its messages never reach the server, so it takes no handler`,
       );
     }
-    channels.set(name, checkChannel(contract.name, name, def, entry, admitted, fail));
+    channels.set(name, checkChannel(contract.name, name, def, entry, kinds, fail));
   }
   return channels;
 }
@@ -221,27 +237,30 @@ function roomAccess(access: StreamAccess | undefined): StreamRoomAccess | undefi
   });
 }
 
-/** What a service declares that its streams' row-level access forms need. */
+/** What a service declares that its streams are checked against: what row-level access forms need, and its kinds. */
 export interface StreamNeeds {
   readonly model: string | undefined;
   readonly hasPolicy: boolean;
+  /** The kinds of principal the service admits, which a stream's own `kinds` narrow. */
+  readonly kinds: readonly string[] | undefined;
 }
 
-const STREAM_OPTION_KEYS = ["seed", "validate"];
+const STREAM_OPTION_KEYS = ["seed", "kinds", "validate"];
 
-/** One stream's entry in `defineService`'s `streams`, checked: its seed function and when it validates. */
+/** One stream's entry in `defineService`'s `streams`, checked: its seed function, its kinds and when it validates. */
 function checkStreamOptions(
   name: string,
   def: StreamDef,
   entry: unknown,
+  serviceKinds: readonly string[] | undefined,
   fail: Fail,
-): Pick<ServiceStream, "computeSeed" | "validate"> {
+): Pick<ServiceStream, "computeSeed" | "kinds" | "validate"> {
   const owner = `streams.${name}`;
   if (entry === undefined) {
-    return { computeSeed: undefined, validate: "always" };
+    return { computeSeed: undefined, kinds: serviceKinds, validate: "always" };
   }
   if (!isRecord(entry)) {
-    fail(`${owner} must be an object: { seed?, validate? }`);
+    fail(`${owner} must be an object: { seed?, kinds?, validate? }`);
   }
   const unknownKey = Object.keys(entry).find((key) => !STREAM_OPTION_KEYS.includes(key));
   if (unknownKey !== undefined) {
@@ -262,7 +281,13 @@ function checkStreamOptions(
   if (validate !== "always" && validate !== "development") {
     fail(`${owner}.validate must be "always" or "development"`);
   }
-  return { computeSeed: seed as AnyStreamSeed | undefined, validate };
+  if (entry.kinds !== undefined && def.access === "public") {
+    fail(
+      `${owner}: the stream is "public", so kinds cannot narrow who may subscribe: a principal of a kind it left out would subscribe signed out. Leave kinds out, or give the stream an access form that needs a principal`,
+    );
+  }
+  const kinds = kindsWithin(owner, entry.kinds, serviceKinds, fail);
+  return { computeSeed: seed as AnyStreamSeed | undefined, kinds, validate };
 }
 
 function checkStream(
@@ -293,7 +318,7 @@ function checkStream(
     item: def.item,
     scoped: isScopedStream(def),
     seed: def.seed ?? 0,
-    ...checkStreamOptions(name, def, options, fail),
+    ...checkStreamOptions(name, def, options, needs.kinds, fail),
     volatile: def.volatile === true,
     access,
     room: roomAccess(def.access),
@@ -304,7 +329,7 @@ function checkStream(
 /**
  * The streams of a service, from its contract, with the access forms checked
  * against what it declares, and `defineService`'s `streams` option (a seed
- * function per stream) checked against the contract's streams.
+ * function and kinds per stream) checked against the contract's streams.
  */
 export function compileStreams(
   contract: AnyContract,
@@ -314,7 +339,7 @@ export function compileStreams(
 ): ReadonlyMap<string, ServiceStream> {
   if (value !== undefined && !isRecord(value)) {
     fail(
-      "streams must be an object of options per contract stream: { <stream>: { seed?, validate? } }",
+      "streams must be an object of options per contract stream: { <stream>: { seed?, kinds?, validate? } }",
     );
   }
   const options = value ?? {};

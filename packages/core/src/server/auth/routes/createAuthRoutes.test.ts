@@ -3,6 +3,7 @@
 // state and return-origin refusals first, then the sign-in, the session
 // routes, the guest route, the rate limits and the options.
 
+import { get as httpGet } from "node:http";
 import { createRequire } from "node:module";
 import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -194,10 +195,10 @@ describe("the OAuth state", () => {
     );
     const started = await get(`${url}/auth/mock/start`);
     const stateCookie = `__Host-qd_oauth=${cookieValue(started, "__Host-qd_oauth")}`;
-    const authorize = new URL(locationOf(started).replace(publicUrl, url));
+    const authorize = new URL(locationOf(started), url);
     authorize.searchParams.set("email", "ada@demo.local");
-    const callbackUrl = locationOf(await get(authorize.href)).replace(publicUrl, url);
-    const callback = await get(callbackUrl, stateCookie);
+    const callbackUrl = new URL(locationOf(await get(authorize.href)), url);
+    const callback = await get(callbackUrl.href, stateCookie);
     expect(locationOf(callback)).toBe(`${APP_ORIGIN}/`);
     expect(cookiesSet(callback).get("__Host-qd_oauth")?.value).toBe("");
     expect(record.logins).toHaveLength(1);
@@ -508,7 +509,7 @@ describe("signing in", () => {
     expect(cookiesSet(started).has("qd_oauth")).toBe(false);
     const stateCookie = `__Host-qd_oauth=${state?.value ?? ""}`;
     const callbackUrl = await consent(
-      { stateCookie, authorizeUrl: new URL(locationOf(started)) },
+      { stateCookie, authorizeUrl: new URL(locationOf(started), url) },
       "ada@demo.local",
     );
     // The plain state name is not read on a secure request.
@@ -971,11 +972,96 @@ describe("the mock provider", () => {
     const app = express();
     const { url } = await harness.boot({ basePath: "/api/auth/" }, () => app);
     const response = await get(`${url}/api/auth/mock/start`);
-    expect(new URL(locationOf(response)).searchParams.get("redirect_uri")).toBe(
+    expect(new URL(locationOf(response), url).searchParams.get("redirect_uri")).toBe(
       `${url}/api/auth/mock/callback`,
     );
     expect(cookiesSet(response).get("qd_oauth")?.attributes).toContain("path=/api/auth");
     expect((await get(`${url}/auth/mock/start`)).status).toBe(404);
+  });
+});
+
+describe("a server that answers at two addresses", () => {
+  /** The routes with `publicUrl` as they are started, and a second address of the same app. */
+  async function twoAddresses(overrides: Parameters<typeof harness.boot>[0] = {}) {
+    const booted = await harness.boot(overrides);
+    const second = await listen(booted.app);
+    harness.servers.push(second.server);
+    return { ...booted, second: second.url };
+  }
+
+  /** Where a request with `headers`, a `Host` of its own among them, is redirected. */
+  function locationFor(url: string, headers: Record<string, string>): Promise<string> {
+    return new Promise((resolve, reject) => {
+      httpGet(url, { headers }, (response) => {
+        response.resume();
+        resolve(response.headers.location ?? "");
+      }).on("error", reject);
+    });
+  }
+
+  it("keeps a sign-in with the mock at the address it began at, to its session's cookie", async () => {
+    const { url, second, logins } = await twoAddresses();
+    for (const began of [second, url]) {
+      const started = await start(began);
+      expect(started.authorizeUrl.origin).toBe(began);
+      const picker = await (await get(started.authorizeUrl.href)).text();
+      const [, link = ""] = /href="([^"]+ada%40demo\.local[^"]*)"/.exec(picker) ?? [];
+      const picked = new URL(link.replaceAll("&amp;", "&"), started.authorizeUrl);
+      const chosen = await get(picked.href);
+      const callbackUrl = new URL(locationOf(chosen), picked);
+      expect(callbackUrl.origin + callbackUrl.pathname).toBe(`${began}/auth/mock/callback`);
+      const callback = await get(callbackUrl.href, started.stateCookie);
+      expect(locationOf(callback)).toBe(`${APP_ORIGIN}/`);
+      const session = `session=${cookieValue(callback, "session")}`;
+      expect((await get(`${began}/auth/me`, session)).status).toBe(200);
+    }
+    expect(logins).toHaveLength(2);
+  });
+
+  it("puts nothing a request says about its host into a redirect, and tells a provider one address", async () => {
+    const { url, second } = await twoAddresses({
+      providers: [
+        mock({ listUsers: () => Promise.resolve(USERS) }),
+        github({ clientId: "id", clientSecret: "secret" }),
+      ],
+      publicUrl: "http://localhost:4000",
+    });
+    const forged = { host: "evil.test", "x-forwarded-host": "evil.test" };
+    for (const address of [url, second]) {
+      for (const headers of [{}, forged]) {
+        const real = new URL(await locationFor(`${address}/auth/github/start`, headers));
+        expect(real.origin).toBe("https://github.com");
+        expect(real.searchParams.get("redirect_uri")).toBe(
+          "http://localhost:4000/auth/github/callback",
+        );
+        const mocked = await locationFor(`${address}/auth/mock/start`, headers);
+        expect(mocked).toMatch(/^\/auth\/mock\/provider\/authorize\?/);
+        expect(mocked).not.toContain("evil.test");
+        // Told as any provider is: the whole address, and the same one.
+        expect(new URL(mocked, address).searchParams.get("redirect_uri")).toBe(
+          "http://localhost:4000/auth/mock/callback",
+        );
+        const back = `${address}${mocked}&email=ada%40demo.local`;
+        expect(await locationFor(back, headers)).toMatch(/^\/auth\/mock\/callback\?code=/);
+      }
+    }
+  });
+
+  it("sends the mock's browser by path to its own callback alone, under publicUrl's path", async () => {
+    const { url } = await harness.boot({ publicUrl: "https://app.test/api/" });
+    const location = locationOf(await get(`${url}/auth/mock/start`));
+    expect(location).toMatch(/^\/api\/auth\/mock\/provider\/authorize\?/);
+    const chosen = async (redirectUri: string): Promise<string> => {
+      const query = new URLSearchParams({ redirect_uri: redirectUri, email: "ada@demo.local" });
+      return locationOf(await get(`${url}/auth/mock/provider/authorize?${query.toString()}`));
+    };
+    expect(await chosen("https://app.test/api/auth/mock/callback")).toMatch(
+      /^\/api\/auth\/mock\/callback\?code=/,
+    );
+    // Cut to its path, this one would lead to another host.
+    expect(await chosen("https://app.test//evil.test/")).toMatch(
+      /^https:\/\/app\.test\/\/evil\.test\/\?code=/,
+    );
   });
 });
 
@@ -1081,7 +1167,7 @@ describe("the options", () => {
     const { server, url } = await listen(app);
     harness.servers.push(server);
     const response = await get(`${url}/auth/mock/start?returnTo=http://app.test/x`);
-    expect(new URL(locationOf(response)).searchParams.get("redirect_uri")).toBe(
+    expect(new URL(locationOf(response), url).searchParams.get("redirect_uri")).toBe(
       "https://api.test/v1/auth/mock/callback",
     );
   });

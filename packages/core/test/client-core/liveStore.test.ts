@@ -7,56 +7,15 @@
 // P1's board that cy's tasks make, kept current, resumed after an outage,
 // refused when cy leaves P1, and emptied when the server ends cy's session.
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as core from "../../src/client/core";
 // The cache a live store's holdings read, which ./client/core does not export.
 import { liveCacheOf } from "../../src/client/live/liveStore";
 import { as, e2eApp, taskContract } from "../fixtures/app";
+import { bringBack, drop, liveStores } from "./live";
 
 const e2e = e2eApp();
-const connections: core.QuickdrawConnection[] = [];
-
-afterEach(() => {
-  for (const connection of connections.splice(0)) {
-    connection.close();
-  }
-});
-
-type App = Awaited<ReturnType<typeof e2e.start>>["app"];
-
-/** A live store as `userId`, made before its connection opens, as a script makes it. */
-function liveAs(app: App, userId: string): core.LiveStore {
-  const connection = core.createQuickdrawConnection({
-    url: app.url,
-    auth: { principal: as(userId) },
-    transports: ["websocket"],
-  });
-  connections.push(connection);
-  const live = core.liveStoreOf(connection);
-  connection.open();
-  return live;
-}
-
-/** Drops the socket at its transport, as a network outage does, and keeps Socket.IO from reconnecting. */
-async function drop(app: App, connection: core.QuickdrawConnection): Promise<void> {
-  const { id } = connection.socket;
-  connection.socket.io.reconnection(false);
-  connection.socket.io.engine.close();
-  await vi.waitFor(() => {
-    expect(id !== undefined && app.server.io.sockets.sockets.has(id)).toBe(false);
-  });
-}
-
-/** Lets Socket.IO connect again, and waits for the new socket's hello. */
-async function bringBack(connection: core.QuickdrawConnection): Promise<void> {
-  const before = connection.getState().hello;
-  connection.socket.io.reconnection(true);
-  connection.socket.connect();
-  await vi.waitFor(() => {
-    const { status, hello } = connection.getState();
-    expect(status === "connected" && hello !== null && hello !== before).toBe(true);
-  });
-}
+const lives = liveStores();
 
 describe("a script's live store, with React and TanStack Query refused", () => {
   it("runs in a process that cannot load React or TanStack Query", async () => {
@@ -72,11 +31,11 @@ describe("a script's live store, with React and TanStack Query refused", () => {
     const board = e2e.board();
     // Another script holds the board too: the server keeps its deltas while cy is away.
     const watcher = core.holdCollection(
-      liveAs(app, board.bo),
+      lives.as(app, board.bo),
       { contract: taskContract, collection: "board", scope: board.p1 },
       () => undefined,
     );
-    const live = liveAs(app, board.cy);
+    const live = lives.as(app, board.cy);
     const titles: string[][] = [];
     const mine = core.holdCollection(
       live,
@@ -123,7 +82,7 @@ describe("a script's live store, with React and TanStack Query refused", () => {
   it("keeps nothing of a session the server ends", async () => {
     const { app } = await e2e.start();
     const board = e2e.board();
-    const live = liveAs(app, board.cy);
+    const live = lives.as(app, board.cy);
     const cards = core.holdCollection(
       live,
       { contract: taskContract, collection: "board", scope: board.p1 },

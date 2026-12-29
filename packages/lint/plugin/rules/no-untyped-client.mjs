@@ -4,8 +4,9 @@
 // TanStack Query used directly for other data is fine. This rule reports a
 // TanStack hook imported from `@tanstack/react-query` whose `queryFn` or
 // `mutationFn` reaches quickdraw by hand (a call on the typed client, such
-// as `qd.task.get.call(input)`; the `call`/`callData` helpers; a `fetch` of
-// `/qd/...`; a raw socket emit), or whose `queryKey` is a quickdraw key.
+// as `qd.task.get.call(input)`; the `call`, `callData` and `callMethod`
+// helpers; a `fetch` of `/qd/...`; a raw socket emit), or whose `queryKey` is
+// a quickdraw key.
 //
 // The hooks the typed client has no equivalent for (suspense, infinite and
 // parallel queries, and query options) are how such reads are written, so
@@ -44,6 +45,7 @@ const HOOKS = new Set([
 const HELPERS = new Set([
   "call",
   "callData",
+  "callMethod",
   "methodKey",
   "methodKeyPrefix",
   "serviceKeyPrefix",

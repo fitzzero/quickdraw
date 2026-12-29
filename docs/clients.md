@@ -7,7 +7,7 @@ same access checks; they differ in what the client side takes care of.
 | Way in                          | For                                            | Typed from the contracts |
 | ------------------------------- | ---------------------------------------------- | ------------------------ |
 | The typed client and its hooks  | React and React Native apps                    | yes                      |
-| The React-free connection       | Node scripts, workers, tests, non-React code   | by service and method    |
+| The React-free connection       | Node scripts, workers, tests, non-React code   | yes                      |
 | The wire, from `protocol-v5.md` | any other language: a Godot game, a native app | no                       |
 
 ## 1. The typed client
@@ -26,18 +26,49 @@ what to do and what not to.
 ## 2. The React-free connection
 
 `createQuickdrawConnection({ url, auth })` from
-`@fitzzero/quickdraw-core/client/core`, with `call` and `callData` for
-calls: the same handshake, backoff and reconnect as the hooks. That entry
-imports neither React nor TanStack Query, in its code or its types, so a
-Node script, a CLI or a worker installs only `socket.io-client`; it also
-holds peer links, host mode and the auth helpers, and `./client` re-exports
-all of it. Live rows, collection scopes and stream feeds need no
-`QueryClient` there either: `liveStoreOf(connection)` (made before
-`connection.open()`) holds them, and `holdEntity`, `holdCollection` and
-`holdStream` subscribe to one each, typed from its contract, and call a
-listener with what it shows until `release()`. Code that already owns a
-TanStack `QueryClient` keeps `liveDataOf(connection, queryClient)` from
+`@fitzzero/quickdraw-core/client/core`: the same handshake, backoff and
+reconnect as the hooks.
+`callMethod(connection, { contract, method, input })` calls a method, typed
+from its contract; `call` and `callData` take the service's and the
+method's names, for code that has no contract. That entry imports neither
+React nor TanStack Query, in its code or its types, so a Node script, a CLI
+or a worker installs only `socket.io-client`; it also holds peer links,
+host mode and the auth helpers, and `./client` re-exports all of it.
+
+What the hooks do, that entry does without React, typed from the same
+contracts and through the same code. `callMethod` takes the connection. The
+others take its live store, `liveStoreOf(connection)`, made before
+`connection.open()`, and a target: `holdEntity(live, { contract, id },
+listener)`. A listener gets what the hook would return, first once the
+function has returned and then whenever that changes, until `release()`.
+One thing differs: while a query is held, a second `holdQuery` of it shows
+the last answer, however old, and asks nothing; `useQuery` asks again once
+that is stale. Call the second one's `refresh()` when the contract gives the
+query no `watch`. The kits' lists have none.
+
+| To                                                    | With React                                | Without React                                           |
+| ----------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
+| call a method once                                    | `qd.<service>.<method>.call`              | `callMethod`                                            |
+| hold rows, lists and streams                          | `useEntity`, `useCollection`, `useStream` | `holdEntity`, `holdCollection`, `holdStream`            |
+| read a row again after it failed                      | `refresh()` of `useEntity`                | `refresh()` of `holdEntity`                             |
+| ask a query again when what it watches changes        | `useQuery`                                | `holdQuery`                                             |
+| show a change before the server answers               | `useMutation`                             | `mutationOf`                                            |
+| stay in a room over every new connection              | `useJoin`                                 | `holdJoin`                                              |
+| send on a channel                                     | `useChannel`                              | `channelOf`                                             |
+| hear an event                                         | `useEvent`                                | `onEvent`                                               |
+| see who is in a room                                  | `usePresence`                             | `holdPresence`                                          |
+| search while somebody types                           | `useSearch`                               | `holdQuery` of the search kit's method, per text        |
+| see which services an admin may, and draw their pages | `useAdminServices`, `adminOf`             | `holdQuery` and `callMethod` of the admin kit's methods |
+
+The last two have no function of their own there yet: the app waits for a
+pause in the typing itself, and asks each service's `adminMeta` what it may
+see.
+
+So a chat or a game without React shows a message before the server answers,
+and keeps it with "Retry" when the server refuses it. Code that already owns
+a TanStack `QueryClient` keeps `liveDataOf(connection, queryClient)` from
 `./client`, still without React; one connection takes one or the other.
+
 A React server component calls over HTTP instead, with
 `createServerCaller(contracts, { url, headers })` from
 `@fitzzero/quickdraw-core/utils`. The README's "Server components and other
@@ -120,8 +151,8 @@ the socket is connected to, so it holds behind a cluster with no round trip:
   nothing of the room while its cached answers still look fine. In React,
   `useJoin(qd.game.watchWorld, { worldId })` does it (on every hello and
   when its input changes, never on a re-render; `status` says where it
-  stands); without React, `connection.onHello(listener)`; in the GDScript
-  client, the `connected` signal, which fires after every reconnect.
+  stands); without React, `holdJoin` does the same; in the GDScript client,
+  make it on the `connected` signal, which fires after every reconnect.
 - Leaving the room (`ctx.rooms.leave`), being taken out of it
   (`rooms.leave(room, { userId })`) or disconnecting ends it for the next
   message.
@@ -176,7 +207,8 @@ the room's host (`ctx.rooms.setHost(room)`), the server tells the room's
 sockets who it is (`qd:host`) and runs `onHostLeave` when it leaves, and
 the host's client serves the members with `defineHost(contract,
 { channels, streams }).serve(connection, { room })`. A player's
-`useChannel` and `useStream` reach the room's host over a link with no
-change in the app; the GDScript client takes the room as one more argument
-of `send_channel` and `subscribe_stream`. The server never sees that
-traffic: what a host reports is one player's word.
+`useChannel` and `useStream`, or `channelOf` and `holdStream`, reach the
+room's host over a link with no change in the app; the GDScript client takes
+the room as one more argument of `send_channel` and `subscribe_stream`. The
+host's own page may hold a feed of its room before it calls `serve`. The
+server never sees that traffic: what a host reports is one player's word.

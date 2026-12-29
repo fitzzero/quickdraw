@@ -3,11 +3,13 @@
 // gives, checked, and the rows of the matrix. A method has one row per
 // variant of the row it is about (`accessInputs.ts`, `rowServiceOf`), an
 // entity subscribe one per variant of its service's rows, and a collection
-// one per variant of its anchor's rows (a `"self"` scope one, `(self)`).
+// one per variant of its anchor's rows (a `"self"` scope one, `(self)`). A
+// stream has rows only when it declares `kinds` of its own (`streamRows`).
 // `rows` must name every service those are about: a matrix of cells that
 // could reach no row pins nothing, so a missing service fails before any
 // cell runs.
 
+import type { ServiceStream } from "../server/realtime/types";
 import type { AnyService, ServiceMethod } from "../server/service";
 import { rowServiceOf } from "./accessInputs";
 import { ANONYMOUS } from "./accessMatrix";
@@ -52,10 +54,23 @@ export interface ScopeRow {
   readonly variant: string | undefined;
 }
 
+/** A stream feed of the matrix, for one variant of the row its scope names. */
+export interface FeedRow {
+  readonly key: string;
+  readonly service: string;
+  readonly stream: string;
+  /** False for a global stream, which takes no scope. */
+  readonly scoped: boolean;
+  /** The service whose row the scope names; `undefined` when it names none the matrix knows. */
+  readonly rowService: string | undefined;
+  readonly variant: string | undefined;
+}
+
 /** Every row of the matrix, in the order a principal runs them, and the methods left out. */
 export interface Plan {
   readonly subscribes: readonly SubscribeRow[];
   readonly scopes: readonly ScopeRow[];
+  readonly feeds: readonly FeedRow[];
   readonly queries: readonly MethodRow[];
   readonly mutations: readonly MethodRow[];
   readonly excluded: readonly string[];
@@ -270,6 +285,56 @@ function scopeRows(services: readonly AnyService[], rows: Rows): ScopeRow[] {
   return list;
 }
 
+/** The service whose row a stream's scope names: its form's, or its own for a form that reads no row. */
+function feedRowService(
+  service: AnyService,
+  stream: ServiceStream,
+  rows: Rows,
+): string | undefined {
+  const { access, scoped } = stream;
+  if (!scoped) {
+    return undefined;
+  }
+  if (typeof access === "object" && "scope" in access && access.scope !== undefined) {
+    return access.of.name;
+  }
+  const reads = typeof access === "object" && "entry" in access && access.entry !== undefined;
+  return reads || rows.has(service.name) ? service.name : undefined;
+}
+
+/**
+ * The stream feeds of the matrix: those of the streams that declare `kinds`
+ * of their own, one per variant of the row their scope names. The others are
+ * left out, as they were before a stream could declare any, so no snapshot
+ * changes until an app does. A stream open to an app room's sockets, or
+ * closed, is left out too: the matrix's sockets are in no room, so each of
+ * its cells would be a refusal that says nothing about kinds.
+ */
+function streamRows(services: readonly AnyService[], rows: Rows): FeedRow[] {
+  const list: FeedRow[] = [];
+  for (const service of services) {
+    for (const name of [...service.streams.keys()].sort(byName)) {
+      const stream = service.streams.get(name);
+      // A stream without its own `kinds` holds its service's list itself.
+      if (stream?.access === undefined || stream.kinds === service.kinds) {
+        continue;
+      }
+      const rowService = feedRowService(service, stream, rows);
+      for (const variant of variantsOf(rows, rowService)) {
+        list.push({
+          key: keyOf(`${service.name}.${name}`, variant),
+          service: service.name,
+          stream: name,
+          scoped: stream.scoped,
+          rowService,
+          variant,
+        });
+      }
+    }
+  }
+  return list;
+}
+
 /** Throws when `rows` names no row of a service a row of the matrix is about, listing every such service. */
 function checkRowsCover(plan: Plan, rows: Rows): void {
   const needs = new Map<string, Set<string>>();
@@ -287,6 +352,9 @@ function checkRowsCover(plan: Plan, rows: Rows): void {
   for (const row of plan.scopes) {
     need(row.anchor, `qd:col:sub ${row.service}.${row.collection}`);
   }
+  for (const row of plan.feeds) {
+    need(row.rowService, `qd:stream:sub ${row.service}.${row.stream}`);
+  }
   if (needs.size > 0) {
     const missing = [...needs].map(([service, what]) => `${service} (for ${[...what].join(", ")})`);
     fail(
@@ -295,7 +363,7 @@ function checkRowsCover(plan: Plan, rows: Rows): void {
   }
 }
 
-/** Every row of the matrix: the methods of `services` but those excluded, their subscribes and scopes. */
+/** Every row of the matrix: the methods of `services` but those excluded, their subscribes, scopes and feeds. */
 export function planOf(
   services: readonly AnyService[],
   excluded: ReadonlySet<string>,
@@ -305,6 +373,7 @@ export function planOf(
   const plan: Plan = {
     subscribes: subscribeRows(services, rows),
     scopes: scopeRows(services, rows),
+    feeds: streamRows(services, rows),
     queries: methods.filter((row) => row.method.kind === "query"),
     mutations: methods.filter((row) => row.method.kind === "mutation"),
     excluded: [...excluded].sort(byName),

@@ -16,6 +16,7 @@ import type { Registry } from "../registry";
 import { modelKey, storageOf, type StorageAdapter } from "../storage";
 import {
   combineSinks,
+  createLateWatch,
   inRevisionOrder,
   type FlushObserver,
   type FlushRevisions,
@@ -59,6 +60,8 @@ export interface Tracking {
    * (the admin kit's `onCommitted`). Rejects with what `fn` throws.
    */
   readonly runDetached: (fn: () => unknown) => Promise<unknown>;
+  /** Ends the log's timer about late live updates (`../uow/lateWatch.ts`): the server closed. */
+  readonly stopLateWatch: () => void;
 }
 
 function sinksOf(option: TrackingOptions["flushSink"]): readonly FlushSink[] {
@@ -116,16 +119,21 @@ export function storageFor(options: TrackingOptions, db: unknown): StorageAdapte
  * `createServer`'s grants refresh, the entity frames, the collection deltas,
  * the change topics), so nothing a flush revokes gets its frames, and the
  * app's sinks after them read access afresh. `revisions` hand flushes the
- * cluster's shared revisions when the server is behind a counter, and
- * `observe` is told of every flush once it ended.
+ * cluster's shared revisions when the server is behind a counter, `observe`
+ * is told of every flush once it ended, and live updates that leave more than
+ * `slowMs` after their write are late.
  */
 export function resolveTracking(
   options: TrackingOptions,
   registry: Registry,
   db: unknown,
   logger: Logger,
-  framework: readonly (FlushSink | undefined)[] = [],
-  parts: { readonly revisions?: FlushRevisions; readonly observe?: FlushObserver } = {},
+  framework: readonly (FlushSink | undefined)[],
+  parts: {
+    readonly revisions?: FlushRevisions;
+    readonly observe?: FlushObserver;
+    readonly slowMs: number;
+  },
 ): Tracking {
   const storage = storageFor(options, db);
   const unitOfWork = options.unitOfWork ?? storage?.unitOfWork ?? untrackedUnitOfWork;
@@ -135,10 +143,12 @@ export function resolveTracking(
     unitOfWork.touch?.(model, rows, touchOptions);
   };
   const own = framework.filter((sink): sink is FlushSink => sink !== undefined);
+  const watch = createLateWatch(logger, parts.slowMs);
   const flushSink = inRevisionOrder(
     combineSinks([...own, ...sinksOf(options.flushSink)], logger),
     parts.revisions,
     parts.observe,
+    watch,
   );
   const runDetached = async (fn: () => unknown): Promise<unknown> => {
     const unit = unitOfWork.begin({
@@ -154,5 +164,5 @@ export function resolveTracking(
       await unit.flush();
     }
   };
-  return { storage, unitOfWork, flushSink, touch, runDetached };
+  return { storage, unitOfWork, flushSink, touch, runDetached, stopLateWatch: watch.stop };
 }

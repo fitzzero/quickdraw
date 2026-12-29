@@ -3,15 +3,18 @@
 // node says it reloaded them, and when a socket of theirs connects while they
 // change (`grants.ts`). Reads overlap, and may finish in another order than
 // they began in. A read holds what was stored when it began or later, and each
-// change this node hears of begins one, so the last of those is new enough:
+// change this node hears of begins one while a socket of the user is here or a
+// read of theirs is out, so the last of those is new enough:
 //
 // - it sets the grants, and so does a read that began after it;
 // - one that began before it and finishes while it is still out, or after it
 //   failed, may be out of date: it takes grants away at once, and gives none;
 // - one that finishes after a later one did changes nothing.
 //
-// A connecting socket's second read follows a change that has a read of its
-// own, so it holds that one back neither while it is out nor when it failed.
+// A connecting socket's second read is no change. It holds back the read of
+// the change it follows neither while it is out nor when it failed. That change
+// has none when another node's message found nobody here: the second read is
+// the only one then, and sets the grants.
 //
 // A user with no read out takes no memory.
 
@@ -34,8 +37,6 @@ export interface GrantRead {
   done(grants: ServiceGrants): FinishedRead;
   /** The read failed. */
   failed(): void;
-  /** True when another read of the user was out as this one began, or since. */
-  overlapped(): boolean;
 }
 
 /** The reads of users' grants on one node. */
@@ -86,7 +87,6 @@ export function createGrantReads(): GrantReads {
         return { may: turn >= reads.change ? "set" : "lower", grants };
       },
       failed: end,
-      overlapped: () => reads.begun > 1,
     };
   };
   return Object.freeze({

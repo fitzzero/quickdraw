@@ -10,13 +10,17 @@
 //   lane. Ported from 4.1's batcher
 //   (4.1 `src/client/QuickdrawProvider.tsx:84-163`), which sent no
 //   revisions and one event per service.
+// - An answer is taken for the holding that asked. A row let go of and held
+//   again asks anew, and an answer that was still on its way for the holding
+//   before says nothing about it.
 // - Replies and frames apply by revision (`entities.ts`), and each one's
 //   revision is reported to the overlay store, which ends optimistic layers.
 // - A batch refused with `RATE_LIMITED` is sent again once the
 //   subscription backoff ends; one that got no answer is sent again after
 //   5 s while the socket is up, and on the next connect otherwise. Any other
-//   refusal is shown on each row and stands until the next connect. Those
-//   waits end when the connection closes or no row is held any more.
+//   refusal is shown on each row and stands until the next connect, or
+//   until somebody asks for the row again (`refresh`). Those waits end when
+//   the connection closes or no row is held any more.
 // - Every connect asks for every held row again with the revision held, so
 //   an unchanged row is answered "not modified" and keeps its data.
 // - A different user on the connection (`forget`) drops every row and asks
@@ -51,11 +55,19 @@ import {
   type Outcome,
 } from "./host";
 import { createRegistry, type Registry } from "./registry";
+import { answeredOrGone, createWaits, type Waits } from "./waits";
 
 /** The live entities of one connection and cache. */
 export interface EntityStore {
   /** Holds rows `ids` of `service` for one user of them; returns the release. */
   subscribe(service: string, ids: readonly string[]): () => void;
+  /**
+   * Asks for held row `id` of `service` again, with the revision held; what
+   * the row shows stays until the answer. Resolves once a request sent after
+   * this call was answered, whatever the answer, or none will be: nobody holds
+   * the row, or no connection is coming (`answeredOrGone`).
+   */
+  refresh(service: string, id: string): Promise<void>;
   /** A `qd:e` frame arrived. */
   receive(frame: unknown): void;
   /** The server ended the subscription to a row (`qd:revoked`). */
@@ -74,6 +86,8 @@ export interface EntityStore {
 interface Row {
   readonly service: string;
   readonly id: string;
+  /** Who waits for an answer about it (`refresh`), by the number of the batch that asked. */
+  readonly waits: Waits;
 }
 
 interface State {
@@ -86,15 +100,19 @@ interface State {
   scheduled: boolean;
   /** Raised by `forget`: answers to batches sent before are dropped. */
   epoch: number;
+  /** How many batches were sent. */
+  batches: number;
   /** The waits before batches are sent again. */
   readonly retries: Set<ReturnType<typeof setTimeout>>;
 }
 
 /** One `qd:sub` batch in flight. */
 interface Batch {
-  readonly service: string;
-  readonly ids: readonly string[];
+  /** The rows it asked for, in request order. */
+  readonly rows: readonly Row[];
   readonly epoch: number;
+  /** Its number: the store's batches are counted from 1. */
+  readonly turn: number;
   /** The overlay clock when it was sent. */
   readonly readAt: number;
 }
@@ -143,11 +161,15 @@ function heldRow(state: State, service: string, id: string): Row | undefined {
   return state.registry.get(rowKey(service, id));
 }
 
+/** True while the row is held as it was when it was asked for: held again since, it asked anew. */
+function stillHeld(state: State, row: Row): boolean {
+  return heldRow(state, row.service, row.id) === row;
+}
+
 /** Shows `error` on every held row of the batch; their rows stay. */
 function refuse(state: State, batch: Batch, error: QuickdrawError): void {
-  for (const id of batch.ids) {
-    const row = heldRow(state, batch.service, id);
-    if (row !== undefined) {
+  for (const row of batch.rows) {
+    if (stillHeld(state, row)) {
       const before = entryOf(state, row.service, row.id);
       commit(state, row, before, { entry: failedEntity(before, error), request: false });
     }
@@ -161,9 +183,9 @@ function retry(state: State, batch: Batch, delayMs: number): void {
     if (batch.epoch !== state.epoch) {
       return;
     }
-    for (const id of batch.ids) {
-      if (heldRow(state, batch.service, id) !== undefined) {
-        want(state, batch.service, id);
+    for (const row of batch.rows) {
+      if (stillHeld(state, row)) {
+        want(state, row.service, row.id);
       }
     }
   }, delayMs);
@@ -180,9 +202,8 @@ function stopRetries(state: State): void {
 
 /** Applies each id's answer of a batch, in request order. */
 function apply(state: State, batch: Batch, results: readonly unknown[]): void {
-  batch.ids.forEach((id, position) => {
-    const row = heldRow(state, batch.service, id);
-    if (row === undefined) {
+  batch.rows.forEach((row, position) => {
+    if (!stillHeld(state, row)) {
       return;
     }
     const result = entityResultOf(results[position]);
@@ -202,19 +223,31 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
   }
   if (outcome.kind === "retry") {
     retry(state, batch, outcome.delayMs);
-  } else if (outcome.kind === "refused") {
+    return;
+  }
+  if (outcome.kind === "refused") {
     refuse(state, batch, outcome.error);
   } else if (Array.isArray(outcome.reply.r)) {
     apply(state, batch, outcome.reply.r as readonly unknown[]);
   } else {
     refuse(state, batch, malformed("qd:sub"));
   }
+  for (const row of batch.rows) {
+    row.waits.answered(batch.turn);
+  }
 }
 
-/** Sends one `qd:sub` for `ids` of `service`, with the revision held for each. */
-function send(state: State, service: string, ids: readonly string[]): void {
+/** Sends one `qd:sub` for held `rows` of `service`, with the revision held for each. */
+function send(state: State, service: string, rows: readonly Row[]): void {
+  const ids = rows.map((row) => row.id);
   const revs = ids.map((id) => heldRevision(entryOf(state, service, id)));
-  const batch: Batch = { service, ids, epoch: state.epoch, readAt: state.host.overlays.now() };
+  state.batches += 1;
+  const batch: Batch = {
+    rows,
+    epoch: state.epoch,
+    turn: state.batches,
+    readAt: state.host.overlays.now(),
+  };
   const frame = revs.some((rev) => rev !== null) ? { s: service, ids, revs } : { s: service, ids };
   request(state.host, CLIENT_EVENTS.sub, frame, (outcome) => {
     answered(state, batch, outcome);
@@ -238,7 +271,7 @@ function flush(state: State): void {
     return;
   }
   for (const [service, ids] of wanted) {
-    const held = [...ids].filter((id) => heldRow(state, service, id) !== undefined);
+    const held = [...ids].flatMap((id) => heldRow(state, service, id) ?? []);
     for (const run of chunks(held, maxSubscribeIds)) {
       send(state, service, run);
     }
@@ -267,6 +300,7 @@ export function createEntityStore(host: LiveHost): EntityStore {
       add(state.leaving, row.service, row.id);
       schedule(state);
       state.host.cache.release(entityKey(row.service, row.id));
+      row.waits.end();
       if (state.registry.held().length === 0) {
         stopRetries(state);
       }
@@ -275,12 +309,17 @@ export function createEntityStore(host: LiveHost): EntityStore {
     leaving: new Map(),
     scheduled: false,
     epoch: 0,
+    batches: 0,
     retries: new Set(),
   };
   return Object.freeze({
     subscribe(service: string, ids: readonly string[]): () => void {
       const holdings = [...new Set(ids)].map((id) => {
-        const holding = state.registry.acquire(rowKey(service, id), () => ({ service, id }));
+        const holding = state.registry.acquire(rowKey(service, id), () => ({
+          service,
+          id,
+          waits: createWaits(),
+        }));
         if (holding.isNew) {
           state.host.cache.hold(entityKey(service, id));
           want(state, service, id);
@@ -293,6 +332,15 @@ export function createEntityStore(host: LiveHost): EntityStore {
         }
       };
     },
+    async refresh(service: string, id: string): Promise<void> {
+      const row = heldRow(state, service, id);
+      if (row !== undefined) {
+        await answeredOrGone(host.connection, (done) => {
+          row.waits.after(state.batches, done);
+          want(state, service, id);
+        });
+      }
+    },
     receive: (frame: unknown) => {
       receive(state, frame);
     },
@@ -304,13 +352,13 @@ export function createEntityStore(host: LiveHost): EntityStore {
       }
     },
     resume(): void {
-      for (const row of state.registry.held()) {
+      for (const row of state.registry.settled()) {
         want(state, row.service, row.id);
       }
     },
     forget(): void {
       state.epoch += 1;
-      for (const row of state.registry.held()) {
+      for (const row of state.registry.settled()) {
         writeEntry(state.host, entityKey(row.service, row.id), EMPTY_ENTITY);
         want(state, row.service, row.id);
       }

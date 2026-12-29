@@ -209,7 +209,7 @@ export async function start(url: string, returnTo?: string): Promise<Started> {
   }
   return {
     stateCookie: `qd_oauth=${cookieValue(response, "qd_oauth")}`,
-    authorizeUrl: new URL(locationOf(response)),
+    authorizeUrl: new URL(locationOf(response), url),
   };
 }
 
@@ -218,7 +218,7 @@ export async function consent(started: Started, email: string): Promise<URL> {
   const authorize = new URL(started.authorizeUrl);
   authorize.searchParams.set("email", email);
   const response = await get(authorize.href);
-  return new URL(locationOf(response));
+  return new URL(locationOf(response), authorize);
 }
 
 /** A whole mock sign-in as `email`: the callback's response, and the session cookie it set. */
