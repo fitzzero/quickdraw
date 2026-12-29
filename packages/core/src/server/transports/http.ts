@@ -22,9 +22,9 @@
 // server.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { consoleLogger, type Logger } from "../../contract/logger";
 import { httpStatus, INTERNAL_MESSAGE, QuickdrawError, toWire } from "../../protocol/errors";
 import type { Dispatcher } from "../dispatcher";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { describeError } from "../pipeline/metrics";
 import { toCallReply, type DispatchResult } from "../pipeline/request";
 import type { Principal } from "../types";
@@ -423,7 +423,7 @@ export function createHttpRouter<P extends Principal = Principal>(
   options: HttpRouterOptions<P>,
 ): HttpRouter {
   checkGrantsSource(options.dispatcher.serviceAccessSource, options.auth?.serviceAccessSource);
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   return httpRouter(
     httpRouterSettings(options, {
       call: options.dispatcher.call,

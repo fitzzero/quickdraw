@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { Server } from "socket.io";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureLogger } from "./__tests__/fixtures";
+import { captureLogger, throwingLogger } from "./__tests__/fixtures";
 import { registerClusterTimeout } from "./cluster/acks";
 import { registerDeployment } from "./cluster/deployment";
 import { isRedisAdapterAvailable, setupRedisAdapter } from "./redis";
@@ -112,6 +112,32 @@ describe("setupRedisAdapter", () => {
         message: "Failed to set up Redis adapter",
         meta: { error: "connect ECONNREFUSED" },
       },
+    ]);
+  });
+});
+
+describe("setupRedisAdapter with a logger that throws", () => {
+  it("resolves, set up or not, and cleans up", async () => {
+    const client = {
+      connect: () => Promise.resolve(),
+      quit: () => Promise.reject(new Error("gone")),
+      duplicate: () => client,
+      on: () => client,
+    };
+    const logger = throwingLogger();
+    vi.mocked(loadRedisPeers).mockResolvedValueOnce({
+      createAdapter: () => new Server().of("/").adapter.constructor,
+      createClient: () => client,
+    });
+    const { success, cleanup } = await setupRedisAdapter(io(), { logger });
+    expect(success).toBe(true);
+    await expect(cleanup()).resolves.toBeUndefined();
+    vi.mocked(loadRedisPeers).mockRejectedValueOnce(missingPackageError());
+    expect(await setupRedisAdapter(io(), { logger })).toMatchObject({ success: false });
+    expect(logger.tried.map((message) => message.split(" ").slice(0, 4).join(" "))).toEqual([
+      "Redis adapter connected to",
+      "Error disconnecting Redis adapter",
+      "Redis adapter packages not",
     ]);
   });
 });

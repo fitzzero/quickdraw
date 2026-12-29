@@ -453,26 +453,29 @@ describe("the handler's ctx", () => {
           access: "authenticated",
           handler: ({ ctx, db: database }) => {
             seen = { ...ctx, db: database };
+            ctx.log.info("renaming");
             return taskRow();
           },
         },
       },
     });
-    const { call, logger } = setup([service]);
+    const logger = captureLogger();
+    const child = vi.fn(() => logger);
+    const { call } = setup([service], { logger: { ...logger, child } });
     await call({
       method: "rename",
       input: { id: "t1", title: "x" },
       transport: "mcp",
       requestId: "req-9",
     });
-    expect(seen).toMatchObject({
-      principal: alice,
-      transport: "mcp",
-      requestId: "req-9",
-      db,
-      log: logger,
-    });
+    expect(seen).toMatchObject({ principal: alice, transport: "mcp", requestId: "req-9", db });
     expect(seen.signal).toBeInstanceOf(AbortSignal);
+    expect(child).toHaveBeenCalledExactlyOnceWith({
+      service: "taskService",
+      method: "rename",
+      requestId: "req-9",
+    });
+    expect(logger.at("info").map((entry) => entry.message)).toEqual(["renaming"]);
   });
 
   it("adds the app's context fields, without letting them replace the framework's", async () => {

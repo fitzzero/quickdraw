@@ -16,7 +16,7 @@
  */
 
 import { randomBytes } from "crypto";
-import { consoleLogger, type Logger } from "../../contract/logger";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { developmentSignInsAllowed, nodeEnvLabel } from "./devSignIns";
 import type { GoogleUser } from "./google";
 import type { OAuthProvider } from "./oauth";
@@ -361,7 +361,7 @@ export function registerMockOAuthProvider(
   router: MockOAuthRouter,
   options: RegisterMockOAuthOptions,
 ): boolean {
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
 
   if (!isMockOAuthEnabled()) {
     if (process.env.ENABLE_MOCK_OAUTH === "true") {

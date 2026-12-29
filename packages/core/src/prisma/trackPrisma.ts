@@ -40,8 +40,8 @@
 // (`_engineConfig.inlineSchema`, `schemaText.ts`). Without it they ask the
 // database, as before: a statement Prisma refuses, which it logs as an error.
 
-import { consoleLogger, type Logger } from "../contract/logger";
 import { quietly } from "../server/devWarnings";
+import { guardLogger, type Logger } from "../server/observability/guardLogger";
 import {
   createInterestRegistry,
   createLinkRegistry,
@@ -530,7 +530,7 @@ export function trackPrisma<C extends PrismaClientLike>(
     throw new TypeError("trackPrisma: this client is tracked already; pass the untracked client");
   }
   const tracker = createWriteTracker({
-    logger: options.logger ?? consoleLogger,
+    logger: guardLogger(options.logger),
     development: options.development,
   });
   const interest = createInterestRegistry(options.interest);

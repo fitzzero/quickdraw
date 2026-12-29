@@ -1,7 +1,6 @@
 // The dispatcher's options and their defaults, resolved once into the
 // settings every pipeline stage reads.
 
-import { consoleLogger, type Logger } from "../../contract/logger";
 import {
   createDevWarnings,
   createLoopWatch,
@@ -10,6 +9,7 @@ import {
   type LoopWatch,
 } from "../devWarnings";
 import { createLive, type ChangeLogOptions, type Live } from "../emit/live";
+import { guardLogger, type Logger } from "../observability/guardLogger";
 import { guardTracing, type ServerTracing, type Tracing } from "../observability/tracing";
 import type { Registry } from "../registry";
 import {
@@ -96,7 +96,9 @@ export interface PipelineOptions extends TrackingOptions {
    * failure; a Prisma error is summarized (class, code, `meta`, frames),
    * never its message, which renders the call's values. Default: the
    * console (`consoleLogger`), which drops `debug` when `NODE_ENV` is
-   * "production"; `createConsoleLogger({ level })` names another level.
+   * "production"; `createConsoleLogger({ level })` names another level. What
+   * it throws stops nothing, and is said on the console, at most once a
+   * minute.
    */
   readonly logger?: Logger;
   /**
@@ -130,7 +132,9 @@ export interface PipelineOptions extends TrackingOptions {
   /**
    * Calls slower than this are logged at `warn`, naming the stage they were
    * in longest, in milliseconds. So is a batch of live updates that itself
-   * took longer; the batches it held up are not. Default 1,000.
+   * took longer; the batches it held up are not. While live updates leave
+   * later than this after their write for another reason, or not at all
+   * because a batch does not end, one warning a minute says so. Default 1,000.
    */
   readonly slowMs?: number;
   /**
@@ -282,7 +286,7 @@ export function resolveSettings(
 ): PipelineSettings {
   const { accessSinks, listener } = parts;
   const development = process.env.NODE_ENV !== "production";
-  const logger = options.logger ?? consoleLogger;
+  const logger = guardLogger(options.logger);
   const warnings = createDevWarnings({ logger, development, strict: strictWarningsOf(options) });
   warnDefinitions(registry, warnings);
   const storage = storageFor(options, db);
@@ -329,6 +333,7 @@ export function resolveSettings(
       {
         revisions: live.revisions,
         observe: createFlushRecorder({ logger, onFlush: options.onFlush, listener, slowMs }),
+        slowMs,
       },
     ),
     versions: options.versions ?? live.versions,

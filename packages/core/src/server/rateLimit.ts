@@ -20,10 +20,9 @@
  */
 
 import type { Server as SocketIOServer, Socket } from "socket.io";
-import type { Logger } from "../contract/logger";
-import { consoleLogger } from "../contract/logger";
 import type { Failure } from "../protocol/envelope";
 import { PROTOCOL_VERSION } from "../protocol/version";
+import { guardLogger, type Logger } from "./observability/guardLogger";
 
 /**
  * What a rate limiter counts a socket's events against: `"socket"`, one
@@ -332,9 +331,7 @@ export function applyRateLimitMiddleware<S extends Socket = Socket>(
     "keyBy" | "keyGenerator" | "onRateLimitExceeded" | "logger" | "ackPayload"
   > = {},
 ): void {
-  const logger =
-    options.logger?.child({ service: "RateLimiter" }) ??
-    consoleLogger.child({ service: "RateLimiter" });
+  const logger = guardLogger(options.logger).child({ service: "RateLimiter" });
 
   const keyGenerator = rateLimitKeyOf(options);
   const onRateLimitExceeded =

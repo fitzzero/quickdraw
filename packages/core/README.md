@@ -5023,6 +5023,14 @@ names and codes of its `meta` (never a value, nor the database's own text,
 which quotes the row), the reason a validation error gives, and its stack
 frames: its message renders the call, values included.
 
+A logger that throws stops nothing. Winston's does when a `printf` format
+stumbles over one entry, and a server logs in many places where an error would
+end the process. So quickdraw guards your logger wherever it takes one: the
+entry is lost, the server goes on, and the console says so, at most once a
+minute (`category: "quickdraw.logger"`). `ctx.log` is a child of your logger,
+guarded too: `debug`, `info`, `warn`, `error` and `child` never throw. All else
+your logger has, such as Winston's `http` or pino's `level`, is there as it is.
+
 `createServer({ callStats: true })` says what is slow from the log alone.
 Slow calls are logged one by one and fast ones are not, so a log holds no
 method's p50 or p95. With the option on, the server counts every call in
@@ -5254,8 +5262,20 @@ for each batch once its frames were sent: `requestId`, the `service` and
 sending every frame). A long `waitMs` points at another batch: the one with
 the long `runMs` before it. So a batch whose `runMs` passes `slowMs` logs one
 warning (`category: "quickdraw.flush"`), with or without the hook, and the
-batches it held up log none. When waits pass `slowMs` and no batch was slow,
-because there are too many of them, one warning says that.
+batches it held up log none.
+
+Live updates also come late when more batches come than can leave, and they
+stop when one never ends, because one of its queries hangs for example. While
+they leave more than `slowMs` after their write, `waitMs` and `runMs` together,
+one warning a minute says so, for as long as it lasts: how late they came, how
+many batches, and which one took the longest. A batch that doesn't end is named
+within a minute, once another one waits behind it, and once a minute from then
+on:
+
+```
+Live updates came up to 4900 ms late (214 batches), because they leave one batch at a time. The longest batch: taskService.rename took 90 ms for 1 row
+The live updates of taskService.rename took 20000 ms for 1 row so far and have not ended, and 3 batches wait behind them: no live update leaves until they end. Look for a query that hangs
+```
 
 The hook may write to the database, in `qd.run` like any job. What it writes
 is a batch too: it leaves in its turn, counts in the statistics, and gets the

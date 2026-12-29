@@ -11,6 +11,8 @@
 // a time for the whole server (`../uow/flush.ts`), so no call's record holds
 // their time. Each batch has a record of its own, handed to `onFlush`, and a
 // slow one is logged at `warn`: that one alone, not every batch it held up.
+// Updates that come late for another reason, and a batch that never ends, are
+// `../uow/lateWatch.ts`'s to log.
 //
 // The server's own statistics (`../observability/callStats.ts`) hear of
 // every record first (`RecordListener`), apart from the app's hooks: a batch
@@ -292,57 +294,36 @@ export interface FlushRecorderOptions {
   readonly slowMs: number;
 }
 
-/**
- * Warns about each batch that itself took longer than `slowMs`, by name. The
- * ones it held up get no warning: they did nothing, and there may be a
- * hundred. A wait that passes `slowMs` with no slow batch to explain it is
- * warned about once, until batches wait less than half of it again.
- */
-function createBatchWarnings(logger: Logger, slowMs: number): (record: FlushRecord) => void {
-  /** Batches wait long, and the log says why. */
-  let explained = false;
-  return (record) => {
-    const { service, method, rows, waitMs, runMs } = record;
-    if (runMs > slowMs) {
-      explained = true;
-      const writer = service === undefined ? "a write outside any call" : `${service}.${method}`;
-      logger.warn(
-        `The live updates of ${writer} took ${Math.round(runMs)} ms for ` +
-          `${rows} ${rows === 1 ? "row" : "rows"}, and every batch behind them waited`,
-        { category: "quickdraw.flush", ...record },
-      );
-    } else if (waitMs > slowMs && !explained) {
-      explained = true;
-      logger.warn(
-        `Live updates wait ${Math.round(waitMs)} ms for the batches before them, none of which ` +
-          "was slow: there are more than can leave one at a time",
-        { category: "quickdraw.flush", waitMs },
-      );
-    } else if (waitMs > 0 && waitMs < slowMs / 2) {
-      // Exactly 0 is a batch started inside another, which says nothing of the queue.
-      explained = false;
-    }
-  };
+/** A batch in a log message, by who wrote it: `taskService.rename took 1400 ms for 3 rows`. */
+export function batchOf({ service, method, rows, runMs }: FlushRecord): string {
+  const writer = service === undefined ? "a write outside any call" : `${service}.${method}`;
+  return `${writer} took ${Math.round(runMs)} ms for ${rows} ${rows === 1 ? "row" : "rows"}`;
 }
 
 /**
- * Returns the function that takes each batch's record: it warns about a slow
- * one, and hands every one to the listener, and to `onFlush` unless `own`
- * says that `onFlush` wrote the batch itself. Told of those too, a hook that
- * writes to the database would write again for each, without end.
+ * Returns the function that takes each batch's record: it warns about one
+ * that itself took longer than `slowMs`, by name (the ones it held up did
+ * nothing, and there may be a hundred), and hands every one to the listener,
+ * and to `onFlush` unless `own` says that `onFlush` wrote the batch itself.
+ * Told of those too, a hook that writes to the database would write again
+ * for each, without end.
  */
 export function createFlushRecorder(
   options: FlushRecorderOptions,
 ): (record: FlushRecord, own: boolean) => void {
   const { logger, onFlush, listener, slowMs } = options;
-  const warn = createBatchWarnings(logger, slowMs);
   const hand = safely(
     logger,
     { name: "onFlush", spared: "the live updates were", category: "quickdraw.flush" },
     onFlush,
   );
   return (record, own) => {
-    warn(record);
+    if (record.runMs > slowMs) {
+      logger.warn(`The live updates of ${batchOf(record)}, and every batch behind them waited`, {
+        category: "quickdraw.flush",
+        ...record,
+      });
+    }
     listener?.flush(record);
     if (!own) {
       hand(record);
