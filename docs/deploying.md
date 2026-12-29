@@ -57,7 +57,10 @@ names its pub/sub channels, not these keys; `setupRedisAdapter` takes it from
 
 Behind another adapter (one whose client the server cannot reach, and no
 `cluster.client`), revisions stay per process and the guarantees below about
-the counter do not hold.
+the counter do not hold: a page that opens a row or a list while another node
+writes it, after the row was read and before the page joined its room, misses
+that write until the next change or reconnect. Give `cluster.client` a client
+for the counter there.
 
 The Valkey must allow `EVAL`/`EVALSHA` with `TIME`, `GET`, `SET`, `INCRBY`
 and pub/sub. Use a single-shard instance (cluster mode disabled) or give
