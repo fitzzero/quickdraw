@@ -83,6 +83,7 @@ export function fakeConnection() {
   };
   const stateListeners = new Set<() => void>();
   const reconnectListeners = new Set<() => void>();
+  const helloListeners = new Set<(hello: HelloFrame) => void>();
   const watches = new Set<TopicWatch>();
   let joining: Promise<void> | undefined;
   let calls = 0;
@@ -107,6 +108,17 @@ export function fakeConnection() {
         reconnectListeners.delete(listener);
       };
     },
+    onHello: (listener: (hello: HelloFrame) => void) => {
+      helloListeners.add(listener);
+      queueMicrotask(() => {
+        if (state.hello !== null && helloListeners.has(listener)) {
+          listener(state.hello);
+        }
+      });
+      return () => {
+        helloListeners.delete(listener);
+      };
+    },
     watch: (watch: TopicWatch) => {
       watches.add(watch);
       return () => {
@@ -122,6 +134,9 @@ export function fakeConnection() {
     state = { ...state, ...patch };
     for (const listener of [...stateListeners]) {
       listener();
+    }
+    for (const listener of patch.hello ? [...helloListeners] : []) {
+      listener(patch.hello as HelloFrame);
     }
   };
   /** Drops the socket: unanswered frames fail as Socket.IO fails them. */
@@ -144,7 +159,7 @@ export function fakeConnection() {
 
   return {
     connection,
-    /** Changes the connection's state and tells its subscribers, as the connection does. */
+    /** Changes the connection's state and tells its subscribers, and then who waits for a hello, as the connection does. */
     setState,
     emitted,
     /** The frames of `event` the client emitted, in order. */
@@ -205,6 +220,8 @@ export function fakeConnection() {
       setState({ status: "idle", reconnecting: false });
     },
     listenerCount: (event: string): number => socket.listeners(event).length,
+    /** How many subscribe to the connection's state. */
+    subscribers: (): number => stateListeners.size,
   };
 }
 

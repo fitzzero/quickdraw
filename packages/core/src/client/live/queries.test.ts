@@ -16,7 +16,7 @@ import { liveStoreOf } from "./liveStore";
 const scores = defineContract("scoreService", {
   methods: {
     top: query({
-      input: z.object({ of: z.number() }),
+      input: z.object({ of: z.number(), teams: z.array(z.string()).optional() }),
       output: z.number(),
       watch: { service: ["score"] },
     }),
@@ -40,6 +40,7 @@ function setup() {
   const asked = (): number => fake.sent("qd:call").length;
   return {
     fake,
+    live,
     hold,
     asked,
     /** Lets `ms` pass, and what has settled run. */
@@ -79,6 +80,22 @@ describe("a held query is asked", () => {
     answer(7);
     await refreshed;
     expect(top.current()).toEqual({ data: 7, isLoading: false, error: null });
+  });
+
+  it("with the input it was held with, whatever the app does with that object after", async () => {
+    const { fake, live, asked, pass, answer } = setup();
+    // One object that is changed for each frame, as an app that draws on a canvas does.
+    const input = { of: 3, teams: ["red"] };
+    holdQuery(live, { contract: scores, method: "top", input }, () => undefined);
+    await pass();
+    answer(1);
+    await pass(300);
+    input.of = 5;
+    input.teams.push("blue");
+    fake.change();
+    await pass();
+    expect(asked()).toBe(2);
+    expect(fake.sent("qd:call")[1]?.frame.i).toEqual({ of: 3, teams: ["red"] });
   });
 
   it("only once the server tells it of changes, and again when it began to after that", async () => {
@@ -250,6 +267,21 @@ describe("a held query is asked", () => {
     expect(fake.watched()).toEqual([]);
     await pass(1);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("no more after a reconnect once it is let go of, and leaves no timer for that", async () => {
+    const { fake, hold, asked, pass, answer } = setup();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const top = hold();
+    await pass();
+    answer(1);
+    await pass(300);
+    fake.reconnect();
+    top.release();
+    await pass(1);
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(5000);
+    expect(asked()).toBe(1);
   });
 
   it("anew for another user, who is shown nothing of a query let go of the moment before", async () => {

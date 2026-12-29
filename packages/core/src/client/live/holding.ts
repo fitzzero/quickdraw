@@ -46,8 +46,9 @@ export interface Refreshable {
   /**
    * Asks the server for it again, after a failure for example. What is shown
    * stays until the answer. Resolves once a request sent after this call was
-   * answered, it is let go, or the connection closes; it never rejects, since
-   * what is shown says how that went.
+   * answered, or none will be: it is let go, the connection is closed, or the
+   * server ended the session or refused it. A lost connection that is coming
+   * back is waited for. It never rejects: what is shown says how that went.
    */
   refresh(): Promise<void>;
 }
@@ -116,7 +117,10 @@ export interface ScopeActions {
   loadMore(): Promise<void>;
   /** Loads the items of members `ids` (at most 200 per request). Rejects with the server's refusal. */
   loadItems(ids: readonly string[]): Promise<void>;
-  /** Loads the scope again from scratch. */
+  /**
+   * Loads the scope again from scratch. Resolves once that is answered, or
+   * will not be, as a row's and a query's does ({@link Refreshable}).
+   */
   refresh(): Promise<void>;
 }
 
@@ -164,8 +168,10 @@ export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Re
    * Asks again, for whoever presses "Try again": once the question on its
    * way is answered, if there is one. The last answer stays meanwhile; with
    * none to show, the query is loading again. Resolves once a question sent
-   * after this call was answered, the query is let go, or the connection
-   * closes; it never rejects, since the snapshot shows a failure.
+   * after this call was answered, or none will be: the query is let go, the
+   * connection is closed, or the server ended the session or refused it. A
+   * lost connection that is coming back is waited for. It never rejects: the
+   * snapshot shows a failure.
    */
   refresh(): Promise<void>;
 }

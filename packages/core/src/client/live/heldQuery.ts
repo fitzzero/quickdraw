@@ -21,13 +21,20 @@
 import { failureOf, shouldRetry } from "../call";
 import type { QuickdrawConnection } from "../connection";
 import type { MethodTarget } from "../members";
-import { askAfterReconnect, createPace, type Pace, type Timer } from "../pacing";
+import {
+  RECONNECT_JITTER_MS,
+  askAfterReconnect,
+  createPace,
+  stopTimers,
+  type Pace,
+  type Timer,
+} from "../pacing";
 import { queriesHelloIn, readQuery } from "../queryRead";
 import { shareAnswer } from "../share";
 import { notifyEach } from "../watch";
 import { readAfterJoin, topicOf, watchTopic, watchedModelsOf } from "../watching";
 import { UNREAD, type QueryEntry } from "./queryEntry";
-import { createWaits, type Waits } from "./waits";
+import { answeredOrGone, createWaits, type Waits } from "./waits";
 
 /** How long after an `INTERNAL` a read is tried once more: TanStack's first `retryDelay`. */
 const RETRY_DELAY_MS = 1000;
@@ -51,18 +58,16 @@ export interface HeldQuery {
   listen(changed: () => void): () => void;
   /** Reads it by its pace, or once queries may run. */
   ask(): void;
-  /** Asks for it; resolves once a read sent after the call is answered, or none will be. */
+  /** Asks for it; resolves once a read sent after the call is answered, or none will be (`answeredOrGone`). */
   refresh(): Promise<void>;
   /** Asks for it if it is due: queries may run again. */
   resume(): void;
-  /** The connection is back: asks for it within `jitterMs`, unless it is read by then. */
-  reconnected(jitterMs: number, delayed: Set<Timer>): void;
+  /** The connection is back: asks for it within 2 s, unless it is read by then. */
+  reconnected(): void;
   /** Ends the read in flight and what is owed: it is due. */
   suspend(): void;
   /** Another user acts on the connection: takes its answer away, and it is due. */
   forget(): void;
-  /** The connection closed: it is due, and nobody waits for an answer. */
-  stop(): void;
   /** Nobody holds it any more. */
   close(): void;
 }
@@ -72,6 +77,8 @@ interface State extends QuerySource {
   readonly pace: Pace;
   readonly waits: Waits;
   readonly listeners: Set<() => void>;
+  /** The delays before it is read after a reconnect. */
+  readonly delayed: Set<Timer>;
   entry: QueryEntry;
   /** The read in flight. */
   reading: AbortController | undefined;
@@ -190,6 +197,7 @@ function suspend(state: State): void {
   state.reading = undefined;
   reading?.abort();
   state.pace.stop();
+  stopTimers(state.delayed);
   state.due = true;
 }
 
@@ -207,6 +215,7 @@ export function openQuery(source: QuerySource): HeldQuery {
     }),
     waits: createWaits(),
     listeners: new Set(),
+    delayed: new Set(),
     entry: UNREAD,
     reading: undefined,
     due: false,
@@ -232,23 +241,23 @@ export function openQuery(source: QuerySource): HeldQuery {
       };
     },
     ask: askNow,
-    refresh(): Promise<void> {
-      const answered = state.waits.after(state.turn);
-      askNow();
-      return answered;
-    },
+    refresh: () =>
+      answeredOrGone(connection, (done) => {
+        state.waits.after(state.turn, done);
+        askNow();
+      }),
     resume(): void {
       if (state.due) {
         askNow();
       }
     },
-    reconnected(jitterMs: number, delayed: Set<Timer>): void {
+    reconnected(): void {
       const query = {
         reading: () => state.reading !== undefined,
         answeredAt: () => state.answeredAt,
         ask: askNow,
       };
-      askAfterReconnect(query, jitterMs, delayed);
+      askAfterReconnect(query, RECONNECT_JITTER_MS, state.delayed);
     },
     suspend: () => {
       suspend(state);
@@ -256,10 +265,6 @@ export function openQuery(source: QuerySource): HeldQuery {
     forget(): void {
       suspend(state);
       show(state, UNREAD);
-    },
-    stop(): void {
-      suspend(state);
-      state.waits.end();
     },
     close(): void {
       state.closed = true;

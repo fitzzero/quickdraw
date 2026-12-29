@@ -367,6 +367,32 @@ describe("a held query", () => {
   });
 });
 
+describe("refresh() without a connection", () => {
+  it("resolves for a row, a scope and a query when the server ends the session, and after that", async () => {
+    const { app, board, onRead } = await start();
+    const live = lives.as(app, board.ada);
+    const { held } = holdNotes(live);
+    const row = core.holdEntity(live, { contract: taskContract, id: board.t1 }, () => undefined);
+    const scope = core.holdCollection(
+      live,
+      { contract: taskContract, collection: "board", scope: board.p1 },
+      () => undefined,
+    );
+    const all = [row, scope, held];
+    await Promise.all(all.map(async (each) => await each.refresh()));
+    expect(all.map((each) => each.current().isLoading)).toEqual([false, false, false]);
+    onRead(() => deferred<Notes>().promise);
+    const waiting = held.refresh();
+    app.server.io.disconnectSockets();
+    // Whoever shows a spinner until then takes it down, and "Try again" ends at once.
+    await waiting;
+    expect(live.connection.getState().status).toBe("disconnected");
+    await Promise.all(all.map(async (each) => await each.refresh()));
+    live.connection.close();
+    await Promise.all(all.map(async (each) => await each.refresh()));
+  });
+});
+
 describe("refresh() of a held row", () => {
   it("asks for a row again that was refused, and says when it is answered", async () => {
     const { app, board, write } = await start();

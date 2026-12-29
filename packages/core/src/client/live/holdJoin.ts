@@ -15,7 +15,7 @@ import type { MethodName, OutputOf } from "../../contract/infer";
 import { callData } from "../call";
 import { targetOf, type MethodInput } from "../callMethod";
 import { shownJoin, startJoins, type JoinSnapshot, type JoinState } from "../joins";
-import { hashKey } from "../keys";
+import { copyOf, hashKey } from "../keys";
 import { holdingOf, type Holding } from "./holding";
 import type { LiveStore } from "./liveStore";
 import { unlessSame } from "./same";
@@ -68,7 +68,9 @@ export function holdJoin<C extends AnyContract, M extends MethodName<C>>(
 ): JoinHolding<OutputOf<C, M>> {
   type Output = OutputOf<C, M>;
   const { connection } = store;
-  const { input, onJoined } = target;
+  const { onJoined } = target;
+  // Every later connection joins with it, whatever the app does with its object meanwhile.
+  const input = copyOf(target.input);
   const { service, method, kind } = targetOf("holdJoin", target.contract, target.method);
   const key = hashKey([input]);
   let state: JoinState<Output> | undefined;

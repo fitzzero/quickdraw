@@ -109,3 +109,19 @@ export function hashKey(key: readonly unknown[]): string {
       : value,
   );
 }
+
+/**
+ * A copy of `input`, for whoever sends it again later: what the caller does
+ * with its object after changes no field of it. Lists and plain objects are
+ * copied, and anything else (a `Date`, bytes) is taken as it is.
+ */
+export function copyOf<Input>(input: Input): Input {
+  if (Array.isArray(input)) {
+    return input.map(copyOf) as Input;
+  }
+  return isPlainObject(input)
+    ? (Object.fromEntries(
+        Object.entries(input).map(([field, value]) => [field, copyOf(value)]),
+      ) as Input)
+    : input;
+}

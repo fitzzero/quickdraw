@@ -52,7 +52,7 @@ import {
   type Outcome,
 } from "./host";
 import { createRegistry, type Registry } from "./registry";
-import { createWaits, type Waits } from "./waits";
+import { answeredOrGone, createWaits, type Waits } from "./waits";
 
 /** The live entities of one connection and cache. */
 export interface EntityStore {
@@ -61,7 +61,8 @@ export interface EntityStore {
   /**
    * Asks for held row `id` of `service` again, with the revision held; what
    * the row shows stays until the answer. Resolves once a request sent after
-   * this call was answered, whatever the answer, or nobody holds the row.
+   * this call was answered, whatever the answer, or none will be: nobody holds
+   * the row, or no connection is coming (`answeredOrGone`).
    */
   refresh(service: string, id: string): Promise<void>;
   /** A `qd:e` frame arrived. */
@@ -328,8 +329,10 @@ export function createEntityStore(host: LiveHost): EntityStore {
     async refresh(service: string, id: string): Promise<void> {
       const row = heldRow(state, service, id);
       if (row !== undefined) {
-        want(state, service, id);
-        await row.waits.after(state.batches);
+        await answeredOrGone(host.connection, (done) => {
+          row.waits.after(state.batches, done);
+          want(state, service, id);
+        });
       }
     },
     receive: (frame: unknown) => {
@@ -356,9 +359,6 @@ export function createEntityStore(host: LiveHost): EntityStore {
     },
     stop(): void {
       stopRetries(state);
-      for (const row of state.registry.settled()) {
-        row.waits.end();
-      }
     },
     size: () => state.registry.held().length,
   });

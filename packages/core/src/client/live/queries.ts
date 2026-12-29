@@ -19,9 +19,8 @@
 // React-free, and TanStack-free.
 
 import { onAccessChange } from "../accessChanges";
-import { hashKey, methodKey } from "../keys";
+import { copyOf, hashKey, methodKey } from "../keys";
 import type { MethodTarget } from "../members";
-import { RECONNECT_JITTER_MS, stopTimers, type Timer } from "../pacing";
 import { queriesHelloIn } from "../queryRead";
 import { openQuery, type HeldQuery } from "./heldQuery";
 import { liveOverlaysOf, liveSessionOf, type LiveStore } from "./liveStore";
@@ -36,8 +35,6 @@ export interface QueryStore {
 /** Follows `store`'s connection for the queries of `registry`. */
 function follow(store: LiveStore, registry: Registry<HeldQuery>): void {
   const { connection } = store;
-  /** The delays of the reads after a reconnect. */
-  const delayed = new Set<Timer>();
   liveSessionOf(store).onHello(({ switched }) => {
     for (const query of switched ? registry.settled() : []) {
       query.forget();
@@ -45,16 +42,10 @@ function follow(store: LiveStore, registry: Registry<HeldQuery>): void {
   });
   connection.subscribe(() => {
     const state = connection.getState();
-    const closed = state.status === "idle";
-    if (closed || state.hello === null) {
+    if (state.status === "idle" || state.hello === null) {
       // Closed, or awaiting the hello of new credentials: what is on its way answers nobody.
-      stopTimers(delayed);
       for (const query of registry.settled()) {
-        if (closed) {
-          query.stop();
-        } else {
-          query.suspend();
-        }
+        query.suspend();
       }
     }
     for (const query of queriesHelloIn(state) === null ? [] : registry.settled()) {
@@ -63,7 +54,7 @@ function follow(store: LiveStore, registry: Registry<HeldQuery>): void {
   });
   connection.onReconnect(() => {
     for (const query of registry.settled()) {
-      query.reconnected(RECONNECT_JITTER_MS, delayed);
+      query.reconnected();
     }
   });
   onAccessChange(connection, (service) => {
@@ -85,7 +76,10 @@ function createQueryStore(store: LiveStore): QueryStore {
   return Object.freeze({
     hold(target: MethodTarget, input: unknown): Holding<HeldQuery> {
       const key = hashKey(methodKey(target.service, target.method, input));
-      return registry.acquire(key, () => openQuery({ connection, target, input, key, now }));
+      return registry.acquire(key, () =>
+        // Each later question is for it, whatever the app does with its object meanwhile.
+        openQuery({ connection, target, input: copyOf(input), key, now }),
+      );
     },
   });
 }
