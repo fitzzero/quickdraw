@@ -6,13 +6,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { z } from "zod";
 import { defineContract, entityRoom, nullable, query, type EntityFrame } from "../../index";
 import { createHarness, pauseNext, type Harness } from "../../prisma/__tests__/harness";
-import { createTestApp, type TestApp } from "../../testing/index";
+import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { deferred } from "../__tests__/fixtures";
 import { as, seedBoard, type Board } from "../access/__tests__/board";
 import { inherit, MAX_ENTITY_IDS_PER_SOCKET, type Principal, type StorageAdapter } from "../index";
 import { versionTime } from "../rev";
 import {
   cardService,
+  defineOpenTaskService,
   defineTaskService,
   projectContract,
   projectService,
@@ -57,7 +58,7 @@ async function start(
   const recorded = recordingStorage(h.storage);
   const { changeLog, ...task } = options;
   const app = await createTestApp({
-    services: [projectService, defineTaskService(task), cardService],
+    services: [projectService, defineTaskService(task), defineOpenTaskService(task), cardService],
     db: h.db,
     storage: recorded.storage,
     ...(changeLog === undefined ? {} : { changeLog }),
@@ -531,17 +532,23 @@ describe("statements", () => {
   it("counts the statements of a subscribe batch", async () => {
     const { app, reads } = await start({ versionColumn: "updatedAt" });
     const { connection } = await connect(app, as(board.cy));
-    reads.length = 0;
-    const first = (await sub(connection, "taskService", [board.t1, board.t2])) as {
-      r: [{ rev: number }];
-    };
-    // Task rows (projectId), project rows (acl, owner), memberships, then the one row read.
-    expect(reads.map((read) => read.model)).toEqual(["task", "project", "projectMember", "task"]);
-    reads.length = 0;
-    await sub(connection, "taskService", [board.t1], [first.r[0].rev]);
-    // The same access reads, then one narrow read of the version column, and no row read.
-    expect(reads.map((read) => read.model)).toEqual(["task", "project", "projectMember", "task"]);
-    expect(reads.at(-1)?.args.select).toEqual({ id: true, updatedAt: true });
+    for (const service of ["openTaskService", "taskService"]) {
+      reads.length = 0;
+      const first = (await sub(connection, service, [board.t1, board.t2])) as {
+        r: [{ rev: number }];
+      };
+      // Task rows (projectId), project rows (acl, owner), memberships, then the one row read.
+      const models = ["task", "project", "projectMember", "task"];
+      expect(reads.map((read) => read.model)).toEqual(models);
+      const whole = reads.at(-1)?.args.select;
+      reads.length = 0;
+      await sub(connection, service, [board.t1], [first.r[0].rev]);
+      // The same access reads, then one narrow read of the version column and no row read, or,
+      // when the row's fields depend on the level, the row alone.
+      expect(reads.map((read) => read.model)).toEqual(models);
+      const narrow = { id: true, updatedAt: true };
+      expect(reads.at(-1)?.args.select).toEqual(service === "openTaskService" ? narrow : whole);
+    }
   });
 });
 
@@ -549,17 +556,19 @@ describe("not modified", () => {
   it("answers a held revision from the change log, until a flush touches the row", async () => {
     const { app } = await start();
     const { connection } = await connect(app, as(board.ada));
-    const first = (await sub(connection, "taskService", [board.t1])) as { r: [{ rev: number }] };
+    const first = (await sub(connection, "openTaskService", [board.t1])) as {
+      r: [{ rev: number }];
+    };
     const held = first.r[0].rev;
-    expect(await sub(connection, "taskService", [board.t1], [held])).toEqual({
+    expect(await sub(connection, "openTaskService", [board.t1], [held])).toEqual({
       ok: true,
       r: [{ ok: true, nm: true, rev: expect.any(Number) }],
     });
-    expect(await sub(connection, "taskService", [board.t1], [held - 60_000])).toMatchObject({
+    expect(await sub(connection, "openTaskService", [board.t1], [held - 60_000])).toMatchObject({
       r: [{ ok: true, d: { id: board.t1 } }],
     });
     await app.as(as(board.ada)).taskService.rename({ id: board.t1, title: "Changed" });
-    expect(await sub(connection, "taskService", [board.t1], [held])).toMatchObject({
+    expect(await sub(connection, "openTaskService", [board.t1], [held])).toMatchObject({
       r: [{ ok: true, d: { title: "Changed" } }],
     });
   });
@@ -567,7 +576,7 @@ describe("not modified", () => {
   it("sends a write that sets a value back after a concurrent change, and never answers its holder nm", async () => {
     const { app } = await start();
     const { connection, frames } = await connect(app, as(board.cy));
-    const first = (await sub(connection, "taskService", [board.t1])) as {
+    const first = (await sub(connection, "openTaskService", [board.t1])) as {
       r: [{ rev: number; d: { status: string } }];
     };
     expect(first.r[0].d.status).toBe("open");
@@ -597,11 +606,11 @@ describe("not modified", () => {
     const [done, open] = frames.entity;
     const again = await connect(app, as(board.cy));
     expect(
-      await sub(again.connection, "taskService", [board.t1], [open?.rev ?? null]),
+      await sub(again.connection, "openTaskService", [board.t1], [open?.rev ?? null]),
     ).toMatchObject({ r: [{ ok: true, nm: true }] });
     // A holder of the "done" frame alone is sent the row the database holds.
     expect(
-      await sub(again.connection, "taskService", [board.t1], [done?.rev ?? null]),
+      await sub(again.connection, "openTaskService", [board.t1], [done?.rev ?? null]),
     ).toMatchObject({ r: [{ ok: true, d: { status: "open" } }] });
   });
 
@@ -611,10 +620,10 @@ describe("not modified", () => {
     const row = await h.prisma.task.findUniqueOrThrow({ where: { id: board.t1 } });
     // A version column's time compares with revisions in microseconds.
     const at = row.updatedAt.getTime() * 1000;
-    expect(await sub(connection, "taskService", [board.t1], [at])).toMatchObject({
+    expect(await sub(connection, "openTaskService", [board.t1], [at])).toMatchObject({
       r: [{ ok: true, nm: true }],
     });
-    expect(await sub(connection, "taskService", [board.t1], [at - 1])).toMatchObject({
+    expect(await sub(connection, "openTaskService", [board.t1], [at - 1])).toMatchObject({
       r: [{ ok: true, d: { id: board.t1 } }],
     });
   });
@@ -623,7 +632,7 @@ describe("not modified", () => {
     const { app } = await start();
     const call = (v?: number) =>
       app.server.dispatcher.call({
-        service: "taskService",
+        service: "openTaskService",
         method: "get",
         input: { id: board.t1 },
         principal: as(board.ada),
@@ -816,12 +825,74 @@ describe("not modified", () => {
   it("gives no version without a change log or version column", async () => {
     const { app } = await start({ changeLog: false });
     const result = await app.server.dispatcher.call({
-      service: "taskService",
+      service: "openTaskService",
       method: "get",
       input: { id: board.t1 },
       principal: as(board.ada),
       transport: "internal",
     });
     expect(result).toEqual({ ok: true, data: expect.objectContaining({ id: board.t1 }) });
+  });
+});
+
+describe("a row whose fields depend on the level, asked for again", () => {
+  const roleOf = async (app: App, role: string) =>
+    await app
+      .as(as(board.ada))
+      .projectService.setRole({ projectId: board.p1, userId: board.cy, role });
+
+  it.each([
+    { from: "Admin", to: "Read", versionColumn: undefined },
+    { from: "Read", to: "Admin", versionColumn: undefined },
+    { from: "Admin", to: "Read", versionColumn: "updatedAt" },
+    { from: "Read", to: "Admin", versionColumn: "updatedAt" },
+  ] as const)(
+    "has the fields of the level it has now: $from, then $to, versions from $versionColumn",
+    async ({ from, to, versionColumn }) => {
+      const { app } = await start({ versionColumn });
+      await roleOf(app, from);
+      const { connection } = await connect(app, as(board.cy));
+      const read = (reply: unknown) => (reply as { r: [{ rev: number; d: object }] }).r[0];
+      const first = read(await sub(connection, "taskService", [board.t1]));
+      expect("notes" in first.d).toBe(from === "Admin");
+      await emitWithAck(connection.socket, "qd:unsub", { s: "taskService", ids: [board.t1] });
+      await roleOf(app, to);
+
+      const again = read(await sub(connection, "taskService", [board.t1], [first.rev]));
+      expect("notes" in again.d).toBe(to === "Admin");
+      // The same after a lost connection, with nothing said meanwhile.
+      connection.close();
+      await roleOf(app, from);
+      const back = await connect(app, as(board.cy));
+      const late = read(await sub(back.connection, "taskService", [board.t1], [again.rev]));
+      expect("notes" in late.d).toBe(from === "Admin");
+    },
+  );
+
+  it("comes whole from a query too, which gives it no version", async () => {
+    const { app } = await start();
+    const get = (v?: number) =>
+      app.server.dispatcher.call({
+        service: "taskService",
+        method: "get",
+        input: { id: board.t1 },
+        principal: as(board.cy),
+        transport: "internal",
+        ...(v === undefined ? {} : { v }),
+      });
+    await roleOf(app, "Admin");
+    expect(await get()).toEqual({ ok: true, data: expect.objectContaining({ notes: null }) });
+    await roleOf(app, "Read");
+    // Whatever version the caller names.
+    const { version } = (await app.server.dispatcher.call({
+      service: "openTaskService",
+      method: "get",
+      input: { id: board.t1 },
+      principal: as(board.cy),
+      transport: "internal",
+    })) as { version: number };
+    const now = await get(version);
+    expect(now).toEqual({ ok: true, data: expect.objectContaining({ title: "T1" }) });
+    expect(now).not.toHaveProperty("data.notes");
   });
 });

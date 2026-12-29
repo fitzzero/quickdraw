@@ -99,7 +99,7 @@ export class SubscriptionIndex {
   readonly #byService = new Map<string, Counts>();
   /** Per socket, how many rows it holds subscriptions to. */
   readonly #held = new WeakMap<QuickdrawServerSocket, number>();
-  /** The rows being read to be sent to a page again, by `anchorKey`: how many times each. */
+  /** The rows on their way to a page (sent again, or an answer), by `anchorKey`: how many times each. */
   readonly #resending = new Map<string, number>();
   /** The rows each socket has a `qd:sub` batch in flight for, by `anchorKey`. */
   readonly pending = new PendingKeys();
@@ -122,7 +122,7 @@ export class SubscriptionIndex {
     return anchors.some((anchor) => (this.#lastChanges.get(serviceOf(anchor)) ?? 0) > since);
   }
 
-  /** Notes that these rows are being read to be sent to a page again; call what it returns once they were. */
+  /** Notes that these rows are on their way to a page, sent again or as an answer; call what it returns once they went. */
   resending(service: string, ids: readonly string[]): () => void {
     const add = (by: 1 | -1): void => {
       for (const key of ids.map((id) => anchorKey(service, id))) {
@@ -140,7 +140,7 @@ export class SubscriptionIndex {
     };
   }
 
-  /** True while the row is being read to be sent to a page again: a frame that overtakes it has to be whole. */
+  /** True while the row is on its way to a page: a frame that overtakes it has to be whole. */
   isResending(service: string, id: string): boolean {
     return this.#resending.has(anchorKey(service, id));
   }

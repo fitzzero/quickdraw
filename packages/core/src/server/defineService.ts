@@ -165,7 +165,9 @@ type QueryOptions<
 > = ShareOptions<A> & {
   /**
    * The current version of this query's result for `input`. A caller that
-   * already holds it gets "not modified" instead of a fresh run.
+   * already holds it gets "not modified" instead of a fresh run, so it has to
+   * change with everything the result depends on: the caller's level on the
+   * row too, when the output has fields for some levels only.
    */
   readonly version?: (
     input: ParsedInputOf<C, M>,

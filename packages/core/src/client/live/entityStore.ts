@@ -10,6 +10,9 @@
 //   lane. Ported from 4.1's batcher
 //   (4.1 `src/client/QuickdrawProvider.tsx:84-163`), which sent no
 //   revisions and one event per service.
+// - An answer is taken for the holding that asked. A row let go of and held
+//   again asks anew, and an answer that was still on its way for the holding
+//   before says nothing about it.
 // - Replies and frames apply by revision (`entities.ts`), and each one's
 //   revision is reported to the overlay store, which ends optimistic layers.
 // - A batch refused with `RATE_LIMITED` is sent again once the
@@ -105,8 +108,8 @@ interface State {
 
 /** One `qd:sub` batch in flight. */
 interface Batch {
-  readonly service: string;
-  readonly ids: readonly string[];
+  /** The rows it asked for, in request order. */
+  readonly rows: readonly Row[];
   readonly epoch: number;
   /** Its number: the store's batches are counted from 1. */
   readonly turn: number;
@@ -158,11 +161,15 @@ function heldRow(state: State, service: string, id: string): Row | undefined {
   return state.registry.get(rowKey(service, id));
 }
 
+/** True while the row is held as it was when it was asked for: held again since, it asked anew. */
+function stillHeld(state: State, row: Row): boolean {
+  return heldRow(state, row.service, row.id) === row;
+}
+
 /** Shows `error` on every held row of the batch; their rows stay. */
 function refuse(state: State, batch: Batch, error: QuickdrawError): void {
-  for (const id of batch.ids) {
-    const row = heldRow(state, batch.service, id);
-    if (row !== undefined) {
+  for (const row of batch.rows) {
+    if (stillHeld(state, row)) {
       const before = entryOf(state, row.service, row.id);
       commit(state, row, before, { entry: failedEntity(before, error), request: false });
     }
@@ -176,9 +183,9 @@ function retry(state: State, batch: Batch, delayMs: number): void {
     if (batch.epoch !== state.epoch) {
       return;
     }
-    for (const id of batch.ids) {
-      if (heldRow(state, batch.service, id) !== undefined) {
-        want(state, batch.service, id);
+    for (const row of batch.rows) {
+      if (stillHeld(state, row)) {
+        want(state, row.service, row.id);
       }
     }
   }, delayMs);
@@ -195,9 +202,8 @@ function stopRetries(state: State): void {
 
 /** Applies each id's answer of a batch, in request order. */
 function apply(state: State, batch: Batch, results: readonly unknown[]): void {
-  batch.ids.forEach((id, position) => {
-    const row = heldRow(state, batch.service, id);
-    if (row === undefined) {
+  batch.rows.forEach((row, position) => {
+    if (!stillHeld(state, row)) {
       return;
     }
     const result = entityResultOf(results[position]);
@@ -226,18 +232,18 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
   } else {
     refuse(state, batch, malformed("qd:sub"));
   }
-  for (const id of batch.ids) {
-    heldRow(state, batch.service, id)?.waits.answered(batch.turn);
+  for (const row of batch.rows) {
+    row.waits.answered(batch.turn);
   }
 }
 
-/** Sends one `qd:sub` for `ids` of `service`, with the revision held for each. */
-function send(state: State, service: string, ids: readonly string[]): void {
+/** Sends one `qd:sub` for held `rows` of `service`, with the revision held for each. */
+function send(state: State, service: string, rows: readonly Row[]): void {
+  const ids = rows.map((row) => row.id);
   const revs = ids.map((id) => heldRevision(entryOf(state, service, id)));
   state.batches += 1;
   const batch: Batch = {
-    service,
-    ids,
+    rows,
     epoch: state.epoch,
     turn: state.batches,
     readAt: state.host.overlays.now(),
@@ -265,7 +271,7 @@ function flush(state: State): void {
     return;
   }
   for (const [service, ids] of wanted) {
-    const held = [...ids].filter((id) => heldRow(state, service, id) !== undefined);
+    const held = [...ids].flatMap((id) => heldRow(state, service, id) ?? []);
     for (const run of chunks(held, maxSubscribeIds)) {
       send(state, service, run);
     }

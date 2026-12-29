@@ -13,6 +13,7 @@ import { captureLogger, type CapturingLogger } from "../../src/server/__tests__/
 import { as, seedBoard, type Board } from "../../src/server/access/__tests__/board";
 import { createSharedCounter } from "../../src/server/cluster/counter";
 import {
+  defineOpenTaskService,
   defineTaskService,
   projectService,
   receive,
@@ -76,7 +77,11 @@ async function cluster(options: { readonly versionColumn?: "updatedAt" } = {}) {
   const node = (logger: CapturingLogger) =>
     startNode(
       createTestApp as CreateTestApp,
-      { services: [projectService, defineTaskService(options)], db: h.db, logger },
+      {
+        services: [projectService, defineTaskService(options), defineOpenTaskService(options)],
+        db: h.db,
+        logger,
+      },
       { prefix },
     );
   const a = await node(loggers.a);
@@ -163,14 +168,14 @@ describe("versionColumn behind the counter", () => {
     const { a, b, key } = await cluster({ versionColumn: "updatedAt" });
     await burst(key, 5000);
     const first = await a.app.connect(as(board.cy));
-    const read = (await sub(first, "taskService", [board.t1])) as {
+    const read = (await sub(first, "openTaskService", [board.t1])) as {
       readonly r: readonly (EntityResult & { readonly rev: number })[];
     };
     const held = read.r[0]?.rev ?? 0;
     first.close();
     // Unchanged: not modified.
     const same = await a.app.connect(as(board.cy));
-    expect(await sub(same, "taskService", [board.t1], [held])).toMatchObject({
+    expect(await sub(same, "openTaskService", [board.t1], [held])).toMatchObject({
       r: [{ ok: true, nm: true }],
     });
     same.close();
@@ -180,7 +185,7 @@ describe("versionColumn behind the counter", () => {
     );
     await createBarrier(b.app.server.io, a.app.server.io)();
     const again = await a.app.connect(as(board.cy));
-    expect(await sub(again, "taskService", [board.t1], [held])).toMatchObject({
+    expect(await sub(again, "openTaskService", [board.t1], [held])).toMatchObject({
       r: [{ ok: true, d: { title: "Changed while away" } }],
     });
   }, 30_000);

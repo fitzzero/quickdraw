@@ -812,7 +812,7 @@ describe("what overlapping changes leave as it was", () => {
     expect(bo.heard).toEqual([]);
   });
 
-  it("the row a page is to get, when it subscribes again and hears that nothing changed", async () => {
+  it("the row a page is to get, when it subscribes again meanwhile", async () => {
     const app = await serve();
     const bo = await open(app, "row");
     const row = deferred();
@@ -820,9 +820,10 @@ describe("what overlapping changes leave as it was", () => {
     const raised = role(app, "Admin")();
     await held.read("row");
     const frame = { s: "deskService", ids: [board.t1], revs: [Number.MAX_SAFE_INTEGER] };
-    expect(await emitWithAck(bo.page.socket, "qd:sub", frame)).toMatchObject({ r: [{ nm: true }] });
+    const again = emitWithAck(bo.page.socket, "qd:sub", frame) as Promise<{ r: [{ d: Row }] }>;
     row.resolve();
     await raised;
+    expect((await again).r[0].d).toHaveProperty("notes");
     await settle(bo.page);
     expect(bo.heard.map(hasNotes)).toEqual([true]);
   });

@@ -412,6 +412,30 @@ describe("refresh() without a connection", () => {
   });
 });
 
+describe("a row held over a lost connection", () => {
+  it("has the fields of the level its user has on the next one", async () => {
+    const { app, board, write } = await start();
+    const setRole = async (role: string) =>
+      await write((db) =>
+        db.projectMember.updateMany({ where: { userId: board.bo }, data: { role } }),
+      );
+    await setRole("Admin");
+    const live = lives.as(app, board.bo);
+    const row = core.holdEntity(live, { contract: taskContract, id: board.t1 }, () => undefined);
+    for (const [now, next] of [
+      ["Admin", "Read"],
+      ["Read", "Admin"],
+    ] as const) {
+      await vi.waitFor(() => expect("notes" in (row.current().data ?? {})).toBe(now === "Admin"));
+      await drop(app, live.connection);
+      await setRole(next);
+      await bringBack(live.connection);
+      await vi.waitFor(() => expect("notes" in (row.current().data ?? {})).toBe(next === "Admin"));
+    }
+    row.release();
+  });
+});
+
 describe("refresh() of a held row", () => {
   it("asks for a row again that was refused, and says when it is answered", async () => {
     const { app, board, write } = await start();

@@ -665,7 +665,9 @@ export const taskService = qd.defineService(task, {
   hide the same fields get one copy of its result, encoded once for all of
   their sockets.
   `version(input, ctx)` answers "not modified" for a query whose result the
-  caller already holds.
+  caller already holds. It has to change with everything the result depends
+  on, the caller's level on the row too when the output has `fields` for some
+  levels only.
 - Every call runs a pipeline: look up, concurrency (16 queries in flight per
   socket and 64 queued, then `RATE_LIMITED`; mutations are not queued behind
   queries), input validation, access, "not modified", sharing, the handler
@@ -1235,7 +1237,10 @@ export const taskService = qd.defineService(task, {
   method under a form that checks no row (`"public"`, `"authenticated"`,
   `{ service: L }`): it answers before the handler runs, so it would tell
   any other caller that the row exists and has not changed. Any other
-  query runs its handler.
+  query runs its handler. A service whose `fields` give some levels more than
+  others never answers it: the row is read, so whoever opens it again gets the
+  fields of the level they have now. A `qd:sub` then costs one read of all its
+  rows.
 - Revisions are microseconds since the epoch: a flush takes
   `max(Date.now() * 1000, last + 1)`. Clients compare them as numbers.
 - Behind a cluster adapter (`setupRedisAdapter`), every touched row is read
@@ -1357,8 +1362,9 @@ export const taskService = qd.defineService(task, {
   `removed`, and a change to their membership of a parent row (or a reload
   of their grants) sends `reset`, so the list loads again; a client that
   resumes the list after such a change reads a page. A change to a parent
-  row's own access columns (a project's owner or access list) reaches the
-  list only at the rows' next write or the list's next load.
+  row's own access columns (a project's owner or access list) reaches an
+  open list only at the rows' next write; whoever opens the list again, or
+  resumes it, reads a page.
 - `requires: { service: L }`, beside `anchor` or `scopeAccess`, also asks
   for a service-wide grant of at least `L` on the collection's service, as
   its methods under `{ service: L }` do: both checks must pass, and a

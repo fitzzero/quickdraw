@@ -65,6 +65,19 @@ places of that change in an app, or makes the edit.
   `new URL(location, apiUrl)`. What a real provider is told (`redirect_uri`), the
   redirects to the app's pages, the allowed origins and the cookies are as
   before. (note: mock-sign-in-path)
+- **A row that a page opens again has the fields of the level it has now.** That
+  holds after a lost connection too, on one server and in a cluster, for
+  `useEntity`, `holdEntity` and a query that returns one row. A service whose
+  contract gives some levels more `fields` than others sends the row whole each
+  time and doesn't answer "not modified": a page that opens its rows again costs
+  one read of all of them together. Its queries' answers have no `v`. A service
+  whose levels all see the same fields answers as before. A person's own list
+  (`scopeAccess: "self"`) that is opened again after a change to who may read a
+  parent row, a project's owner for example, loads a page. A test that expects
+  `nm: true` or a `v` from a service with such `fields` has to expect the row. A
+  query's own `version(input, ctx)` is asked as before: when its output has such
+  fields, it has to change with the caller's level too. (note: none, it is in
+  what the server answers and not in the app's code)
 
 ### Client
 
@@ -178,6 +191,18 @@ places of that change in an app, or makes the edit.
   moment. Without an overlap a change costs the lookups it did. Only what moved
   to another parent, such as a task to another project, is looked up once more
   when access to such parents changed meanwhile.
+- **A subscribe answers with what holds when it answers.** Access that changes
+  while a row, a page of a list or a stream's computed seed is on its way counts
+  for the answer: the page gets the fields of the level it has then, or
+  `FORBIDDEN`, and enters a row's or a list's room at that level. That holds for a
+  page that asks for a row twice, or lets go of it meanwhile, and in a cluster.
+  The client takes an answer about a row only for the component or the script
+  that still holds it as it asked. A row that is written while it is on its way
+  to a page that asked goes to its subscribers whole, not as a patch.
+  A subscribe that no change overlaps costs the reads it did.
+- **A row stays in a person's own list, whichever server's check answers last.**
+  In a cluster, when somebody leaves a project and is back at once, their
+  `scopeAccess: "self"` list ends with the rows that they may see.
 
 ## [5.3.0] - 2026-12-26
 
