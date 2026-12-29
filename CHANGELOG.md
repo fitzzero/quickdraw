@@ -40,6 +40,22 @@ places of that change in an app, or makes the edit.
   for the batches before them" is gone: a log search for it has to look for
   "Live updates came up to". (note: none, a log search or an alert is not in the
   app's code)
+- **`useEntity`'s result has `refresh()`**, which asks for the row again: for a
+  "Try again" after it was refused or failed. `holdEntity`'s holding has it too.
+  What is shown stays until the answer. An app that let go of the row and held it
+  anew, or loaded the page again, no longer has to. An object that an app writes
+  out as a `UseEntityResult` or an `EntityStore`, a test's stand-in for the hook
+  for example, doesn't compile without the field: add
+  `refresh: () => Promise.resolve()`. A test that compares everything the hook
+  returns fails until it allows the field. (note: live-result-fields)
+- **A `holdCollection` snapshot has `pending`, `checking` and `refused`**, which
+  mean what they mean in `useCollection`: the ids on their way, those among them
+  whose line broke before the answer (the next load decides), and the items that
+  the server refused. These wait for `retry()` or `dismiss()`, also while nobody
+  holds the scope. An object that an app writes out as a `CollectionSnapshot` of
+  `./client` or `./client/core` doesn't compile without the three: add
+  `pending: new Set()`, `checking: new Set()` and `refused: []`. A test that
+  compares a whole snapshot fails until it allows them. (note: live-result-fields)
 
 ### Client
 
@@ -65,10 +81,6 @@ places of that change in an app, or makes the edit.
   methods. [`docs/clients.md`](docs/clients.md) has the whole list beside the
   hooks.
 
-- **`refresh()` asks for one row again**, for a "Try again" after it was refused
-  or failed. `holdEntity`'s holding and `useEntity`'s result have it, as a
-  scope's have. What is shown stays until the answer. An app that let go of the
-  row and held it anew, or loaded the page again, no longer has to.
 - **What somebody sends is there at once, also without React: `mutationOf` on
   `./client/core`.** `mutationOf(live, { contract, method, optimistic })` is a
   mutation of a live store, and sends through the same code as `useMutation`.
@@ -76,13 +88,10 @@ places of that change in an app, or makes the edit.
   output, or rejects with the `QuickdrawError`. An edit shows at once in
   `holdEntity` and in every held scope with that row, and so does what an
   `optimistic` function adds or removes; it goes back when the server refuses
-  it. A `holdCollection` snapshot has three more fields, which mean what they
-  mean in `useCollection`: `pending` (on its way), `checking` (the line broke
-  before the answer; the next load decides) and `refused`, whose items wait for
-  `retry()` or `dismiss()`, also while nobody holds the scope. So a chat
-  without React needs no list of unsent messages of its own. The types of an
-  update (`OptimisticCacheOf`, `RefusedItem` and the others) are on
-  `./client/core` too.
+  it. What becomes of an item stands in the snapshot's new `pending`, `checking`
+  and `refused` (above). So a chat without React needs no list of unsent
+  messages of its own. The types of an update (`OptimisticCacheOf`,
+  `RefusedItem` and the others) are on `./client/core` too.
 - **`callMethod(connection, { contract, method, input })` on `./client/core`**:
   one call without React, typed by the contract as `.call(input)` is in the
   typed client. A misspelled method, a wrong or missing input, or a `signal`
@@ -103,6 +112,11 @@ places of that change in an app, or makes the edit.
   starts anew for whoever signed in, with the hooks and without React.
 - **An event handler that another one took off is no longer called for the same
   event.**
+- **`refresh()` of a scope ends when no connection is coming.** After `close()`,
+  and once the server had ended the session, the promise of `useCollection`'s and
+  `holdCollection`'s `refresh()` never settled, and a spinner that waited for it
+  never stopped. It now resolves at once. While the connection is only lost, it
+  waits for the load after the reconnect, as before.
 - **A message is no longer in its list and failed at the same time.** When the
   answer to a create got lost, `retry()` sent it again with the same id, and the
   first call's row arrived before the server answered `CONFLICT`, the item stood

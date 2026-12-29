@@ -33,13 +33,18 @@ export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceF
 
 /**
  * What quickdraw exports `node` as, with the members after it: `setupRedisAdapter`,
- * `admin.contract`. `undefined` for anything that doesn't come from quickdraw.
+ * `admin.contract`. `undefined` for anything that doesn't come from quickdraw, or from
+ * those of its entries that `isFrom` picks.
  */
-export function coreName(app: UpgradeApp, node: Node | undefined): string | undefined {
+export function coreName(
+  app: UpgradeApp,
+  node: Node | undefined,
+  isFrom: (module: string) => boolean = isCore,
+): string | undefined {
   const value = plain(node);
   if (Node.isIdentifier(value)) {
     const source = importedBy(declarationOf(app, value));
-    return source !== undefined && isCore(source.module) ? source.name : undefined;
+    return source !== undefined && isFrom(source.module) ? source.name : undefined;
   }
   // In a type, `core.CallRecord` is a qualified name.
   const isMember = Node.isPropertyAccessExpression(value);
@@ -51,9 +56,9 @@ export function coreName(app: UpgradeApp, node: Node | undefined): string | unde
     : [value.getLeft(), value.getRight().getText()];
   const from = Node.isIdentifier(owner) ? wholeModule(bindingOf(owner)) : undefined;
   if (from !== undefined) {
-    return isCore(from) ? name : undefined;
+    return isFrom(from) ? name : undefined;
   }
-  const whole = coreName(app, owner);
+  const whole = coreName(app, owner, isFrom);
   return whole === undefined ? undefined : `${whole}.${name}`;
 }
 

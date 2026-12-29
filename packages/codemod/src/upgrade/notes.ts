@@ -16,6 +16,7 @@ import { connectionRecovery } from "./notes/connection-recovery";
 import { devSignInEnv } from "./notes/dev-sign-in-env";
 import { hookReturnsQuery } from "./notes/hook-returns-query";
 import { kitShareAll } from "./notes/kit-share-all";
+import { liveResultFields } from "./notes/live-result-fields";
 import { loaderReadsPrimary } from "./notes/loader-reads-primary";
 import { mcpOrigins } from "./notes/mcp-origins";
 import { mcpTextAnswers } from "./notes/mcp-text-answers";
@@ -81,5 +82,6 @@ export const NOTES: readonly UpgradeNote[] = [
   adminEditable,
   webSizeBudgets,
   callRecordStages,
+  liveResultFields,
   hookReturnsQuery,
 ];
