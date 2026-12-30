@@ -82,8 +82,8 @@
 // operation can be replaced, it is still recorded as a create that may have
 // found its row.
 //
-// The answer to a write that changes or deletes rows may get lost, and with
-// it everything the table takes from the result. So each such statement goes
+// The answer to a write may get lost, and with it everything the table takes
+// from the result. So each such statement goes
 // through `Runtime.send`, with the records that are known without an answer
 // (`tried.ts`). A read made first takes every interested column for that,
 // though the record of a write that was answered keeps only those it set: the
@@ -96,9 +96,19 @@ import type { WriteRecord } from "../server/uow/types";
 import type { WriteTracker } from "../server/uow/unitOfWork";
 import { readLinks, withLinks, type Links } from "./links";
 import { findNestedWrites } from "./nested";
-import { idOf, isRecord, pick, recordOf, type Row, type Values } from "./rows";
+import { idOf, isRecord, keysOf, pick, recordOf, rowsOf, type Row, type Values } from "./rows";
 import type { UniqueKeys } from "./schemaText";
-import { namedIds, narrowed, triedDelete, triedUpdate, type Change } from "./tried";
+import {
+  givenBy,
+  namesOfRow,
+  narrowed,
+  triedCreate,
+  triedDelete,
+  triedNew,
+  triedUpdate,
+  type Change,
+  type Target,
+} from "./tried";
 
 export { idOf };
 export type { Row };
@@ -204,23 +214,13 @@ function untrack(op: Operation, reason: string): void {
  * theirs, and reaches them.
  */
 export async function runUntracked(op: Operation, reason: string): Promise<unknown> {
-  const result = await op.query(op.args);
+  // Its rows have no records, so nobody can look for them.
+  const result = await op.runtime.send(
+    () => [],
+    () => op.query(op.args),
+  );
   untrack(op, reason);
   return result;
-}
-
-function keysOf(data: unknown): string[] {
-  if (Array.isArray(data)) {
-    return [...new Set(data.flatMap((item) => keysOf(item)))];
-  }
-  return isRecord(data) ? Object.keys(data) : [];
-}
-
-function rowsOf(result: unknown): Row[] {
-  if (Array.isArray(result)) {
-    return result.filter(isRecord);
-  }
-  return isRecord(result) ? [result] : [];
 }
 
 /** The keys of `data` Prisma writes: those whose value is not `undefined`. */
@@ -383,14 +383,16 @@ async function readBefore(
   return before;
 }
 
+/** The records of `rows`. Those of an update have the old values in `before`, and `data` has the new ones. */
 function writesOf(
   op: Operation,
   kind: WriteRecord["op"],
   rows: readonly Row[],
   fields: readonly string[],
-  before?: ReadonlyMap<string, Values>,
+  { before, data }: { before?: ReadonlyMap<string, Values> | undefined; data?: unknown } = {},
 ): WriteRecord[] {
-  const written = { ...targetOf(op), op: kind, fields };
+  const given = data === undefined ? undefined : givenBy(data);
+  const written = { ...targetOf(op), op: kind, fields, given };
   const writes: WriteRecord[] = [];
   for (const row of rows) {
     const id = idOf(row);
@@ -403,9 +405,10 @@ function writesOf(
   return writes;
 }
 
-/** The model an operation writes to, and the columns of it somebody asked for. */
-function targetOf(op: Operation) {
-  return { model: op.model, interest: op.runtime.interestOf(op.model) };
+/** The model an operation writes to, the columns of it somebody asked for, and its unique keys. */
+function targetOf(op: Operation): Target {
+  const { model, runtime } = op;
+  return { model, interest: runtime.interestOf(model), keys: runtime.keysOf(model) };
 }
 
 function record(op: Operation, writes: readonly WriteRecord[]): void {
@@ -414,9 +417,28 @@ function record(op: Operation, writes: readonly WriteRecord[]): void {
 
 async function create(op: Operation): Promise<unknown> {
   warnNested(op, op.args.data);
-  const { result, rows } = await runWidened(op);
+  return await runCreate(op);
+}
+
+/** Runs a create that returns its rows, and records them. */
+async function runCreate(op: Operation): Promise<unknown> {
+  const { result, rows } = await op.runtime.send(
+    () => triedCreates(op),
+    () => runWidened(op),
+  );
   record(op, writesOf(op, "create", rows, keysOf(op.args.data)));
   return result;
+}
+
+/** The records of the rows a create names by id. With `skipDuplicates` they may have been there before. */
+function triedCreates(op: Operation): WriteRecord[] {
+  const { data, skipDuplicates } = op.args;
+  const writes = triedCreate(targetOf(op), data);
+  return skipDuplicates === true ? writes.map(mayHaveExisted) : writes;
+}
+
+function mayHaveExisted(write: WriteRecord): WriteRecord {
+  return { ...write, mayHaveExisted: true };
 }
 
 /** The selection of a read that returns what `args` (an upsert's) would: its `select`, `include` and `omit`. */
@@ -454,14 +476,19 @@ async function upsertWithoutUpdate(op: Operation): Promise<unknown> {
     return strip(found, added);
   }
   countOwn(op, op.operation, op.args);
-  const { result, rows } = await runWidened(op);
-  // Created, unless another transaction created the row in between: then it may have existed.
-  const writes = writesOf(op, "create", rows, keysOf(op.args.create));
-  record(
-    op,
-    writes.map((write) => ({ ...write, mayHaveExisted: true as const })),
+  const { result, rows } = await op.runtime.send(
+    () => triedUpsertOfNew(op),
+    () => runWidened(op),
   );
+  // Created, unless another transaction created the row in between: then it may have existed.
+  record(op, writesOf(op, "create", rows, keysOf(op.args.create)).map(mayHaveExisted));
   return result;
+}
+
+/** The record of an upsert whose read found no row. */
+function triedUpsertOfNew(op: Operation): WriteRecord[] {
+  const { where, create: data } = op.args;
+  return triedNew(targetOf(op), where, data);
 }
 
 async function upsert(op: Operation): Promise<unknown> {
@@ -474,19 +501,21 @@ async function upsert(op: Operation): Promise<unknown> {
   const before = await readTouched(op, change, { unique: true });
   // Nothing read: the row may have existed, and been updated.
   const written = (rows: readonly Row[]): WriteRecord[] =>
-    writesOf(op, "create", rows, keysOf([op.args.create, op.args.update])).map((write) => ({
-      ...write,
-      mayHaveExisted: true as const,
-    }));
-  const tried = (): WriteRecord[] =>
-    before === undefined
-      ? written(namedIds(op.args.where).map((id) => ({ id })))
-      : triedUpdate(targetOf(op), op.args.where, change, before);
+    writesOf(op, "create", rows, keysOf([op.args.create, op.args.update])).map(mayHaveExisted);
+  const tried = (): WriteRecord[] => {
+    const target = targetOf(op);
+    if (before === undefined) {
+      return written(namesOfRow(target, op.args.where, op.args.update).map((id) => ({ id })));
+    }
+    return before.size === 0
+      ? triedUpsertOfNew(op)
+      : triedUpdate(target, op.args.where, change, before, { unique: true });
+  };
   const { result, rows } = await op.runtime.send(tried, () => runWidened(op));
   if (before === undefined) {
     record(op, written(rows));
   } else if (before.size > 0) {
-    record(op, writesOf(op, "update", rows, change.fields, narrowed(before, change.touched)));
+    record(op, updatesOf(op, rows, change, before));
   } else {
     record(op, writesOf(op, "create", rows, keysOf(op.args.create)));
   }
@@ -516,6 +545,17 @@ async function readTouched(
     : await readBefore(op, op.args.where, op.runtime.interestOf(op.model), options);
 }
 
+/** The records of the `rows` a change was made to. `before` are the ones a read found first. */
+function updatesOf(
+  op: Operation,
+  rows: readonly Row[],
+  { data, touched, fields }: Change,
+  before: ReadonlyMap<string, Values> | undefined,
+): WriteRecord[] {
+  const old = before === undefined ? undefined : narrowed(before, touched);
+  return writesOf(op, "update", rows, fields, { before: old, data });
+}
+
 async function update(op: Operation): Promise<unknown> {
   if (writesNothing(op.args.data)) {
     // Prisma only reads the row (and answers NOT_FOUND without one): nothing to record.
@@ -532,12 +572,11 @@ async function runUpdate(
 ): Promise<unknown> {
   const before = await readTouched(op, change, options);
   const { result, rows } = await op.runtime.send(
-    () => triedUpdate(targetOf(op), op.args.where, change, before),
+    () => triedUpdate(targetOf(op), op.args.where, change, before, options),
     () => runWidened(op),
   );
   // Matching no row, an `updateManyAndReturn` returns none, and records nothing.
-  const old = before === undefined ? undefined : narrowed(before, change.touched);
-  record(op, writesOf(op, "update", rows, change.fields, old));
+  record(op, updatesOf(op, rows, change, before));
   return result;
 }
 
@@ -563,18 +602,11 @@ async function linksOfDelete(
 
 async function remove(op: Operation): Promise<unknown> {
   const { id, links } = await linksOfDelete(op);
-  const keys = op.runtime.keysOf(op.model);
   const { result, rows } = await op.runtime.send(
-    () => withLinks(triedDelete(targetOf(op), op.args.where, id, keys), links),
+    () => withLinks(triedDelete(targetOf(op), op.args.where, id), links),
     () => runWidened(op),
   );
   record(op, withLinks(writesOf(op, "delete", rows, []), links));
-  return result;
-}
-
-async function createManyAndReturn(op: Operation): Promise<unknown> {
-  const { result, rows } = await runWidened(op);
-  record(op, writesOf(op, "create", rows, keysOf(op.args.data)));
   return result;
 }
 
@@ -595,7 +627,10 @@ function manyChange(op: Operation): Change {
 /** `createMany` inside an array-form transaction: tracked when every row names its id. */
 async function createManyInBatch(op: Operation): Promise<unknown> {
   const items = (Array.isArray(op.args.data) ? op.args.data : [op.args.data]).filter(isRecord);
-  const result = await op.query(op.args);
+  const result = await op.runtime.send(
+    () => triedCreates(op),
+    () => op.query(op.args),
+  );
   const rows = items.filter((item) => idOf(item) !== undefined);
   if (rows.length === items.length) {
     record(op, writesOf(op, "create", rows, keysOf(op.args.data)));
@@ -624,7 +659,7 @@ async function updateManyInBatch(op: Operation): Promise<unknown> {
     unique: false,
   });
   const result = await op.runtime.send(
-    () => triedUpdate(targetOf(op), op.args.where, change, before),
+    () => triedUpdate(targetOf(op), op.args.where, change, before, { unique: false }),
     () => op.query(op.args),
   );
   // Only a count comes back: 0 means it updated nothing, whatever the read found.
@@ -632,7 +667,7 @@ async function updateManyInBatch(op: Operation): Promise<unknown> {
     return result;
   }
   const rows = [...before.keys()].map((id) => ({ id }));
-  record(op, writesOf(op, "update", rows, change.fields, narrowed(before, change.touched)));
+  record(op, updatesOf(op, rows, change, before));
   return result;
 }
 
@@ -709,7 +744,7 @@ export const WRITE_OPERATIONS: Readonly<Record<string, (op: Operation) => Promis
     update,
     delete: remove,
     createMany,
-    createManyAndReturn,
+    createManyAndReturn: runCreate,
     updateMany,
     updateManyAndReturn,
     deleteMany,

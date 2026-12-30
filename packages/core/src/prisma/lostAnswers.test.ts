@@ -7,6 +7,7 @@ import { LossyLine, noAnswer, notStored, stored } from "../../test/prisma/lossyL
 import { QuickdrawError } from "../protocol/errors";
 import { storageOf } from "../server/storage";
 import type { FlushOrigin, FlushSink } from "../server/uow/flushSink";
+import { valuesOf } from "../server/uow/records";
 import type { WriteRecord } from "../server/uow/types";
 import { createRecordingSink } from "../testing/recordingSink";
 import {
@@ -16,7 +17,9 @@ import {
   nextTick,
   type Harness,
 } from "./__tests__/harness";
+import { nameOfKey } from "../server/uow/keys";
 import { leavesOpen, refusesCommit } from "./lostAnswers";
+import { isUnknownOutcome } from "./index";
 import { trackPrisma, type TrackPrismaOptions } from "./trackPrisma";
 
 const line = new LossyLine();
@@ -566,7 +569,7 @@ describe("what is handed over of one write", () => {
     ).toEqual([expect.objectContaining({ id: memberId, op: "update", before: { role: "Admin" } })]);
   });
 
-  it("an update of columns nobody asked for: the ids its where names, and nothing by another key", async () => {
+  it("an update of columns nobody asked for: the ids its where names, or another key of one row", async () => {
     const data = { serviceAccess: {} };
     const record = { model: "user", id: userId, op: "update", fields: ["serviceAccess"] };
     const { email } = await h.prisma.user.findUniqueOrThrow({ where: { id: userId } });
@@ -574,7 +577,10 @@ describe("what is handed over of one write", () => {
     expect(
       await lost((db) => db.user.updateMany({ where: { id: { in: [userId] } }, data })),
     ).toEqual([record]);
-    expect(await lost((db) => db.user.update({ where: { email }, data }))).toEqual([]);
+    const byEmail = { ...record, id: nameOfKey({ email }) };
+    expect(await lost((db) => db.user.update({ where: { email }, data }))).toEqual([byEmail]);
+    // That one may find many rows, or none.
+    expect(await lost((db) => db.user.updateMany({ where: { email }, data }))).toEqual([]);
   });
 
   it("an upsert that read nothing: the id its where names, as a row that may have been there", async () => {
@@ -597,9 +603,94 @@ describe("what is handed over of one write", () => {
     ]);
   });
 
-  it("no create: that takes nothing from anybody", async () => {
-    const data = { email: "bob@example.com", name: "Bob" };
-    expect(await lost((db) => db.user.create({ data }))).toEqual([]);
+  it("an update that changes the key it's found by: the row as it's found from then on", async () => {
+    const { email } = await h.prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    const [write] = await lost((db) =>
+      db.user.update({ where: { email }, data: { email: { set: "new@example.com" } } }),
+    );
+    expect(write?.id).toBe(nameOfKey({ email: "new@example.com" }));
+  });
+
+  it("nothing of a table without an id: nobody could look for its rows", async () => {
+    const key = { identifier: "ada", token: "t-1" };
+    await h.prisma.verificationToken.create({ data: { ...key, expires: new Date() } });
+    expect(
+      await lost((db) =>
+        db.verificationToken.update({
+          where: { identifier_token: key },
+          data: { expires: new Date(0) },
+        }),
+      ),
+    ).toEqual([]);
+  });
+
+  it("a create: the rows that have an id, with the columns somebody asked for", async () => {
+    const task = (id: string) => ({ id, projectId, title: "New" });
+    const record = (id: string) => ({
+      model: "task",
+      id,
+      op: "create",
+      fields: ["id", "projectId", "title"],
+      after: { projectId },
+    });
+    expect(await lost((db) => db.task.create({ data: task("t-1") }))).toEqual([record("t-1")]);
+    expect(await lost((db) => db.task.createMany({ data: [task("t-2"), task("t-3")] }))).toEqual([
+      record("t-2"),
+      record("t-3"),
+    ]);
+    expect(
+      await lost((db) => db.task.createManyAndReturn({ data: [task("t-4")], select: {} })),
+    ).toEqual([record("t-4")]);
+    // Those that were there already aren't new.
+    expect(
+      await lost((db) => db.task.createMany({ data: [task("t-5")], skipDuplicates: true })),
+    ).toEqual([{ ...record("t-5"), mayHaveExisted: true }]);
+    const { email, name } = { email: "bob@example.com", name: "Bob" };
+    expect(await lost((db) => db.user.create({ data: { email, name } }))).toEqual([]);
+  });
+
+  it("an upsert that found no row: the new one, by its id or by the key that finds it", async () => {
+    const created = { projectId, title: "New" };
+    const upsert = (id: string, create: object) => (db: Db) =>
+      db.task.upsert({ where: { id }, update: {}, create: { ...created, ...create } });
+    expect(await lost(upsert("t-1", { id: "t-1" }))).toEqual([
+      expect.objectContaining({ id: "t-1", op: "create", after: { projectId } }),
+    ]);
+    // It gets an id that nobody knows, and not the one that was looked for.
+    expect(await lost(upsert("t-2", {}))).toEqual([]);
+    const pair = { projectId, userId: await h.seed().then((other) => other.userId) };
+    const member = { where: { projectId_userId: pair }, create: { ...pair, role: "Read" } };
+    for (const update of [{}, { role: "Read" }]) {
+      expect(await lost((db) => db.projectMember.upsert({ ...member, update }))).toEqual([
+        expect.objectContaining({ id: nameOfKey(pair), op: "create" }),
+      ]);
+      await h.prisma.projectMember.deleteMany({ where: pair });
+    }
+  });
+
+  it("what an update gives its row, as far as a look can compare it, and beside the record", async () => {
+    const { id } = await h.prisma.task.create({ data: { projectId, title: "Old" } });
+    const data = {
+      title: { set: "New" },
+      notes: "x".repeat(201),
+      pinned: true,
+      assigneeId: null,
+      createdAt: new Date(0),
+      ordinal: { increment: 1 },
+      details: { a: 1 },
+    };
+    const given = {
+      values: { title: "New", pinned: true, assigneeId: null, createdAt: new Date(0) },
+      counted: ["ordinal"],
+    };
+    const one = await lost((db) => db.task.update({ where: { id }, data }));
+    const inside = await lost((db) =>
+      db.$transaction(async (tx) => await tx.task.update({ where: { id }, data })),
+    );
+    for (const writes of [one, inside]) {
+      expect(writes.map(valuesOf)).toEqual([given]);
+      expect(Object.keys(writes[0] ?? {})).not.toContain("values");
+    }
   });
 
   it("not what only the database can work out", async () => {
@@ -632,6 +723,63 @@ describe("what is handed over of one write", () => {
         before: { projectId, ordinal: 2 },
       },
     ]);
+  });
+});
+
+describe("the error of a write", () => {
+  const guest = { email: "bob@example.com", name: "Bob" };
+  const token = { identifier: "ada", token: "t-1", expires: new Date(0) };
+
+  /** What the app hears when the answer to `work` is lost, with a server that looks or without one. */
+  async function errorOf(work: (db: Db) => Promise<unknown>, picked: "COMMIT" | "write") {
+    const { db, call } = dispatcher();
+    line.next(picked, stored());
+    const error = await call(() => work(db));
+    await h.prisma.user.deleteMany({ where: { email: guest.email } });
+    await h.prisma.verificationToken.deleteMany();
+    line.next(picked, stored());
+    const alone = await work(h.db as unknown as Db).catch((why: unknown) => why);
+    expect(isUnknownOutcome(alone)).toBe(isUnknownOutcome(error));
+    return error;
+  }
+
+  it.each([
+    ["a create whose id nobody knows", "write", (db: Db) => db.user.create({ data: guest })],
+    [
+      "a transaction with nothing but that",
+      "COMMIT",
+      (db: Db) => db.$transaction(async (tx) => await tx.user.create({ data: guest })),
+    ],
+    [
+      "a batch with nothing but such",
+      "COMMIT",
+      (db: Db) => db.$transaction([db.user.create({ data: guest }), db.user.count()]),
+    ],
+    [
+      "a table that can't be tracked",
+      "write",
+      (db: Db) => db.verificationToken.create({ data: token }),
+    ],
+    [
+      "raw SQL",
+      "write",
+      (db: Db) => db.$executeRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId}`,
+    ],
+  ] as const)("says that it may be stored: %s", async (_name, picked, work) => {
+    const error = await errorOf(work, picked);
+    expect(isUnknownOutcome(error)).toBe(true);
+    expect(isUnknownOutcome(new Error("Couldn't add Bob", { cause: error }))).toBe(true);
+  });
+
+  it("doesn't say so when it's refused, or when it's in a transaction that never got to its COMMIT", async () => {
+    const { db, call } = dispatcher();
+    const twice = db.projectMember.create({ data: { projectId, userId, role: "Read" } });
+    const refused = await call(() => twice);
+    expect(refused).toMatchObject({ code: "P2002" });
+    expect(isUnknownOutcome(refused)).toBe(false);
+    const inside = await call(() => db.$transaction(() => Promise.reject(noAnswer())));
+    expect(inside).toMatchObject({ code: "TIMEOUT" });
+    expect(isUnknownOutcome(inside)).toBe(false);
   });
 });
 

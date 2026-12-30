@@ -1,11 +1,12 @@
 // What somebody hears when the database gives no answer. Nobody knows then
 // whether a write is stored, and that's what TIMEOUT says (`isUnknownOutcome`).
 // Everything else keeps its error: what was never sent, and a read whose line
-// broke. Why, is in docs/deploying.md ("When the database goes silent").
+// broke. A read that ran into the limit says TIMEOUT too, but it isn't marked,
+// and neither is a write in a transaction: without its COMMIT it isn't stored. Why, is in docs/deploying.md ("When the database goes silent").
 
 import { PrismaPg } from "@prisma/adapter-pg";
 import type { Pool } from "pg";
-import { NO_ANSWER, unknownOutcome } from "../../server/uow/unknownOutcome";
+import { markLost, NO_ANSWER, unknownOutcome } from "../../server/uow/unknownOutcome";
 
 /** What pg says when a query has run into `query_timeout`. It has no code. */
 export const PG_SAYS = "Query read timeout";
@@ -67,6 +68,20 @@ type Asked = Pick<Adapter, "queryRaw" | "executeRaw">;
 
 /** These store nothing. (One that calls a function that writes would: docs/deploying.md says so.) */
 const STORES_NOTHING = /^\s*(?:SELECT|BEGIN)\b/i;
+/** All that counts of a transaction. */
+const COMMITS = /^\s*COMMIT\b/i;
+
+/**
+ * Prisma makes an error of its own of what the adapter throws, and hands on
+ * nothing but its message, its code and its `meta`. So that says it as well.
+ */
+const LOST = { mayBeStored: true } as const;
+
+/** Whether what the adapter threw, by way of Prisma, was the error of a write that may be stored. */
+export function mayBeStored(error: Error): boolean {
+  const { meta } = error as { readonly meta?: Partial<typeof LOST> | null };
+  return meta?.mayBeStored === true;
+}
 
 /** Prisma's adapter, whose queries say TIMEOUT when nobody knows what has become of them. */
 export class LimitedPg extends PrismaPg {
@@ -87,25 +102,32 @@ export class LimitedPg extends PrismaPg {
         "openDatabase needs one copy of pg, and @prisma/adapter-pg has another one than the app: install the same version for both",
       );
     }
-    const adapter = this.saysTimeout(made);
+    const adapter = this.saysTimeout(made, (sql) => !STORES_NOTHING.test(sql));
     const start = adapter.startTransaction.bind(adapter);
     return Object.assign(adapter, {
       startTransaction: async (level?: Parameters<typeof start>[0]) =>
-        this.saysTimeout(await this.answered("BEGIN", start(level))),
+        this.saysTimeout(await this.answered("BEGIN", start(level), false), (sql) =>
+          COMMITS.test(sql),
+        ),
     });
   }
 
-  /** The same connection. COMMIT is one of its queries. */
-  private saysTimeout<One extends Asked>(one: One): One {
+  /** The same connection. COMMIT is one of its queries. `stores` tells those that store something. */
+  private saysTimeout<One extends Asked>(one: One, stores: (sql: string) => boolean): One {
     const [query, execute] = [one.queryRaw.bind(one), one.executeRaw.bind(one)];
     return Object.assign(one, {
-      queryRaw: (asked: Parameters<Asked["queryRaw"]>[0]) => this.answered(asked.sql, query(asked)),
+      queryRaw: (asked: Parameters<Asked["queryRaw"]>[0]) =>
+        this.answered(asked.sql, query(asked), stores(asked.sql)),
       executeRaw: (asked: Parameters<Asked["executeRaw"]>[0]) =>
-        this.answered(asked.sql, execute(asked)),
+        this.answered(asked.sql, execute(asked), stores(asked.sql)),
     });
   }
 
-  private async answered<Answer>(sql: string, work: Promise<Answer>): Promise<Answer> {
+  private async answered<Answer>(
+    sql: string,
+    work: Promise<Answer>,
+    stores: boolean,
+  ): Promise<Answer> {
     try {
       return await work;
     } catch (error) {
@@ -118,7 +140,12 @@ export class LimitedPg extends PrismaPg {
         throw error;
       }
       this.log(`${NO_ANSWER}: ${error.message}`);
-      throw unknownOutcome(error);
+      const unanswered = unknownOutcome(error);
+      if (stores) {
+        markLost(unanswered);
+        Object.assign(unanswered, { meta: LOST });
+      }
+      throw unanswered;
     }
   }
 }

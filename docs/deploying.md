@@ -468,7 +468,8 @@ restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
 
 | What happened                                    | What the app's code gets                                    | `isUnknownOutcome(error)` |
 | ------------------------------------------------ | ----------------------------------------------------------- | ------------------------- |
-| No answer within the limit, to a query or COMMIT | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
+| No answer within the limit, to a write or COMMIT | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
+| No answer within the limit, to a read            | the same                                                    | `false`                   |
 | The line broke while a write or a COMMIT waited  | the same                                                    | `true`                    |
 | The line broke while a read waited               | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
 | There was no connection, so nothing was sent     | an error, often `No connection to the database: …`          | `false`                   |
@@ -477,21 +478,63 @@ restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
 The `cause` of a `TIMEOUT` is the error it came from: Prisma's, which names the
 call, or after a COMMIT what `pg` said. The log always has what `pg` said.
 
-**A write that says `TIMEOUT` may be stored all the same.** Look before you do
-it again, or before you say that it failed. `isUnknownOutcome` from
-`@fitzzero/quickdraw-core/prisma` tells, as the client's function of that name
-does in a page. A create that carries an id the page made fails `CONFLICT` the
-second time, and isn't there twice.
+**A write that got no answer may be stored all the same.** `isUnknownOutcome` from
+`@fitzzero/quickdraw-core/prisma` tells, also when the app has put an error of its
+own around it (`cause`). With `TIMEOUT` alone nobody can tell: a read says that
+too, and so does a call that only ran too long. It's `false` for a write in a
+transaction that never got to its COMMIT, since that one isn't stored.
 
 A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
-breaks: write `/* writes */ SELECT ...` there.
+breaks: write `/* writes */ SELECT ...` there. On another driver than
+`openDatabase`'s no raw `SELECT` counts as a write.
+
+### A write that got no answer
+
+Ada sends a message. The database stores it, and its answer gets lost. Ada hears
+`TIMEOUT`, and her page keeps the message as one that it isn't sure of, loads the
+list once more, and sees it. Everybody else gets it as well, because **the server
+looks for the row by itself,** and tells of it like of any other write. When it
+isn't stored, nobody hears anything, and Ada's page takes the message off.
+
+So this is what an app does, and what it leaves alone:
+
+- **Let the error go on to the caller.** The page waits and looks by itself.
+- **Don't look for the row, and don't touch it.** The server does that.
+- **Do it again only when the second time can do no harm.** To take somebody out
+  can't, and to set a value can't. To count up can: twice 1 is 2. A create can:
+  it's there twice, unless the page has made its id (`newId()`). Then the second
+  one says `CONFLICT`. That means "it's there", and by now everybody has it. So
+  what must not be there twice gets an id that the page makes.
+
+A transaction is stored as a whole or not at all, so one row speaks for all of it.
+When it takes something from somebody, it's the row that says so (next section).
+Otherwise it's the first of these that there is:
+
+| What the write did to the row                                      | It's stored                                                                    |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| Created it                                                         | When it's there                                                                |
+| Deleted it                                                         | When it's gone                                                                 |
+| Changed numbers, dates, `true` or `false`, `null`, or short texts  | When it holds the new values                                                   |
+| Only counted, as `{ increment: 1 }` does                           | Nobody can say. Pages get the row as it is, and again when that number changes |
+| Only JSON or texts of more than 200 characters, an upsert, a touch | Nobody can say. Pages get the row as it is, and once more after 30 seconds     |
+
+- **Nobody can find** a create without an id of its own that is in no
+  transaction, an `updateMany` in none that sets no column which a list or an
+  access policy hangs on (unless its `where` names the ids), raw SQL, and a table
+  without an `id`. Those who have the list open see such a write when something
+  else changes that row, or when they load the page anew.
+- **It costs nothing as long as the database answers.** A write that takes longer
+  than a second costs a small read every 2 seconds, and a warning in the log.
+- **The server never does a write again by itself.** Whether twice does no harm,
+  only the app knows.
 
 ### Whoever loses something by such a write
 
 Ada takes Ben out of a chat. The database stores it, and its answer gets lost.
-The app's code hears an error, and nothing runs that it does after a commit. So
-the server finds out by itself, or Ben would go on reading:
+The app's code hears an error, and nothing runs that it does after a commit. The
+server finds out by itself, as for every write, and here it matters most, or Ben
+would go on reading:
 
 1. **It looks for the row at once,** before any later live update leaves. When
    it's stored, everybody hears of it as always, and Ben is out first. Then Ben's

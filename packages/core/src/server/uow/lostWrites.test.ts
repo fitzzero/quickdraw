@@ -14,6 +14,7 @@ import { flushWrites, inRevisionOrder } from "./flush";
 import type { FlushOrigin } from "./flushSink";
 import { nameOfKey } from "./keys";
 import { createLostWrites } from "./lostWrites";
+import { remember, type Given } from "./records";
 import type { WriteRecord } from "./types";
 
 const MINUTE = 60_000;
@@ -80,6 +81,10 @@ class Store {
 
   /** What this database refuses to read, as Prisma does it: with an error, or with nothing for a read that is fine. */
   refuses: (model: string, args: FindManyArgs) => Error | undefined = () => undefined;
+
+  /** The columns that say which lists a row is in. */
+  interest: readonly string[] = [];
+  readonly interestOf = (): readonly string[] => this.interest;
 
   readonly findMany = async (model: string, args: FindManyArgs = {}): Promise<StorageRow[]> => {
     this.reads.push(`${this.seconds()} ${model}`);
@@ -723,18 +728,224 @@ describe("a row that can't be read, whatever the database is up to", () => {
 });
 
 describe("a write that takes nothing from anybody", () => {
-  it("isn't looked for", async () => {
-    const { store, looks, message, events, log } = start(() => ({
-      writes: [],
-      changes: [],
-      users: new Set(),
-    }));
-    expect(looks.lost([out("m1", "ben")], origin)).toBeUndefined();
+  const nobody: FindTaken = () => ({ writes: [], changes: [], users: new Set() });
+  const task = (id: string, change: Partial<WriteRecord> = {}, given?: Partial<Given>) => {
+    const fields = [...Object.keys(given?.values ?? {}), ...(given?.counted ?? [])];
+    const write: WriteRecord = { model: "task", id, op: "update", fields, ...change };
+    return given === undefined ? write : remember(write, { values: {}, counted: [], ...given });
+  };
+  const created = task("new", { op: "create" });
+  const deleted = task("gone", { op: "delete" });
+  const renamed = task("t1", {}, { values: { title: "New" } });
+  const counted = task("t2", {}, { counted: ["likes"] });
+  const touched = task("t3", { fields: ["*"] });
+  /** The rows as they are when nothing of it is stored. */
+  const before = [{ id: "gone" }, { id: "t1", title: "Old" }, { id: "t2", likes: 1 }, { id: "t3" }];
+
+  /** A server that has lost `writes`, which aren't stored. */
+  function lost(...writes: WriteRecord[]) {
+    const started = start(nobody);
+    for (const row of before) {
+      started.store.put("task", row);
+    }
+    const doubt = started.lose(...writes);
+    return { ...started, known: () => doubt?.known() };
+  }
+
+  it.each([
+    ["a created row", [touched, counted, renamed, deleted, created], { id: "new" }],
+    ["a deleted row, without one", [touched, counted, renamed, deleted], "gone"],
+    ["a changed row, without either", [touched, counted, renamed], { id: "t1", title: "New" }],
+  ] as const)("is stored when one row says so: %s", async (_name, writes, then) => {
+    const { store, events } = lost(...writes);
+    await pass(3_000);
+    expect(events).toEqual([]);
+    if (typeof then === "string") {
+      store.remove("task", then);
+    } else {
+      store.put("task", then);
+      // Whatever else it has written is there, too.
+      store.remove("task", "gone");
+    }
+    await pass(10 * MINUTE);
+    expect(events).toEqual([`4s told: ${writes.map(({ op, id }) => `${op} ${id}`).join(", ")}`]);
+  });
+
+  it("that only counts is told as it is, and again when it changes", async () => {
+    const { store, events, known } = lost(touched, counted);
+    await pass(31_000);
+    expect(events).toEqual(["0s told: update t3, update t2"]);
+    store.put("task", { id: "t2", likes: 2 });
+    await pass(MINUTE);
+    expect(events.slice(1)).toEqual(["32s told: update t3, update t2"]);
+    known();
+  });
+
+  it.each([
+    ["JSON or a long text", task("t3", { fields: ["details"] }, {})],
+    ["a touch", touched],
+    ["an upsert", task("t3", { op: "create", mayHaveExisted: true })],
+  ])("that nobody can judge is told, and once more after 30 seconds: %s", async (_name, write) => {
+    const { store, events, log } = lost(write);
+    await pass(10 * MINUTE);
+    const what = `${write.op} t3`;
+    expect(events).toEqual([`0s told: ${what}`, `30s told: ${what}`]);
+    // Nobody looks in between.
+    expect(store.reads).toEqual(["0s task", "30s task"]);
+    expect(log().at(-1)?.message).toContain("Nothing is in doubt any more");
+  });
+
+  it("closes nobody's connection, whatever the database says", async () => {
+    const { store, events, message, known } = lost(renamed);
+    store.mood = "silent";
     message("hello");
     await pass(MINUTE);
-    expect(events).toEqual(["0s told: create hello"]);
+    expect(events).toEqual(["1s told: create hello"]);
+    store.answer();
+    known();
+    await pass(1_000);
+    expect(events).toHaveLength(1);
+  });
+
+  it("isn't looked for when nobody knows of any row", async () => {
+    const { store, looks, log } = start(nobody);
+    expect(looks.lost([], origin)).toBeUndefined();
+    await pass(MINUTE);
     expect(store.reads).toEqual([]);
     expect(log()).toEqual([]);
+  });
+
+  describe("the new values of a changed row", () => {
+    it("are those of the last change to each column", async () => {
+      const { store, events } = lost(
+        task("t1", {}, { values: { title: "First", likes: 1 } }),
+        task("t1", {}, { values: { title: "Second" }, counted: ["likes"] }),
+      );
+      store.put("task", { id: "t1", title: "First", likes: 1 });
+      await pass(3_000);
+      expect(events).toEqual([]);
+      store.put("task", { id: "t1", title: "Second", likes: 9 });
+      await pass(MINUTE);
+      expect(events).toEqual(["4s told: update t1"]);
+    });
+
+    it("are told as they are when somebody else has written some of them since", async () => {
+      const { store, events, known } = lost(
+        task("t1", {}, { values: { title: "New", pinned: true } }),
+      );
+      store.put("task", { id: "t1", title: "Somebody else's", pinned: true });
+      await pass(5_000);
+      expect(events).toEqual(["0s told: update t1"]);
+      known();
+    });
+
+    const noon = new Date("2026-12-30T12:00:00.000Z");
+    it.each([
+      ["a date as a text", noon, noon.toISOString()],
+      ["a decimal as a text", { toString: () => "1.5" }, "1.50"],
+      ["a number for a bigint", 7n, 7],
+      ["nothing", null, null],
+    ])("count when they are written another way: %s", async (_name, holds, given) => {
+      const { store, events } = lost(task("t1", {}, { values: { x: given } }));
+      store.put("task", { id: "t1", x: holds });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["0s told: update t1"]);
+      expect(store.reads).toHaveLength(1);
+    });
+
+    it.each([
+      ["only the day", new Date("2026-12-30T00:00:00.000Z"), noon],
+      ["two digits", 0.33, 0.333],
+      ["a text of a fixed length", "ab  ", "ab"],
+    ])("may be more than the column keeps: %s", async (_name, holds, given) => {
+      const { store, events } = lost(task("t1", {}, { values: { x: given } }));
+      store.put("task", { id: "t1", x: holds });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["0s told: update t1"]);
+      // Nobody can say for sure, so the server goes on looking.
+      expect(store.reads).toHaveLength(61);
+    });
+
+    it.each([
+      ["another date", new Date(0), noon],
+      ["another number", 2, 3],
+      ["another text", "2", "2.0"],
+      ["something", null, "x"],
+    ])("aren't there when the row holds something else: %s", async (_name, holds, given) => {
+      const { store, events } = lost(task("t1", {}, { values: { x: given } }));
+      store.put("task", { id: "t1", x: holds });
+      await pass(10 * MINUTE);
+      expect(events).toEqual([]);
+    });
+  });
+
+  describe("a row that is named by another key", () => {
+    const name = (email: string): string => nameOfKey({ email }) ?? "";
+
+    it("is told by its id, once the row was read", async () => {
+      const { store, events } = lost(
+        task(name("ada@example.com"), {}, { values: { title: "New" } }),
+        task(name("bob@example.com"), {}, { values: { title: "New" } }),
+        task(name("nobody@example.com"), {}, { values: { title: "New" } }),
+      );
+      store.put("task", { id: "u1", email: "ada@example.com", title: "New" });
+      store.put("task", { id: "u2", email: "bob@example.com", title: "New" });
+      await pass(0);
+      expect(events).toEqual(["0s told: update u1, update u2"]);
+    });
+
+    it("isn't stored as long as no row has that key", async () => {
+      const { store, events } = lost(
+        task(name("ada@example.com"), { op: "create" }),
+        task(name("bob@example.com"), {}, { values: { email: "bob@example.com" } }),
+      );
+      await pass(3_000);
+      expect(events).toEqual([]);
+      store.put("task", { id: "u1", email: "ada@example.com" });
+      store.put("task", { id: "u2", email: "bob@example.com" });
+      await pass(1_000);
+      expect(events).toEqual(["4s told: create u1, update u2"]);
+    });
+  });
+
+  it("names the lists its rows are in, though its answer would have said so", async () => {
+    const flushed: WriteRecord[] = [];
+    const store = new Store();
+    store.interest = ["projectId", "status"];
+    for (const id of ["t1", "t2", "t3", "t4"]) {
+      store.put("task", { id, title: "New", projectId: "p1", status: "open" });
+    }
+    const looks = createLostWrites({
+      storage: store,
+      logger: captureLogger(),
+      inTurn: async (fn) => await fn(),
+      flush: (writes) => {
+        flushed.push(...writes);
+        return Promise.resolve();
+      },
+      doubt: nobody,
+      reconnect: () => undefined,
+    });
+    const values = { title: "New" };
+    looks.lost(
+      [
+        task("t1", {}, { values }),
+        task("t2", { after: { projectId: "p1", status: "done" } }, { values }),
+        task("t3", { before: { projectId: "p0" } }, { values }),
+        task("t4", { fields: ["*"] }),
+      ],
+      origin,
+    );
+    await pass(0);
+    expect(flushed.map(({ before: old, after }) => ({ old, after }))).toEqual([
+      { old: undefined, after: { projectId: "p1", status: "open" } },
+      { old: undefined, after: { projectId: "p1", status: "done" } },
+      { old: { projectId: "p0" }, after: { projectId: "p1", status: "open" } },
+      // Nobody knows where a touched row was before.
+      { old: undefined, after: undefined },
+    ]);
+    // The row that speaks, and then the others.
+    expect(store.reads).toEqual(["0s task", "0s task"]);
   });
 });
 
@@ -812,7 +1023,7 @@ describe("the log", () => {
       {
         level: "warn",
         message:
-          "The database gave no answer to chatService.takeOut, which may take something from somebody. " +
+          "The database gave no answer to chatService.takeOut. " +
           "The server looks whether it's stored, and logs when that is known of every such write " +
           '(docs/deploying.md, "When the database goes silent")',
       },
@@ -838,9 +1049,9 @@ describe("the log", () => {
       "Nothing is in doubt any more. Of 1 write without an answer the server found 1 stored, " +
       "and 0 got the answer after all";
     expect(log().map(({ message }) => message)).toEqual([
-      expect.stringContaining("no answer to a write outside any call, which may take"),
+      expect.stringContaining("no answer to a write outside any call. The server"),
       over,
-      expect.stringContaining("no answer to chatService.takeOut, which may take"),
+      expect.stringContaining("no answer to chatService.takeOut. The server"),
       over,
     ]);
   });

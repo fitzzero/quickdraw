@@ -1,7 +1,8 @@
 // The writes whose answer got lost (`sent.ts`). They may be stored, or not, or
-// their COMMIT arrives a minute later. What they take from somebody can't wait
-// for that: whoever is out must not go on reading. So the server looks for
-// them itself (`lostRows.ts` says how), in this order:
+// their COMMIT arrives a minute later. Every page that has their rows open has
+// to hear of them once they are, without a word from the app. What they take
+// from somebody can't even wait for that: whoever is out must not go on reading.
+// So the server looks for them itself (`lostRows.ts` says how), in this order:
 //
 // 1. At once: it forgets what it has kept about their rows, and the first look
 //    takes its place in the queue of live updates, before the app's code hears
@@ -9,7 +10,8 @@
 // 2. It's stored: the writes are flushed as always, in the look's own turn,
 //    which checks access before anything else leaves. Then the connections of
 //    the people named are closed, since what the app does after a commit never
-//    ran for them. Not there yet: nobody hears anything.
+//    ran for them. A write that takes nothing away names nobody, so no
+//    connection is closed for it. Not there yet: nobody hears anything.
 // 3. A second has passed without an answer: the connections of the people named
 //    are closed, on every server, and the queue goes on. Their pages connect
 //    again by themselves, and get what they may read then. That second runs
@@ -27,6 +29,9 @@
 // When the row can't be read at all, no look will ever say more, so nobody looks
 // again. The people named connect anew once, and the log has an error.
 //
+// The server never does a write again by itself: whether twice does no harm, only
+// the app knows.
+//
 // The log says when nobody knows about a write, and when that's over: two lines
 // for an outage, however many writes it has lost.
 
@@ -34,11 +39,10 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { errorText, type Logger } from "../../contract/logger";
 import type { FindTaken } from "../access/changes";
 import { within } from "../cluster/acks";
-import type { StorageAdapter } from "../storage";
 import type { OrderedSink } from "./flush";
 import type { FlushOrigin, FlushSink } from "./flushSink";
 import { createAlarm } from "./lateWatch";
-import { find, inDoubt, type Found, type InDoubt } from "./lostRows";
+import { find, inDoubt, isDue, type Found, type InDoubt, type Reads } from "./lostRows";
 import type { WriteRecord } from "./types";
 
 /** So long a look may hold up the queue, and so long the people named may stay without an answer. */
@@ -58,7 +62,7 @@ export const LAST_LOOK_MS = 500;
 
 /** What the server looks for lost writes with. */
 export interface LostWritesParts {
-  readonly storage: Pick<StorageAdapter, "findMany">;
+  readonly storage: Reads;
   readonly logger: Logger;
   /** Gives a look its place in the queue of flushes. */
   readonly inTurn: OrderedSink["inTurn"];
@@ -114,7 +118,7 @@ function createReport(logger: Logger) {
       lost += 1;
       if (lost === 1) {
         logger.warn(
-          `The database gave no answer to ${writerIn(origin)}, which may take something from somebody. ` +
+          `The database gave no answer to ${writerIn(origin)}. ` +
             "The server looks whether it's stored, and logs when that is known of every such write " +
             '(docs/deploying.md, "When the database goes silent")',
           { category, service, method, requestId },
@@ -140,8 +144,11 @@ function createReport(logger: Logger) {
   };
 }
 
-/** Has the pages of the people named connect anew. Whatever goes wrong there, the looks go on. */
+/** Has the pages of the people named connect anew, if there are any. Whatever goes wrong there, the looks go on. */
 function letGo({ reconnect, logger }: LostWritesParts, { taken, origin }: Lost): void {
+  if (taken.users.size + taken.changes.length === 0) {
+    return;
+  }
   try {
     reconnect(taken);
   } catch (error) {
@@ -225,15 +232,16 @@ function createDoubts(parts: LostWritesParts) {
         clearTimeout(lost.timer);
         lost.isLetGo = false;
         lost.answeredAt ??= now;
-        if (finding === "unclear") {
-          lost.told = { values };
-        }
+        // Nobody can judge it, and no column would say more: the second time is the last.
+        const isLast =
+          news !== undefined && lost.told !== undefined && lost.speaker.columns.length === 0;
         if (news !== undefined) {
+          lost.told = { values, at: now };
           telling.push(() => tell(parts, lost, news));
         }
         if (finding === "stored") {
           end(lost, "stored");
-        } else if (now - lost.answeredAt >= GIVE_UP_MS) {
+        } else if (isLast || now - lost.answeredAt >= GIVE_UP_MS) {
           end(lost, "unknown");
         }
       }
@@ -282,7 +290,12 @@ function createLooks(
   /** Looks for everything that is in doubt, for `limitMs`. What is answered later still counts. */
   const look = async (limitMs: number, isInTurn = false): Promise<void> => {
     alarm.clear();
-    const asked = [...doubts.open];
+    const now = performance.now();
+    const asked = [...doubts.open].filter((lost) => isDue(lost, now));
+    if (asked.length === 0) {
+      lookIn(AGAIN_MS);
+      return;
+    }
     const found = new Map<Lost, Found>();
     let isOver = false;
     const answers = find(storage, asked).map(async (answer) => {

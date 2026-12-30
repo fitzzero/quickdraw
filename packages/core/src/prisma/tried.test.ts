@@ -30,7 +30,7 @@ const place = { chatId: "chat-1", seat: 7 };
 
 /** The key that a `where` names the row by, and what it says of it. */
 function named(where: unknown, uniques = known) {
-  const [write] = triedDelete(member, where, undefined, uniques);
+  const [write] = triedDelete({ ...member, keys: uniques }, where, undefined);
   return write === undefined ? undefined : { id: write.id, before: write.before };
 }
 const by = (key: Record<string, unknown>, before?: Record<string, unknown>) => ({
@@ -78,13 +78,15 @@ describe("a row that a delete names by a unique key", () => {
     expect(named({ id: "m-1", chatId_userId: pair })).toEqual({ id: "m-1", before: pair });
     expect(named({ id: { equals: "m-1" } })).toEqual({ id: "m-1", before: undefined });
     // As a read has found it
-    expect(triedDelete(member, { token: "t-1" }, "m-1", known)).toMatchObject([{ id: "m-1" }]);
+    expect(triedDelete({ ...member, keys: known }, { token: "t-1" }, "m-1")).toMatchObject([
+      { id: "m-1" },
+    ]);
   });
 });
 
 describe("without the schema", () => {
   const guess = (where: unknown) => {
-    const [write] = triedDelete(member, where, undefined, undefined);
+    const [write] = triedDelete({ ...member, keys: undefined }, where, undefined);
     return write?.id;
   };
 

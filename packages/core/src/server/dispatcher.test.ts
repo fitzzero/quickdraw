@@ -26,6 +26,7 @@ import {
   type UnitOfWorkFactory,
   type UnitOfWorkScope,
 } from "./index";
+import { markLost, unknownOutcome } from "./uow/unknownOutcome";
 import { untrackedUnitOfWork } from "./uow/untracked";
 import { createContext } from "./context";
 
@@ -274,6 +275,46 @@ describe("errors", () => {
       cause: { name: "Error", message: original.message, stack: original.stack },
     });
     expect(failure(await call({ method: "find", input: { id: "t1" } })).code).toBe("INTERNAL");
+  });
+
+  /** What a caller hears when a handler throws `error`. */
+  async function heard(error: Error): Promise<QuickdrawError> {
+    const rename = { access: "authenticated", handler: () => Promise.reject(error) } as const;
+    const { call } = setup([qd.defineService(task, { methods: { ...taskDefaults, rename } })]);
+    return failure(await call({ method: "rename", input: { id: "t1", title: "x" } }));
+  }
+
+  /** An error of a write that got no answer, as the tracked client marks it. */
+  const lost = (error: Error): Error => {
+    markLost(error);
+    return error;
+  };
+
+  it("says TIMEOUT for a write that got no answer, whatever the driver calls it", async () => {
+    const gone = lost(new Error("Connection terminated: postgres://secret@db"));
+    for (const thrown of [gone, new Error("Not renamed", { cause: gone })]) {
+      const error = await heard(thrown);
+      expect([error.code, error.message, error.cause]).toEqual([
+        "TIMEOUT",
+        "The database gave no answer, so nobody knows whether this is stored",
+        thrown,
+      ]);
+      expect(JSON.stringify(toCallReply({ ok: false, error }))).not.toContain("secret");
+    }
+  });
+
+  it("leaves every other error what it was, an app's own around such a write too", async () => {
+    const own = new QuickdrawError("CONFLICT", "Somebody was quicker");
+    own.cause = lost(new Error("gone"));
+    expect(await heard(own)).toBe(own);
+    const read = unknownOutcome(new Error("Query read timeout"));
+    expect(await heard(read)).toBe(read);
+    const refused = Object.assign(new Error("Taken"), {
+      name: "PrismaClientKnownRequestError",
+      code: "P2002",
+    });
+    expect((await heard(refused)).code).toBe("CONFLICT");
+    expect((await heard(new Error("Connection terminated"))).code).toBe("INTERNAL");
   });
 
   it("maps Prisma's unique and missing-row errors", async () => {

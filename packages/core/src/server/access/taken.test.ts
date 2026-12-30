@@ -446,6 +446,16 @@ describe("a user's service-wide grants", () => {
   });
 });
 
+describe("a user's grants that are written by another key than the id", () => {
+  it("name nobody, and are looked for, since nobody knows yet whose they are", () => {
+    const write = row("account", {
+      id: nameOfKey({ email: "ben@example.com" }),
+      fields: ["grants"],
+    });
+    expect(taken(write)).toEqual({ users: [], looksFor: 1, changes: [] });
+  });
+});
+
 describe("the columns that a look reads", () => {
   it("are those that access hangs on, for every reason at once", () => {
     const touched = [

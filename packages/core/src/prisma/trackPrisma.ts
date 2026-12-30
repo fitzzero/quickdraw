@@ -39,7 +39,9 @@
 // whether it's stored. `lostAnswers.ts` says which errors leave that open. The
 // tracker hears of it before the error leaves this module, since whatever the
 // app writes next must not leave the server before it has looked
-// (`../server/uow/lostWrites.ts`).
+// (`../server/uow/lostWrites.ts`). It marks the error, too, for the app's
+// `isUnknownOutcome` and for what the caller hears, also when there is nobody
+// to look, or nothing to look for.
 //
 // The storage adapter's `nullable` and `trackable` read the one Prisma
 // internal used here, the schema text the client keeps
@@ -59,6 +61,7 @@ import {
   type StorageAdapter,
 } from "../server/storage";
 import type { Sent } from "../server/uow/sent";
+import { markLost } from "../server/uow/unknownOutcome";
 import {
   createWriteTracker,
   type TrackedTransaction as TransactionFrame,
@@ -101,9 +104,10 @@ export interface TrackPrismaOptions {
   /**
    * True for an error after which a write that isn't in a transaction may be
    * stored all the same, in the words of the app's own database or driver:
-   * no answer came, or the line broke. The server then looks for the row, and
-   * whoever lost something by that write is out as soon as it finds it stored
-   * (docs/deploying.md, "When the database goes silent"). It counts beside
+   * no answer came, or the line broke. The server then looks for the row. When
+   * it's stored, every open page hears of it, and whoever lost something by it
+   * is out (docs/deploying.md, "When the database goes silent"). The caller
+   * hears `TIMEOUT`. It counts beside
    * what quickdraw knows itself: a `TIMEOUT`, as a database opened with
    * `openDatabase` says it, and Prisma's `P1008` and `P1017`. The COMMIT of a
    * transaction needs no word of it: after any error but a refusal the server
@@ -191,9 +195,10 @@ function rootRuntime(shared: SharedRuntime, root: () => unknown): Runtime {
     ...shared,
     live: () => true,
     send(tried, run) {
+      const isInBatch = tracker.inBatch();
       const sent = tracker.send(tried);
-      // As it is when nobody follows it: the records of a batch's statements keep their order.
-      return sent === undefined ? run() : ended(sent, run, shared.isOpen);
+      // As it is in a batch, whose end is what counts: the records of its statements keep their order.
+      return isInBatch ? run() : ended(sent, run, shared.isOpen);
     },
     inBatch: () => tracker.inBatch(),
     delegate: (model) => delegateOf(root(), model),
@@ -250,7 +255,14 @@ function createHook(runtime: Runtime) {
       !runtime.live()
     ) {
       count(runtime, model, operation, args);
-      return query(args);
+      // Nobody can look for these. But the app hears that they may be stored.
+      const isWrite = handler !== undefined || operation.startsWith("$executeRaw");
+      return isWrite && runtime.live()
+        ? runtime.send(
+            () => [],
+            () => query(args),
+          )
+        : query(args);
     }
     if (!delegates(runtime, operation, args)) {
       count(runtime, model, operation, args);
@@ -285,24 +297,26 @@ function leave(lineage: Lineage, frame: TransactionFrame): void {
 }
 
 /**
- * Awaits what was sent as `sent`, and says how it ended: `isOpen` tells the
- * errors after which nobody knows. That comes before the error goes on to the
- * app, or what the app writes next could leave before the server has looked.
+ * Awaits what was sent as `sent`, if anybody follows it, and says how it ended:
+ * `isOpen` tells the errors after which nobody knows. That comes before the
+ * error goes on to the app, or what the app writes next could leave before the
+ * server has looked.
  */
 async function ended<T>(
-  sent: Sent,
+  sent: Sent | undefined,
   run: () => Promise<T>,
   isOpen: (error: unknown) => boolean,
 ): Promise<T> {
   try {
     const result = await run();
-    sent.known();
+    sent?.known();
     return result;
   } catch (error) {
     if (isOpen(error)) {
-      sent.lost();
+      markLost(error);
+      sent?.lost();
     } else {
-      sent.known();
+      sent?.known();
     }
     throw error;
   }

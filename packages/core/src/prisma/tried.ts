@@ -13,12 +13,28 @@
 //   that it asks for is an old value of the row. But it's no part of the key,
 //   or a row that somebody has changed meanwhile would count as gone.
 // - An update that sets no interested column has read nothing either. It's
-//   known by the ids in its `where`, which is enough for a user's grants.
-// - A create takes nothing from anybody, so none is made here.
+//   known by the ids in its `where`, or, when that finds one row, by the unique
+//   key there, as the row has it once the update is stored.
+// - A created row is known by the id that `data` gives it. Without one nobody
+//   can look for it, and there is no record.
+// - What a change gives its row is kept beside its record, as far as a look can
+//   compare it (`givenBy`): numbers, `true` or `false`, dates, `null` and short
+//   texts, and by name the columns that only count.
 
-import { nameOfKey } from "../server/uow/keys";
+import { hasId, nameOfKey } from "../server/uow/keys";
+import type { Given } from "../server/uow/records";
 import type { WriteRecord } from "../server/uow/types";
-import { idOf, isRecord, pick, recordOf, type Row, type Values, type Written } from "./rows";
+import {
+  idOf,
+  isRecord,
+  keysOf,
+  pick,
+  recordOf,
+  rowsOf,
+  type Row,
+  type Values,
+  type Written,
+} from "./rows";
 import type { UniqueKeys } from "./schemaText";
 
 /** What an update does to its rows. */
@@ -40,11 +56,11 @@ export function narrowed(
   return new Map([...rows].map(([id, row]) => [id, pick(row, columns) ?? {}]));
 }
 
+/** What Prisma can do to a number that only the database knows. */
+const COUNTS: ReadonlySet<string> = new Set(["increment", "decrement", "multiply", "divide"]);
+
 /** What Prisma can do to a column instead of giving it a value; `set` holds one. */
-const CHANGES: ReadonlySet<string> = new Set([
-  ...["set", "unset", "push"],
-  ...["increment", "decrement", "multiply", "divide"],
-]);
+const CHANGES: ReadonlySet<string> = new Set(["set", "unset", "push", ...COUNTS]);
 
 /** The value that `given`, a column's in `data`, leaves in it: `undefined` when only the database knows. */
 function valueIn(given: unknown): unknown {
@@ -53,6 +69,37 @@ function valueIn(given: unknown): unknown {
     return given;
   }
   return given.set;
+}
+
+/** A look compares no longer text than this. */
+const LONGEST_TEXT = 200;
+
+/** True for a value that a look can compare with what the row holds. */
+function isPlain(value: unknown): boolean {
+  return typeof value === "string"
+    ? value.length <= LONGEST_TEXT
+    : value === null ||
+        value instanceof Date ||
+        ["number", "bigint", "boolean"].includes(typeof value);
+}
+
+/** True for `{ increment: 1 }` and the like. */
+function isCounted(value: unknown): boolean {
+  const [change, ...others] = isRecord(value) ? Object.keys(value) : [];
+  return change !== undefined && others.length === 0 && COUNTS.has(change);
+}
+
+/** What the `data` of a change gives a row, as far as a look can compare it. */
+export function givenBy(data: unknown): Given {
+  const columns = Object.entries(isRecord(data) ? data : {});
+  return {
+    values: Object.fromEntries(
+      columns
+        .map(([column, value]) => [column, valueIn(value)] as const)
+        .filter(([, value]) => isPlain(value)),
+    ),
+    counted: columns.filter(([, value]) => isCounted(value)).map(([column]) => column),
+  };
 }
 
 /**
@@ -83,24 +130,46 @@ export function namedIds(where: unknown): string[] {
   return (Array.isArray(listed) ? listed : [listed]).flatMap((one) => idOf({ id: one }) ?? []);
 }
 
+/** The model that is written to, and what a `where` can name its rows by. */
+export interface Target extends Pick<Written, "model" | "interest"> {
+  /** The unique keys of the model, when its schema is known. */
+  readonly keys: UniqueKeys | undefined;
+}
+
 /**
  * The records an update tries to make. `rows` are those a read found first,
  * with every interested column, or `undefined` when none was made: then those
- * its `where` names by id.
+ * its `where` names. With `unique` that finds one row, by any unique key.
  */
 export function triedUpdate(
-  { model, interest }: Pick<Written, "model" | "interest">,
+  target: Target,
   where: unknown,
   change: Change,
   rows: ReadonlyMap<string, Values> | undefined,
+  { unique }: { readonly unique: boolean },
 ): WriteRecord[] {
-  const written: Written = { model, op: "update", fields: change.fields, interest };
+  const { model, interest } = target;
+  const given = givenBy(change.data);
+  const written: Written = { model, op: "update", fields: change.fields, interest, given };
   if (rows === undefined) {
-    return namedIds(where).map((id) => recordOf(written, id, {}));
+    const names = unique ? namesOfRow(target, where, change.data) : namedIds(where);
+    return names.map((name) => recordOf(written, name, {}));
   }
   return [...rows].map(([id, row]) =>
     recordOf(written, id, valuesAfter(change, row), pick(row, change.touched)),
   );
+}
+
+/** The records a create of `data`, one row or several, tries to make: of the rows that have an id there. */
+export function triedCreate({ model, interest }: Target, data: unknown): WriteRecord[] {
+  const written: Written = { model, op: "create", fields: keysOf(data), interest };
+  return rowsOf(data).flatMap((row) => {
+    const id = idOf(row);
+    const values = interest
+      .map((column) => [column, valueIn(row[column])] as const)
+      .filter(([, value]) => value !== undefined);
+    return id === undefined ? [] : [recordOf(written, id, Object.fromEntries(values))];
+  });
 }
 
 /** True for one value of a column, and not a filter or the parts of a key. */
@@ -168,15 +237,49 @@ function namedRow(where: unknown, keys?: UniqueKeys): Named {
 }
 
 /**
+ * What the one row is known by that a `where` finds, if anything: its id, or a
+ * name made of the key there, with what `data` changes in that key. A row that
+ * still goes by the old one isn't changed yet. A table without an id has no
+ * records.
+ */
+export function namesOfRow({ keys }: Target, where: unknown, data: unknown): string[] {
+  const ids = namedIds(where);
+  if (ids.length > 0 || keys?.has("id") === false) {
+    return ids;
+  }
+  const given = isRecord(data) ? data : {};
+  const key = Object.entries(namedRow(where, keys).key).map(
+    ([column, value]) =>
+      [column, given[column] === undefined ? value : valueIn(given[column])] as const,
+  );
+  const name = key.every(([, value]) => isValue(value))
+    ? nameOfKey(Object.fromEntries(key))
+    : undefined;
+  return name === undefined ? [] : [name];
+}
+
+/**
+ * The record of an upsert that creates its row from `data`, since a read found
+ * none by its `where`: by the id in `data`, or by the key that finds it from
+ * then on. An id in `where` alone isn't the one that the row gets.
+ */
+export function triedNew(target: Target, where: unknown, data: unknown): WriteRecord[] {
+  const created = triedCreate(target, data);
+  return created.length > 0
+    ? created
+    : namesOfRow(target, where, data)
+        .filter((id) => !hasId({ id }))
+        .map((id) => ({ model: target.model, id, op: "create", fields: keysOf(data) }));
+}
+
+/**
  * The record a `delete` tries to make: of the row `id`, when a read found it,
- * else of what its `where` says. `keys` are the unique ones of the model, when
- * its schema is known.
+ * else of what its `where` says.
  */
 export function triedDelete(
-  { model, interest }: Pick<Written, "model" | "interest">,
+  { model, interest, keys }: Target,
   where: unknown,
   id: string | undefined,
-  keys: UniqueKeys | undefined,
 ): WriteRecord[] {
   const { values, key } = namedRow(where, keys);
   const name = id ?? idOf(values) ?? nameOfKey(key);
