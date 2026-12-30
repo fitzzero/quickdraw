@@ -46,7 +46,7 @@ import type { KindOf, MethodName, ParsedInputOf } from "../contract/infer";
 import type { Version } from "../protocol/envelope";
 import type { ModelColumn, ModelName, PolicyFor } from "./access/policy";
 import type { AccessFor, CustomAccess, PublicAccess, RowForms, WatchAccess } from "./access/types";
-import type { HandlerArgs, HandlerContext } from "./context";
+import type { DisconnectUserHandler, HandlerArgs, HandlerContext, ServiceStart } from "./context";
 import type {
   ChannelOptions,
   ChannelsRequired,
@@ -394,6 +394,50 @@ export interface ServiceDefinition<
    * },
    */
   readonly onHostLeave?: HostLeaveHandler<PrincipalOf<T>>;
+  /**
+   * Opens what the service holds in memory (a board that people draw on, a
+   * running game, a timer), once in each server: `createServer`, and so
+   * `createTestApp`, run it, and `createDispatcher` never does. Nobody gets
+   * in before every service has started: sockets and HTTP calls wait, and
+   * `server.ready` resolves then. It runs a moment after `createServer` has
+   * returned, so `qd.stream`, `qd.rooms` and `qd.run` lead to that server.
+   * All services start at the same time, each in a unit of work of its own.
+   *
+   * It may give back a function that ends it. `server.close()` calls that
+   * first, while the pages are still connected, in a unit of work of its
+   * own, and waits for it, for at most `shutdownTimeoutMs`.
+   *
+   * One that throws is logged, fails `server.ready`, and whoever connects or
+   * calls is answered `INTERNAL`.
+   *
+   * @example
+   * onStart: ({ db }) => {
+   *   boards = createBoards(db);
+   *   // a timer runs outside this unit of work, so what it writes needs one of its own
+   *   const timer = setInterval(() => void qd.run(() => boards.store()), 60_000);
+   *   return async () => {
+   *     clearInterval(timer);
+   *     await boards.close();
+   *   };
+   * },
+   */
+  readonly onStart?: ServiceStart<T>;
+  /**
+   * Called whenever a user's pages are ended with
+   * `server.access.disconnectUser` or `qd.disconnectUser` (they signed out
+   * everywhere, or their account is gone), on every node, also where the
+   * user has no page. Without `sessionId`, all of their sessions are ended.
+   * Run as `onRoomLeave` is, in a unit of work of its own; one that throws
+   * is logged and the others still run.
+   *
+   * @example
+   * onDisconnectUser: ({ userId, sessionId }) => {
+   *   if (sessionId === undefined) {
+   *     boards.sendAway(userId);
+   *   }
+   * },
+   */
+  readonly onDisconnectUser?: DisconnectUserHandler;
   /**
    * Whether a service-wide `Admin` grant passes every access check of this
    * service (RFC 0003 section 4.1). Default `true`.

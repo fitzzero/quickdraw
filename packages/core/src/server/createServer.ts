@@ -31,9 +31,12 @@ import {
 } from "./emit/live";
 import {
   closer,
+  disconnectListener,
   guardUpgradeSockets,
   prepareCallStats,
+  prepareStarts,
   prepareWatchdog,
+  setDisconnectUser,
   startStartupChecks,
   trackCalls,
   watchSignals,
@@ -41,6 +44,7 @@ import {
   type ServerCallStats,
   type ServerWatchdog,
   type StallWatchdogOptions,
+  type Starts,
 } from "./lifecycle";
 import { guardLogger, type Logger } from "./observability/guardLogger";
 import { editsGrants, type AnyService } from "./service";
@@ -48,6 +52,7 @@ import {
   createGrantsSink,
   createPrincipalResolver,
   socketAuthOf,
+  type ResolvePrincipal,
   type ServerAuth,
   type ServiceGrants,
 } from "./transports/auth";
@@ -74,7 +79,7 @@ import {
 } from "./transports/socketServer";
 import type { Principal } from "./types";
 
-export { startupChecksOf } from "./lifecycle";
+export { disconnectUserOf, startupChecksOf } from "./lifecycle";
 
 /**
  * The parts of an Express app (4 or 5) `createServer` uses: it is a request
@@ -172,9 +177,10 @@ export interface ServerOnlyOptions<P extends Principal = Principal> {
    */
   readonly callStats?: boolean | CallStatsOptions;
   /**
-   * How long `close()` waits for calls and HTTP requests in flight before it
+   * How long `close()` waits, in all, for the services to end what their
+   * `onStart` opened and for calls and HTTP requests in flight, before it
    * stops waiting and closes their connections, in milliseconds. Default
-   * 10,000.
+   * 10,000. Keep it below the time the platform gives a process to stop.
    */
   readonly shutdownTimeoutMs?: number;
   /**
@@ -268,7 +274,16 @@ export interface QuickdrawServer<S extends readonly AnyService[] = readonly AnyS
    */
   readonly dispatcher: Dispatcher<S>;
   /**
-   * Graceful shutdown: removes the signal handlers, disconnects every socket
+   * Resolves once every service's `onStart` is done (at once when none has
+   * one); rejects with an error naming the service that could not start.
+   * Until then sockets and HTTP calls wait, and after a failed start they are
+   * answered `INTERNAL`. Await it before `httpServer.listen(...)`, and decide
+   * what follows a failure: nothing here ends the process.
+   */
+  readonly ready: Promise<void>;
+  /**
+   * Graceful shutdown: removes the signal handlers, ends what the services'
+   * `onStart` opened while the pages are still connected, disconnects every socket
    * (cancelling its queries; a mutation runs to its end), waits for the calls
    * still in flight, and closes the HTTP server once its requests finish.
    * After `shutdownTimeoutMs` it stops waiting and closes the remaining
@@ -297,7 +312,9 @@ export interface QuickdrawServer<S extends readonly AnyService[] = readonly AnyS
      * the request is broadcast. For a session the app revoked (wire
      * `createAuthRoutes`' `onRevoke` to it): an open socket keeps the
      * principal it authenticated with, and its reconnect is authenticated
-     * afresh. Returns how many sockets this node disconnected.
+     * afresh. Every service's `onDisconnectUser` hears of it, on every node.
+     * The same as `qd.disconnectUser`. Returns how many sockets this node
+     * disconnected.
      */
     disconnectUser(userId: string, options?: DisconnectUserOptions): number;
   };
@@ -465,6 +482,17 @@ function listenForLeaves<P extends Principal>(
   realtime?.onHostLeave(hosts, run);
 }
 
+/** `resolve`, once every service has started; `resolve` itself when none has an `onStart`. */
+function onceStarted(starts: Starts | undefined, resolve: ResolvePrincipal): ResolvePrincipal {
+  if (starts === undefined) {
+    return resolve;
+  }
+  return async (request) => {
+    await starts.ready;
+    return await resolve(request);
+  };
+}
+
 /**
  * The HTTP transport, or `undefined` with `http: false`. `startServer` mounts
  * it on `app`, when there is one, once the sockets are made.
@@ -490,7 +518,10 @@ function serveSockets<P extends Principal>(
   options: ServerOnlyOptions<P>,
   created: object,
   httpServer: HttpServer,
-  base: Pick<SocketServerSettings, "dispatcher" | "logger" | "resolvePrincipal" | "legacyWire">,
+  base: Pick<
+    SocketServerSettings,
+    "dispatcher" | "logger" | "resolvePrincipal" | "legacyWire" | "onDisconnectUser"
+  >,
 ): SocketServer {
   const live = liveOf(created);
   const peers = options.peers === true ? live?.peers : undefined;
@@ -573,12 +604,14 @@ function withParts<O extends object>(
  * HTTP server: socket authentication, the `user:{id}` room, `qd:hello`, the
  * v5 transport (or the 4.x shim), the HTTP transport at `POST /qd/{service}/{method}`,
  * disconnect cleanup and graceful shutdown. It does not listen: the app calls
- * `server.httpServer.listen(port)`.
+ * `server.httpServer.listen(port)`, once `server.ready` says that every
+ * service has started.
  *
  * @example
  * const app = express();
  * app.use(express.json());
  * const server = createServer({ app, services: [taskService], db: prisma, auth: { authenticate } });
+ * await server.ready;
  * server.httpServer.listen(4000);
  */
 export function createServer<const S extends readonly AnyService[]>(
@@ -667,9 +700,11 @@ function startServer<const S extends readonly AnyService[]>(
   const calls = trackCalls(created);
   const { dispatcher } = calls;
   listenForLeaves(created as Dispatcher, { room: options.onRoomLeave, host: options.onHostLeave });
+  const starts = prepareStarts(options.services, { run: created.run, db: options.db, logger });
   // Both transports' `authenticate`, which warns once in development when it throws anything
-  // but a QuickdrawError (`authenticate-threw`).
-  const resolvePrincipal = createPrincipalResolver(options.auth, logger);
+  // but a QuickdrawError (`authenticate-threw`). The one place both pass before anything of a
+  // service runs, so nobody gets in before every service has started.
+  const resolvePrincipal = onceStarted(starts, createPrincipalResolver(options.auth, logger));
   const router = routerFor(options, { call: dispatcher.call, resolvePrincipal, logger });
   const httpServer = options.httpServer ?? createHttpServer(options.app ?? router ?? notFound);
   // An upgrade's socket gets an "error" listener before engine.io sees it (GHSA-v775-f652-7rv6).
@@ -684,17 +719,19 @@ function startServer<const S extends readonly AnyService[]>(
       logger,
       resolvePrincipal,
       legacyWire,
+      onDisconnectUser: disconnectListener(created as Dispatcher, logger),
     });
   } catch (error) {
     stopUpgradeGuard();
     throw error;
   }
-  // What cannot be undone waits for the sockets: the router on the app, and the checks in the
-  // background (a test app awaits them: `startupChecksOf`).
+  // What cannot be undone waits for the sockets: the router on the app, the checks in the
+  // background (a test app awaits them: `startupChecksOf`) and the services' starts.
   if (router !== undefined) {
     options.app?.use(router);
   }
   startStartupChecks(dispatcher, options, logger);
+  starts?.begin();
   // In-process callers (`dispatcher.caller`, `qd.caller`) load a principal's grants as the
   // handshake does, and again once this node applied new grants to a user.
   const load = options.auth?.loadServiceAccess;
@@ -707,30 +744,34 @@ function startServer<const S extends readonly AnyService[]>(
     () => calls.idle(),
     options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS,
     {
+      services: starts?.stop,
       drain: () => liveOf(created)?.drain() ?? Promise.resolve(),
       timeoutMs: options.cluster?.timeoutMs,
     },
   );
-  const { onClose } = shutdown;
+  const { onClose, onClosing } = shutdown;
   onClose(sockets.stop);
   onClose(stopUpgradeGuard);
   const close = closeOf(created, shutdown.close, parts.startStats?.(logger).stop);
   if (options.handleSignals === true) {
-    onClose(watchSignals(close, logger));
+    onClosing(watchSignals(close, logger));
   }
   if (parts.startWatchdog !== undefined) {
     onClose(parts.startWatchdog(logger).stop);
   }
+  const endUser = (userId: string, disconnect?: DisconnectUserOptions): number =>
+    sockets.disconnectUser(userId, disconnect);
+  setDisconnectUser(dispatcher, endUser);
   return Object.freeze({
     io: sockets.io as QuickdrawIo<PrincipalOfServices<S>>,
     httpServer,
     dispatcher,
+    ready: starts?.ready ?? Promise.resolve(),
     close,
     rotate: ({ withinMs }: RotateOptions) => sockets.rotate(withinMs),
     access: Object.freeze({
       refresh: (userId: string) => sockets.refresh(userId),
-      disconnectUser: (userId: string, disconnect?: DisconnectUserOptions) =>
-        sockets.disconnectUser(userId, disconnect),
+      disconnectUser: endUser,
     }),
     presence: dispatcher.presence,
     stream: dispatcher.stream,

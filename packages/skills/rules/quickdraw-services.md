@@ -518,6 +518,19 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   (the user's last socket there, on any node), which is when a 4.x
   `playerLeft` fires. `createServer({ onRoomLeave })` is for a hook of the
   whole app.
+- Open what a service holds in memory (a board, a game's world and loop, a
+  timer) in its own `onStart: ({ db, ctx }) => ...`, and give back the function
+  that ends it; never in the server root, where tests and benchmarks forget it.
+  It runs once in each server, never for `createDispatcher`. `server.close()`
+  calls that function first, while the pages are still connected, within
+  `shutdownTimeoutMs`. A timer it sets writes inside a `qd.run` of its own.
+  Where the server is made, `await server.ready` before `listen`: it rejects
+  with the name of a service that could not start.
+- End a user's open pages (a deleted account, a logout everywhere) with
+  `qd.disconnectUser(userId, { sessionId?, reason? })` from any service; never
+  hand `server.access.disconnectUser` around. A service that keeps something
+  for the user drops it in its own `onDisconnectUser: ({ userId, sessionId })`,
+  which runs on every node; without `sessionId` all their sessions ended.
 
 ## Performance
 
