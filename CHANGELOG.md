@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
-## [5.5.2] - 2026-12-30
+## [Unreleased]
 
 ### Behavior changes
 
@@ -28,6 +28,8 @@ places of that change in an app, or makes the edit.
   `logout-all` call `onRevoke` also when the store couldn't say that it has revoked the
   sessions, and then fail as before. They may be gone, and only the answer got lost.
   (note: none, only a session store that fails shows it)
+
+## [5.5.2] - 2026-12-30
 
 ### Client
 
