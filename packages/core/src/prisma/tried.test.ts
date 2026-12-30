@@ -6,7 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { nameOfKey } from "../server/uow/keys";
 import { parsePrismaSchema } from "./schemaText";
-import { triedDelete } from "./tried";
+import { namesOfRow, triedDelete, triedUpdate, type Change } from "./tried";
 
 const { keys } = parsePrismaSchema(`
   model Member {
@@ -79,6 +79,53 @@ describe("a row that a delete names by a unique key", () => {
     expect(named({ id: { equals: "m-1" } })).toEqual({ id: "m-1", before: undefined });
     // As a read has found it
     expect(triedDelete({ ...member, keys: known }, { token: "t-1" }, "m-1")).toMatchObject([
+      { id: "m-1" },
+    ]);
+  });
+});
+
+describe("a key that is null", () => {
+  // Without a value it finds no row, or any number of them.
+  const target = { ...member, keys: known };
+  const guess = { ...member, keys: undefined };
+  const change = (data: Record<string, unknown>): Change => ({
+    data,
+    fields: Object.keys(data),
+    touched: [],
+    nested: false,
+  });
+
+  it.each([
+    ["to null", { token: null }],
+    ["by set", { token: { set: null } }],
+  ])("is no name for the row of an update that clears it: %s", (_name, data) => {
+    for (const one of [target, guess]) {
+      const cleared = change({ ...data, seat: 7 });
+      expect(triedUpdate(one, { token: "t-1" }, cleared, undefined, { unique: true })).toEqual([]);
+    }
+  });
+
+  it("is none when one of two columns is cleared", () => {
+    expect(namesOfRow(target, { chatId_userId: pair }, { userId: null })).toEqual([]);
+    expect(namesOfRow(target, { chatId_userId: { ...pair, userId: null } }, {})).toEqual([]);
+  });
+
+  it("isn't taken for the key among others, and stays what a guard says of the row", () => {
+    const where = { token: "t-1", role: null };
+    for (const one of [target, guess]) {
+      expect(triedDelete(one, where, undefined)).toMatchObject([
+        { id: nameOfKey({ token: "t-1" }), before: { role: null } },
+      ]);
+      expect(namesOfRow(one, { token: null }, {})).toEqual([]);
+    }
+    expect(triedDelete(target, { token: null, chatId_userId: pair }, undefined)).toMatchObject([
+      { id: nameOfKey(pair) },
+    ]);
+  });
+
+  it("doesn't matter when the row is known by its id", () => {
+    const cleared = change({ token: null });
+    expect(triedUpdate(target, { id: "m-1" }, cleared, undefined, { unique: true })).toMatchObject([
       { id: "m-1" },
     ]);
   });

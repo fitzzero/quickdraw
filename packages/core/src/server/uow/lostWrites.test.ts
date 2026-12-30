@@ -34,13 +34,15 @@ const pass = async (ms: number): Promise<void> => {
   await vi.advanceTimersByTimeAsync(ms);
 };
 
-function matches(row: StorageRow, where: StorageRow): boolean {
+type Same = (held: unknown, wanted: unknown) => boolean;
+
+function matches(row: StorageRow, where: StorageRow, isSame: Same): boolean {
   return Object.entries(where).every(([column, wanted]) => {
     if (column === "OR") {
-      return (wanted as StorageRow[]).some((one) => matches(row, one));
+      return (wanted as StorageRow[]).some((one) => matches(row, one, isSame));
     }
     const listed = (wanted as { readonly in?: readonly unknown[] } | null)?.in;
-    return listed === undefined ? row[column] === wanted : listed.includes(row[column]);
+    return listed === undefined ? isSame(row[column], wanted) : listed.includes(row[column]);
   });
 }
 
@@ -82,6 +84,9 @@ class Store {
   /** What this database refuses to read, as Prisma does it: with an error, or with nothing for a read that is fine. */
   refuses: (model: string, args: FindManyArgs) => Error | undefined = () => undefined;
 
+  /** Whether a column that holds the first is found by the second. */
+  isSame: Same = (held, wanted) => held === wanted;
+
   /** The columns that say which lists a row is in. */
   interest: readonly string[] = [];
   readonly interestOf = (): readonly string[] => this.interest;
@@ -102,7 +107,7 @@ class Store {
     }
     const columns = Object.keys(args.select ?? {});
     return (this.rows.get(model) ?? [])
-      .filter((row) => matches(row, args.where ?? {}))
+      .filter((row) => matches(row, args.where ?? {}, this.isSame))
       .map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
   };
 }
@@ -516,6 +521,88 @@ describe("what a row says", () => {
     expect(events).toEqual(["0s told: update m1"]);
   });
 
+  it.each([
+    [
+      "a list of who may do what",
+      [{ userId: "ben", level: "Write" }],
+      [{ userId: "ben", level: "Read" }],
+    ],
+    ["an object", { a: 1 }, { a: 2 }],
+    ["a list of one number", [5], 5],
+    ["an object with a `toString` of its own", { toString: "x" }, { toString: "y" }],
+    ["a text of blanks for 0", "  ", 0],
+    ["no text for 0", "", 0],
+    ["1 for true", 1, true],
+  ])("isn't stored as long as the row holds the old value: %s", async (_name, old, given) => {
+    const { store, events, lose } = start();
+    store.put("member", { ...ben, role: old });
+    lose(
+      member("m1", {
+        fields: ["role"],
+        before: { userId: "ben", role: old },
+        after: { userId: "ben", role: given },
+      }),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...ben, role: given });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
+  });
+
+  it("is stored once the row holds the new list, as JSON keeps it", async () => {
+    const { store, events, lose } = start();
+    const [old, given] = ["Write", "Read"].map((level) => [{ userId: "ben", level }]);
+    store.put("member", { ...ben, role: old });
+    lose(
+      member("m1", {
+        fields: ["role"],
+        before: { userId: "ben", role: old },
+        after: { userId: "ben", role: [{ userId: "ben", level: "Read", note: undefined }] },
+      }),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...ben, role: given });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
+  });
+
+  it("a column that can't tell the new value from the old leaves it to one that can", async () => {
+    const { store, events, lose } = start();
+    const day = new Date("2026-12-30T00:00:00.000Z");
+    const row = { ...ben, until: day };
+    store.put("member", row);
+    const until = new Date("2026-12-30T15:45:00.000Z");
+    lose(
+      member("m1", {
+        fields: ["until", "role"],
+        before: { until: day, userId: "ben", role: "writer" },
+        after: { until, userId: "ben", role: "reader" },
+      }),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...row, role: "reader" });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
+  });
+
+  it("another row speaks when the first can't tell the new value from the old", async () => {
+    const { store, events, lose } = start();
+    store.put("member", { ...ben, role: "AB    " });
+    store.put("member", { ...ben, id: "m2" });
+    lose(
+      member("m1", { fields: ["role"], before: { role: "AB    " }, after: { role: "AB" } }),
+      out("m2", "ben"),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.remove("member", "m2");
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1, delete m2", "4s reconnects: ben"]);
+  });
+
   it("somebody else has written it since: it's told as it is, and again when it changes", async () => {
     const { store, events, lose } = start();
     store.put("member", { ...ben, role: "host" });
@@ -890,7 +977,62 @@ describe("a write that takes nothing from anybody", () => {
       expect(store.reads).toHaveLength(3);
     });
 
+    it("are nobody's to know after a touch, which may have changed any of them", async () => {
+      const { store, events } = lost(
+        task("t1", {}, { values: { title: "New" }, counted: ["likes"] }),
+        // Raw SQL has set the title to something else.
+        task("t1", { fields: ["*"] }),
+      );
+      store.put("task", { id: "t1", title: "By raw SQL" });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["0s told: update t1", "30s told: update t1"]);
+    });
+
     const noon = new Date("2026-12-30T12:00:00.000Z");
+
+    /** Columns that keep less of a value than they are given, or spell it another way. */
+    const kept: readonly (readonly [string, unknown, unknown])[] = [
+      ["the day of a date", new Date("2026-12-30T00:00:00.000Z"), noon],
+      ["the time of a date", new Date("1970-01-01T12:00:00.000Z"), noon],
+      ["a text of a fixed length", "AB    ", "AB"],
+      ["a UUID", "aaaa-0b5c", "AAAA-0B5C"],
+      ["a decimal", { toString: () => "12.34" }, 12.344],
+      ["the same decimal, as a number", { toString: () => "12.5" }, 12.5],
+      [
+        "JSON with a key that is undefined",
+        [{ userId: "di", level: "Read" }],
+        [{ userId: "di", level: "Read", note: undefined }],
+      ],
+      ["JSON with a date in it", { at: noon.toISOString() }, { at: noon }],
+      ["a list of bigints, as texts", ["1"], [1n]],
+    ];
+    it.each(kept)(
+      "prove nothing when the column held them before, as it keeps them: %s",
+      async (_name, holds, given) => {
+        const change = { before: { x: holds }, after: { x: given } };
+        for (const writes of [
+          [task("t1", { ...change, fields: ["x", "details"] }, {})],
+          [task("t1", { ...change, fields: ["x"] }, {}), task("t3", { fields: ["details"] }, {})],
+        ]) {
+          const { store, events } = lost(...writes);
+          store.put("task", { id: "t1", x: holds });
+          await pass(10 * MINUTE);
+          const what = writes.map(({ id }) => `update ${id}`).join(", ");
+          expect(events).toEqual([`0s told: ${what}`, `30s told: ${what}`]);
+        }
+      },
+    );
+
+    it("are told once when such a column is all that was written", async () => {
+      const day = new Date("2026-12-30T00:00:00.000Z");
+      const { store, events } = lost(
+        task("t1", { fields: ["x"], before: { x: day }, after: { x: noon } }, {}),
+      );
+      store.put("task", { id: "t1", x: day });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["0s told: update t1"]);
+    });
+
     it.each([
       ["a date as a text", noon, noon.toISOString()],
       ["a decimal as a text", { toString: () => "1.5" }, "1.50"],
@@ -968,6 +1110,64 @@ describe("a write that takes nothing from anybody", () => {
       store.put("task", { id: "u2", email: "bob@example.com" });
       await pass(1_000);
       expect(events).toEqual(["4s told: create u1, update u2"]);
+    });
+  });
+
+  describe("a row whose key the database spells its own way", () => {
+    const plain = (value: unknown): unknown =>
+      typeof value === "string" ? value.trimEnd().toLowerCase() : value;
+    const name = (code: string): string => nameOfKey({ code }) ?? "";
+    const spelled = [
+      ["a UUID", "aaaa-0b5c", "AAAA-0B5C"],
+      ["a text of a fixed length", "ab  ", "ab"],
+      ["a text without upper and lower case", "Ada@example.com", "ada@example.com"],
+    ] as const;
+
+    it.each(spelled)("is found after an update: %s", async (_name, holds, asked) => {
+      const { store, events } = lost(task(name(asked), {}, { values: { title: "New" } }));
+      store.isSame = (held, wanted) => plain(held) === plain(wanted);
+      store.put("task", { id: "u1", code: holds, title: "Old" });
+      await pass(3_000);
+      expect(events).toEqual([]);
+      store.put("task", { id: "u1", code: holds, title: "New" });
+      await pass(MINUTE);
+      expect(events).toEqual(["4s told: update u1"]);
+      expect(store.reads).toHaveLength(3);
+    });
+
+    it.each(spelled)("isn't gone as long as it's there: %s", async (_name, holds, asked) => {
+      const { store, events } = lost(task(name(asked), { op: "delete" }));
+      store.isSame = (held, wanted) => plain(held) === plain(wanted);
+      store.put("task", { id: "u1", code: holds });
+      await pass(3_000);
+      expect(events).toEqual([]);
+      store.remove("task", "u1");
+      await pass(MINUTE);
+      expect(events).toEqual(['4s told: delete ?{"code":1}']);
+    });
+
+    it("isn't one that only looks like it, and the database says so", async () => {
+      const { store, events, lose, known } = lost(
+        task(name("ab"), {}, { values: { title: "New" } }),
+      );
+      // Here upper and lower case count.
+      store.put("task", { id: "u1", code: "ab", title: "Old" });
+      lose(task(name("AB"), { op: "delete" }));
+      await pass(0);
+      expect(events).toEqual(['0s told: delete ?{"code":1}']);
+      expect(store.reads).toEqual(["0s task", "0s task"]);
+      known();
+    });
+
+    it("is found by two of its spellings at once", async () => {
+      const { store, events, lose, known } = lost(task(name("ab"), { op: "delete" }));
+      store.isSame = (held, wanted) => plain(held) === plain(wanted);
+      store.put("task", { id: "u1", code: "ab" });
+      const other = lose(task(name("AB"), { op: "delete" }));
+      await pass(3_000);
+      expect(events).toEqual([]);
+      known();
+      other?.known();
     });
   });
 

@@ -14,7 +14,9 @@
 //   or a row that somebody has changed meanwhile would count as gone.
 // - An update that sets no interested column has read nothing either. It's
 //   known by the ids in its `where`, or, when that finds one row, by the unique
-//   key there, as the row has it once the update is stored.
+//   key there, as the row has it once the update is stored. One that takes that
+//   key away, and sets it to `null`, leaves nothing to find its row by: any
+//   number of rows may have no key.
 // - A created row is known by the id that `data` gives it. Without one nobody
 //   can look for it, and there is no record.
 // - What a change gives its row is kept beside its record, as far as a look can
@@ -177,6 +179,11 @@ function isValue(value: unknown): boolean {
   return value === null || value instanceof Date || !["object", "undefined"].includes(typeof value);
 }
 
+/** True for a value that a unique key finds a row by. Any number of rows may have `null` there. */
+function isUnique(value: unknown): boolean {
+  return value !== null && isValue(value);
+}
+
 /** What a `where` asks of a column when it asks for one value: `{ equals: "Read" }` is `"Read"`. */
 function valueAsked(asked: unknown): unknown {
   const isOne = isRecord(asked) && Object.keys(asked).join() === "equals" && isValue(asked.equals);
@@ -191,7 +198,7 @@ function valueAsked(asked: unknown): unknown {
  */
 function isKey(name: string, parts: Row, keys: UniqueKeys | undefined, isAlone: boolean): boolean {
   const columns = Object.keys(parts);
-  if (columns.length < 2 || !Object.values(parts).every(isValue)) {
+  if (columns.length < 2 || !Object.values(parts).every(isUnique)) {
     return false;
   }
   const isNamedSo =
@@ -221,19 +228,20 @@ function namedRow(where: unknown, keys?: UniqueKeys): Named {
     isRecord(value) && isKey(name, value, keys, asked.length === 1) ? [value] : [],
   );
   const values = Object.assign(Object.fromEntries(single), ...together) as Row;
+  const finding = single.filter(([, value]) => isUnique(value));
   const [key] = together;
   if (key !== undefined) {
     return { values, key };
   }
   if (keys !== undefined) {
-    const unique = single.find(([name]) => keys.has(name));
+    const unique = finding.find(([name]) => keys.has(name));
     return unique === undefined ? namedRow(where) : { values, key: Object.fromEntries([unique]) };
   }
   // One of the columns is unique, unless the key is among the rest, by a name of its own.
   const mayBeElsewhere = asked.some(
     ([, value]) => isRecord(value) && Object.keys(value).length > 1,
   );
-  return { values, key: mayBeElsewhere ? {} : Object.fromEntries(single) };
+  return { values, key: mayBeElsewhere ? {} : Object.fromEntries(finding) };
 }
 
 /**
@@ -252,7 +260,7 @@ export function namesOfRow({ keys }: Target, where: unknown, data: unknown): str
     ([column, value]) =>
       [column, given[column] === undefined ? value : valueIn(given[column])] as const,
   );
-  const name = key.every(([, value]) => isValue(value))
+  const name = key.every(([, value]) => isUnique(value))
     ? nameOfKey(Object.fromEntries(key))
     : undefined;
   return name === undefined ? [] : [name];

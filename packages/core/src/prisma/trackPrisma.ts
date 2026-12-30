@@ -234,7 +234,10 @@ function transactionRuntime(shared: SharedRuntime, lineage: Lineage): Runtime {
     // Its operations run in its transaction, never in an array-form batch holding them.
     inBatch: () => false,
     // The end of the transaction decides, whatever becomes of a statement in it.
-    send: (_tried, run) => run(),
+    send: (_tried, run) => {
+      lineage.at(-1)?.tries();
+      return run();
+    },
     delegate: (model) => delegateOf(lineage.at(-1)?.client, model),
     record: (writes) => {
       lineage.at(-1)?.record(writes);
@@ -245,7 +248,27 @@ function transactionRuntime(shared: SharedRuntime, lineage: Lineage): Runtime {
   };
 }
 
-function createHook(runtime: Runtime) {
+/** Raw SQL whose answer is a count: it's there to write. */
+function executes(operation: string): boolean {
+  return operation.startsWith("$executeRaw");
+}
+
+/**
+ * Raw SQL that may write, by its text: `$queryRaw` takes an `INSERT ... RETURNING`
+ * too. Only a transaction asks, to tell whether its COMMIT has anything to store.
+ */
+function mayWrite(operation: string, args: unknown): boolean {
+  if (!operation.startsWith("$queryRaw")) {
+    return executes(operation);
+  }
+  const text: unknown = Array.isArray(args)
+    ? args[0]
+    : (args as { readonly sql?: unknown } | undefined)?.sql;
+  return typeof text !== "string" || !/^\s*SELECT\b/i.test(text);
+}
+
+/** The hook over `runtime`. `writesRaw` tells the operations of no model that count as writes. */
+function createHook(runtime: Runtime, writesRaw: (operation: string, args: unknown) => boolean) {
   return async function track({ model, operation, args, query }: QueryHookArgs): Promise<unknown> {
     const handler = model === undefined ? undefined : WRITE_OPERATIONS[operation];
     if (
@@ -256,7 +279,7 @@ function createHook(runtime: Runtime) {
     ) {
       count(runtime, model, operation, args);
       // Nobody can look for these. But the app hears that they may be stored.
-      const isWrite = handler !== undefined || operation.startsWith("$executeRaw");
+      const isWrite = handler !== undefined || (model === undefined && writesRaw(operation, args));
       return isWrite && runtime.live()
         ? runtime.send(
             () => [],
@@ -443,7 +466,7 @@ async function rootTransaction(
   const lineage: Lineage = [];
   const client = settings.base.$extends({
     name: "quickdraw-tracking-transaction",
-    query: { $allOperations: createHook(transactionRuntime(shared, lineage)) },
+    query: { $allOperations: createHook(transactionRuntime(shared, lineage), mayWrite) },
   });
   const frame = shared.tracker.openTransaction("interactive");
   let sent: Sent | undefined;
@@ -453,7 +476,8 @@ async function rootTransaction(
     const result = await frame.run(() =>
       (arg as (client: unknown) => unknown)(nestable(shared, tx, lineage)),
     );
-    sent = frame.sent();
+    // Without a write there is nothing that its COMMIT could store.
+    sent = frame.hasTried() ? frame.sent() : undefined;
     return result;
   };
   return await settled(frame, lineage, () =>
@@ -646,7 +670,12 @@ export function trackPrisma<C extends PrismaClientLike>(
   };
   const hooked = client.$extends({
     name: "quickdraw-tracking",
-    query: { $allOperations: createHook(rootRuntime(shared, () => root)) },
+    query: {
+      $allOperations: createHook(
+        rootRuntime(shared, () => root),
+        executes,
+      ),
+    },
   });
   root = hooked;
   const settings: TransactionSettings = { shared, base: client, hooked };

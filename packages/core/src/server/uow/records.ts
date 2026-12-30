@@ -64,6 +64,11 @@ function lastGiven(history: readonly WriteRecord[]): Given {
   const counted = new Set<string>();
   for (const record of history) {
     const given = valuesOf(record);
+    // After a touch, any column may hold anything.
+    if (record.fields.includes(ANY_FIELD)) {
+      values.clear();
+      counted.clear();
+    }
     for (const field of record.fields) {
       values.delete(field);
       counted.delete(field);
@@ -200,7 +205,7 @@ function mergeRow(history: History): WriteRecord | undefined {
 export function mergeRecords(records: readonly WriteRecord[]): WriteRecord[] {
   const rows = new Map<string, [WriteRecord, ...WriteRecord[]]>();
   for (const record of records) {
-    const key = `${record.model}\u0000${record.id}`;
+    const key = rowKey(record);
     const history = rows.get(key);
     if (history === undefined) {
       rows.set(key, [record]);
