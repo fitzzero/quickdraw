@@ -491,7 +491,9 @@ model TaskLabel {
 ## Contracts
 
 A contract is plain data plus schemas, so browser code imports it without
-any server code (design: `docs/rfcs/0003-v5.md`, section 2).
+any server code (design: `docs/rfcs/0003-v5.md`, section 2). One line in the
+build leaves the schemas and descriptions out of the pages:
+[Contracts in a page](docs/clients.md#contracts-in-a-page).
 
 <!-- example: packages/shared/src/contracts/examples.ts#outputs -->
 
@@ -5515,7 +5517,8 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
 | `./client/core`    | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
-| `./bundler`        | for an app's build: `forPages.esbuild()`, an esbuild plugin that gives each page only the client functions it uses                                                                                                                                                           |
+| `./page`           | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                       |
+| `./bundler`        | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                          |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |
 | `./testing/client` | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                    |

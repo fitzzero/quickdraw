@@ -290,6 +290,18 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   `@fitzzero/quickdraw-core/bundler` to its plugins, so each page loads only
   what it uses, and imports by name, never `import * as`; Vite, webpack and
   Next.js need nothing.
+- A page reads names and a few facts of a contract. `forPages.esbuild({
+contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
+"src/contracts" })` in the build of the pages takes the schemas and the
+  descriptions out, and zod with them; with Next.js the shared package gets a
+  second tsup build with it and names that file under `browser`
+  (`docs/clients.md`, "Contracts in a page"). Then no schema of that folder
+  works in a page: `parse`, `.options` or `~standard` throws "Contract schemas
+  are not sent to the browser". Write a list such as an enum's as a constant and
+  give it to the schema, check a form with a plain guard or with a schema from a
+  file outside the folder, and give a page that hosts a room (`defineHost`) the
+  whole contract through `import()`. The schemas that the kits make are in no
+  page, with or without the line. Never write a stand-in for zod by hand.
 - React-free live data is a live store:
   `const live = liveStoreOf(connection)` (before `open()`, one per
   connection), then
