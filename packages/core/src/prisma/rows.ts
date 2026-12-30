@@ -2,6 +2,7 @@
 // to it: for writes the database answered (`operations.ts`), and for those
 // whose answer got lost (`tried.ts`).
 
+import { remember, type Given } from "../server/uow/records";
 import type { WriteRecord } from "../server/uow/types";
 
 /** A row a Prisma operation returned. */
@@ -12,6 +13,22 @@ export type Values = Readonly<Record<string, unknown>>;
 
 export function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** The columns that the `data` of a write names, of one row or of several. */
+export function keysOf(data: unknown): string[] {
+  if (Array.isArray(data)) {
+    return [...new Set(data.flatMap((item) => keysOf(item)))];
+  }
+  return isRecord(data) ? Object.keys(data) : [];
+}
+
+/** The rows in what an operation returned, or in the `data` it was given: one, or several. */
+export function rowsOf(result: unknown): Row[] {
+  if (Array.isArray(result)) {
+    return result.filter(isRecord);
+  }
+  return isRecord(result) ? [result] : [];
 }
 
 /** A row's id as the tracker keys it: a string, or a number or bigint as a string. */
@@ -37,11 +54,13 @@ export interface Written {
   readonly op: WriteRecord["op"];
   readonly fields: readonly string[];
   readonly interest: readonly string[];
+  /** What an update gives each of its rows, kept beside the record: its COMMIT may still get lost. */
+  readonly given?: Given | undefined;
 }
 
 /** The record of a write to the row `id`: `row` as it is now, or as it was for a delete, and its `old` values. */
 export function recordOf(
-  { model, op, fields, interest }: Written,
+  { model, op, fields, interest, given }: Written,
   id: string,
   row: Row,
   old?: Values,
@@ -49,7 +68,7 @@ export function recordOf(
   const values = pick(row, interest);
   const before = op === "delete" ? values : old;
   const after = op === "delete" ? undefined : values;
-  return {
+  const record: WriteRecord = {
     model,
     id,
     op,
@@ -57,4 +76,5 @@ export function recordOf(
     ...(before === undefined || Object.keys(before).length === 0 ? {} : { before }),
     ...(after === undefined ? {} : { after }),
   };
+  return given === undefined ? record : remember(record, given);
 }

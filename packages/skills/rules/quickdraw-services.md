@@ -92,9 +92,15 @@ export const taskService = qd.defineService(task, {
   own: with `query_timeout` alone, writes get lost without a word when the
   database goes silent. Another database, or a client with extensions, takes
   `trackPrisma(client)` from `@fitzzero/quickdraw-core/prisma`, applied last.
-- A write that fails with `TIMEOUT` may be stored: `isUnknownOutcome(error)`
-  from `@fitzzero/quickdraw-core/prisma` says so. Look before writing it again,
-  and give a create an id that the page makes when twice would be too much.
+- A write that the database gave no answer to may be stored:
+  `isUnknownOutcome(error)` from `@fitzzero/quickdraw-core/prisma` says so (not
+  the code `TIMEOUT`, which a slow call and a read have, too). The server looks
+  for it by itself, and every open page gets it once it's stored. So let the error
+  go on to the caller, who hears `TIMEOUT`: never look for the row, and never
+  `ctx.touch` it. Do it again only when twice does no harm: to remove a row or to
+  set a value, never `{ increment: 1 }`. Give a create that must not be there twice
+  an id that the page makes (`newId()`): the second one then says `CONFLICT`, which
+  means "it's there", and the server can find the row by it.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
   quickdraw-access.md), `timeoutMs`, `slowMs`, and for queries `share`

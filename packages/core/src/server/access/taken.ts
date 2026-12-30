@@ -13,6 +13,8 @@
 // | the columns of `owner` or `jsonAcl` change  | whoever the old ones give more       |
 // | a user's service-wide grants are written    | that user                            |
 // | (`auth.serviceAccessSource`)                |                                      |
+// | the same, and the write names the user by   | nobody, before a look has found the  |
+// | another key than the id                     | row. Its flush reads the grants anew |
 // | a user's own row is deleted: the grants are | that user                            |
 // | in it, or a policy says `owner("id")`       |                                      |
 // | a membership row, with the row it's on      | nobody: nothing new can be written   |
@@ -175,12 +177,15 @@ interface Loss {
 
 /** By a write to the row that holds a user's grants, whose id is the user's. */
 function byGrants(source: GrantsSource | undefined, write: WriteRecord): Loss[] {
-  // Without an id nobody knows whose row it was.
-  if (source === undefined || modelKey(source.model) !== modelKey(write.model) || !hasId(write)) {
+  if (source === undefined || modelKey(source.model) !== modelKey(write.model)) {
     return [];
   }
   const { id, fields } = write;
   const { column } = source;
+  if (!hasId(write)) {
+    // Nobody knows whose row it is, before a look has found it.
+    return !isGone(write) && fields.includes(column) ? [{ users: [], columns: [column] }] : [];
+  }
   return isGone(write) || fields.includes(column) || fields.includes(ANY_FIELD)
     ? [{ users: [id], columns: [column] }]
     : [];

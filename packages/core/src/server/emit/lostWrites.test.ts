@@ -1,5 +1,6 @@
-// What a write has taken from somebody stays taken, also when the database's
-// answer to it gets lost (`../uow/lostWrites.ts`): through a real server, real
+// A write reaches every open page, and what it has taken from somebody stays
+// taken, also when the database's answer to it gets lost
+// (`../uow/lostWrites.ts`): through a real server, real
 // sockets and PGlite behind a line that loses answers
 // (`test/prisma/lossyLine.ts`). In the cluster projects the page is on another
 // server than the one that wrote. When the server looks, and how often, is in
@@ -50,7 +51,13 @@ const order = [["id", "asc"]] as const;
 
 /** A project's tasks: `board` for whoever may read them, `review` for whoever may change them. */
 const taskContract = defineContract("taskService", {
-  entity: z.object({ id: z.string(), projectId: z.string(), title: z.string() }),
+  entity: z.object({
+    id: z.string(),
+    projectId: z.string(),
+    title: z.string(),
+    ordinal: z.number(),
+    details: z.object({ size: z.number() }).nullable(),
+  }),
   methods: {
     get: query({ input: z.object({ id: z.string() }), output: "entity" }),
     /** Into the project's room, as the app lets a member in. */
@@ -235,6 +242,9 @@ function browse(app: { readonly url: string }, userId: string) {
     /** How many times it has connected. */
     connected: () => sockets.size,
     titles: () => tasks.current().items.map(({ title }) => title),
+    items: () => tasks.current().items,
+    /** Its line breaks, and it comes back by itself. */
+    drop: () => connection.socket.io.engine.close(),
     error: () => tasks.current().error?.code,
   };
 }
@@ -320,6 +330,13 @@ describe("whoever is out hears nothing that is written afterwards, when the answ
     );
   });
 
+  it("somebody whose grants are taken away, by one write that names them by their address", async () => {
+    const { email } = await h.prisma.user.findUniqueOrThrow({ where: { id: board.ed } });
+    await check({ who: () => board.ed, take: () => Promise.resolve() }, "write", () =>
+      h.db.user.update({ where: { email }, data: { serviceAccess: {} } }),
+    );
+  });
+
   it("a member who is taken out, by a batch", async () => {
     await check({ who: () => board.bo, take: () => Promise.resolve() }, "COMMIT", () =>
       // Prisma sends a batch of one as a write without a COMMIT
@@ -329,6 +346,140 @@ describe("whoever is out hears nothing that is written afterwards, when the answ
       ]),
     );
   });
+});
+
+/** What is done to P1's tasks, and how a page shows it. */
+const changes = {
+  "a task is created": {
+    write: (db: Tx) => db.task.create({ data: { id: "new", projectId: board.p1, title: "New" } }),
+    shows: () => [{ id: "new", title: "New" }, { title: "T1" }],
+  },
+  "a task is renamed": {
+    write: (db: Tx) => db.task.update({ where: { id: board.t1 }, data: { title: "Renamed" } }),
+    shows: () => [{ title: "Renamed" }],
+  },
+  "a task is deleted": {
+    write: (db: Tx) => db.task.delete({ where: { id: board.t1 } }),
+    shows: () => [],
+  },
+  "a number counts up": {
+    write: (db: Tx) =>
+      db.task.update({ where: { id: board.t1 }, data: { ordinal: { increment: 1 } } }),
+    shows: () => [{ ordinal: 1 }],
+  },
+  "JSON changes": {
+    write: (db: Tx) => db.task.update({ where: { id: board.t1 }, data: { details: { size: 7 } } }),
+    shows: () => [{ details: { size: 7 } }],
+  },
+} as const;
+type Tx = Pick<PrismaClient, "task">;
+
+/** Both ways to write, and what gets no answer then. */
+const ways = [
+  ["a transaction", "COMMIT", (write) => h.db.$transaction(async (tx) => await write(tx))],
+  ["one write", "write", (write) => write(h.db)],
+] as const satisfies readonly (readonly [
+  string,
+  "COMMIT" | "write",
+  (write: (db: Tx) => Promise<unknown>) => Promise<unknown>,
+])[];
+
+describe("everybody who has the list open gets what is stored, when the answer got lost", () => {
+  const byId = (items: readonly { readonly id: string }[]) =>
+    [...items].sort((one, other) => Number(other.id === "new") - Number(one.id === "new"));
+  const each = Object.entries(changes).flatMap(([what, change]) =>
+    ways.map(([way, picked, send]) => ({ what, way, picked, send, ...change })),
+  );
+
+  it.each(each)("$what, by $way", async ({ picked, send, write, shows }) => {
+    const { app, run } = await start();
+    const bosPage = browse(app, board.bo);
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
+    line.next(picked, stored());
+    await expect(run(() => send(write))).rejects.toMatchObject({ code: "TIMEOUT" });
+    await eventually(() => expect(byId(bosPage.items())).toMatchObject(shows()));
+    // Nobody lost anything, so nobody's connection was closed.
+    expect(bosPage.connected()).toBe(1);
+  });
+
+  it.each(each)(
+    "$what, by $way, and the page connects anew before the server knows",
+    async ({ picked, send, write, shows }) => {
+      const { app, run } = await start();
+      const bosPage = browse(app, board.bo);
+      await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
+      line.next(picked, silentAfter(true));
+      await expect(run(() => send(write))).rejects.toMatchObject({ code: "TIMEOUT" });
+      bosPage.drop();
+      await eventually(() => expect(bosPage.connected()).toBe(2));
+      line.goOn();
+      await eventually(() => expect(byId(bosPage.items())).toMatchObject(shows()));
+    },
+  );
+
+  it("a form with all of its fields arrives late, and its title is the same", async () => {
+    const { app, run } = await start();
+    const bosPage = browse(app, board.bo);
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
+    const where = { id: board.t1 };
+    // The look sees the title that the row had before. The number is what comes late.
+    const write = { title: "T1", ordinal: { increment: 1 } };
+    line.next("write", notStored());
+    await expect(run((db) => db.task.update({ where, data: write }))).rejects.toMatchObject({
+      code: "TIMEOUT",
+    });
+    await app.frames.waitFor({ event: "qd:c", userId: board.bo });
+    expect(bosPage.items()).toMatchObject([{ ordinal: 0 }]);
+    await h.prisma.task.update({ where, data: write });
+    await eventually(() => expect(bosPage.items()).toMatchObject([{ ordinal: 1 }]));
+  });
+
+  it.each(ways)("nobody hears anything when it isn't stored: %s", async (_way, picked, send) => {
+    const { app, run, open, heard } = await start();
+    await open(board.bo);
+    for (const what of ["a task is created", "a task is renamed", "a task is deleted"] as const) {
+      app.frames.clear();
+      line.next(picked, notStored());
+      await expect(run(() => send(changes[what].write))).rejects.toMatchObject({
+        code: "TIMEOUT",
+      });
+      // It leaves after the look.
+      await run(rename(`After: ${what}`));
+      await app.frames.waitFor({ event: "qd:c", userId: board.bo });
+      expect(heard(board.bo)).toHaveLength(1);
+      expect(JSON.stringify(heard(board.bo))).toContain(`After: ${what}`);
+    }
+  });
+
+  it.each(ways)(
+    "nobody in another project hears anything, however long the database is away: %s",
+    async (_way, picked, send) => {
+      const { app, run, open } = await start();
+      await open(board.bo);
+      const edsPage = await app.connect(as(board.ed));
+      expect(
+        await emitWithAck(edsPage.socket, "qd:col:sub", {
+          s: "taskService",
+          c: "board",
+          scope: board.p2,
+        }),
+      ).toMatchObject({ ok: true });
+      app.frames.clear();
+      line.next(picked, silentAfter(true));
+      await expect(run(() => send(changes["a task is renamed"].write))).rejects.toMatchObject({
+        code: "TIMEOUT",
+      });
+      // The first look has given up by then.
+      await new Promise((go) => {
+        setTimeout(go, 1_200);
+      });
+      expect(app.frames()).toEqual([]);
+      line.goOn();
+      await app.frames.waitFor({ event: "qd:c", userId: board.bo });
+      expect(app.frames({ userId: board.ed })).toEqual([]);
+      expect(edsPage.socket.connected).toBe(true);
+    },
+  );
 });
 
 describe("the page of whoever is out", () => {

@@ -1,14 +1,20 @@
 // How the pipeline turns whatever a stage or handler threw into the error the
 // caller receives (RFC 0003 section 3). A `QuickdrawError` with one of the
 // error codes passes through. Prisma's two known request errors that callers
-// can act on become `CONFLICT` and `NOT_FOUND`. Everything else becomes
-// `INTERNAL` with the generic message, keeping the original as `cause` for
+// can act on become `CONFLICT` and `NOT_FOUND`. The error of a write that the
+// database gave no answer to becomes `TIMEOUT`, whatever the driver calls it:
+// nobody knows whether it's stored, and the caller has to hear that rather than
+// that it failed. Everything else becomes `INTERNAL` with the generic message, keeping the original as `cause` for
 // the log and for in-process callers; `toWire` never sends it. That includes
 // a `QuickdrawError` whose code is not one of the error codes, which a cast or
 // a 4.x port (`new QuickdrawError(404, ...)`) can build: no transport has a
 // reply or an HTTP status for it.
 
 import { INTERNAL_MESSAGE, isErrorCode, QuickdrawError } from "../../protocol/errors";
+import { isUnknownOutcome } from "../uow/unknownOutcome";
+
+/** What a caller hears of a write that got no answer. */
+const MAY_BE_STORED = "The database gave no answer, so nobody knows whether this is stored";
 
 /** The error a cancelled call settles with. */
 export function cancelledError(): QuickdrawError {
@@ -58,7 +64,10 @@ export function isTaken(error: unknown): boolean {
   return prismaCode(thrown) === "P2002";
 }
 
-function prismaError(error: unknown): QuickdrawError | undefined {
+function knownError(error: unknown): QuickdrawError | undefined {
+  if (isUnknownOutcome(error)) {
+    return new QuickdrawError("TIMEOUT", MAY_BE_STORED);
+  }
   const code = prismaCode(error);
   if (code === "P2002") {
     return new QuickdrawError("CONFLICT", "A unique constraint failed");
@@ -78,7 +87,7 @@ export function toQuickdrawError(error: unknown): QuickdrawError {
   if (error instanceof QuickdrawError && isErrorCode(error.code)) {
     return error;
   }
-  const mapped = prismaError(error) ?? new QuickdrawError("INTERNAL", INTERNAL_MESSAGE);
+  const mapped = knownError(error) ?? new QuickdrawError("INTERNAL", INTERNAL_MESSAGE);
   mapped.cause = error;
   return mapped;
 }

@@ -690,7 +690,9 @@ export const taskService = qd.defineService(task, {
   server logs a warning (category `quickdraw.call`) when a call that
   answered `TIMEOUT` goes on to commit writes. A nested `ctx.services`
   call's writes flush with its caller's run, so the warning fires only when
-  that outermost call answered `TIMEOUT`.
+  that outermost call answered `TIMEOUT`. A write that the database gave no
+  answer to says `TIMEOUT` as well, whatever the limit is ([Tracked
+  writes](#tracked-writes)).
 - `slowMs` is for a method that waits on purpose, such as a long poll: how
   long a call may take before the log warns of it, instead of the server's
   `slowMs` (1 s). A method that holds its answer for up to 50 s sets
@@ -802,24 +804,25 @@ export const draftService = qd.defineService(draft, {
 Errors are `QuickdrawError(code, message, data?)`. Anything else a handler
 throws reaches the caller as `INTERNAL` with a generic message, and is
 logged; Prisma's unique violation becomes `CONFLICT` and its missing row
-`NOT_FOUND`. A handler that answers something of its own for a name that
-somebody else has asks `isTaken(error)` from `@fitzzero/quickdraw-core/prisma`:
-it is true for that violation, also when another service's method met it
-(`ctx.services`), and false for a `CONFLICT` that a handler threw by itself.
-In a page, `whyOf(error)` makes a sentence for a person of each code ("Server
-components and other runtimes").
+`NOT_FOUND`. The error of a write that the database gave no answer to becomes
+`TIMEOUT`, since nobody knows whether it's stored. A handler that answers
+something of its own for a name that somebody else has asks `isTaken(error)` from
+`@fitzzero/quickdraw-core/prisma`: it is true for that violation, also when
+another service's method met it (`ctx.services`), and false for a `CONFLICT` that
+a handler threw by itself. In a page, `whyOf(error)` makes a sentence for a
+person of each code ("Server components and other runtimes").
 
-| Code              | HTTP | Meaning                                                  |
-| ----------------- | ---- | -------------------------------------------------------- |
-| `UNAUTHENTICATED` | 401  | no principal                                             |
-| `FORBIDDEN`       | 403  | access denied                                            |
-| `NOT_FOUND`       | 404  | unknown service, method or row                           |
-| `CONFLICT`        | 409  | unique or state conflict                                 |
-| `VALIDATION`      | 422  | input failed its schema; `data.issues` lists paths       |
-| `RATE_LIMITED`    | 429  | limiter or queue overflow; `data.retryAfterMs`           |
-| `CANCELLED`       | 499  | the caller cancelled                                     |
-| `TIMEOUT`         | 504  | the server stopped waiting; the handler may still commit |
-| `INTERNAL`        | 500  | everything else                                          |
+| Code              | HTTP | Meaning                                                                           |
+| ----------------- | ---- | --------------------------------------------------------------------------------- |
+| `UNAUTHENTICATED` | 401  | no principal                                                                      |
+| `FORBIDDEN`       | 403  | access denied                                                                     |
+| `NOT_FOUND`       | 404  | unknown service, method or row                                                    |
+| `CONFLICT`        | 409  | unique or state conflict                                                          |
+| `VALIDATION`      | 422  | input failed its schema; `data.issues` lists paths                                |
+| `RATE_LIMITED`    | 429  | limiter or queue overflow; `data.retryAfterMs`                                    |
+| `CANCELLED`       | 499  | the caller cancelled                                                              |
+| `TIMEOUT`         | 504  | the server or the database gave no answer in time; what was written may be stored |
+| `INTERNAL`        | 500  | everything else                                                                   |
 
 An app adds its own fields to every `ctx` once, through `initQuickdraw`:
 
@@ -1100,9 +1103,9 @@ An app says which database it has in one line,
 - No query waits for ever. When the database gives no answer within the limit
   (`DB_QUERY_TIMEOUT_MS`, 20 seconds), it fails with `TIMEOUT`, and what somebody
   else writes next is stored on a connection that works.
-- A write that fails with `TIMEOUT` may be stored all the same.
-  `isUnknownOutcome(error)` from `@fitzzero/quickdraw-core/prisma` says so: look
-  before doing it again.
+- A write that got no answer may be stored all the same.
+  `isUnknownOutcome(error)` from `@fitzzero/quickdraw-core/prisma` says so. The
+  server looks for it by itself (below).
 - `problem()` says why a server must not start with these settings, or `null`.
   `close()` ends both clients, and a script that doesn't call it never ends.
 
@@ -1138,12 +1141,23 @@ client; apply it last.
   rows its earlier statements changed may be missed (a development warning names
   the model and operation).
 - When the database's answer to a write or a COMMIT gets lost, the app's code
-  hears an error, and nobody knows whether it's stored. What it has taken from
-  somebody stays taken all the same. The server looks for the row, and whoever is
-  out hears nothing that is written later. When the database says nothing for a
-  second, only the pages of the people concerned connect anew. What an app does by
-  hand after a commit doesn't run then. For those people their closed connection
-  makes up for it, and anything else that has to happen belongs in a `finally`.
+  hears an error, and nobody knows whether it's stored. The server looks for the
+  row, and once it's stored, every page that has it open gets it like any other
+  write. So an app has little to do:
+  - Let the error go on to the caller, who hears `TIMEOUT`. The page keeps what it
+    shows, looks by itself, and says what became of it.
+  - Don't look for the row, and don't touch it. The server does that.
+  - Do it again only when twice does no harm. To take somebody out or to set a
+    value does none. To count up does: twice 1 is 2. So does a create, which is
+    there twice, unless the page has made its id (`newId()`). Then the second one
+    says `CONFLICT`, which means that it's there. What must not be there twice
+    gets such an id. The server finds a row by it, too. Outside of a transaction
+    nobody can find a create without one.
+- What such a write has taken from somebody stays taken, too: whoever is out hears
+  nothing that is written later. When the database says nothing for a second, only
+  the pages of the people concerned connect anew. What an app does by hand after a
+  commit doesn't run then. For those people their closed connection makes up for
+  it, and anything else that has to happen belongs in a `finally`.
   An app with a driver of its own says once which errors leave a write open:
   `trackPrisma(client, { isUnknownOutcome: (error) => ... })`.
   [Whoever loses something by such a write](docs/deploying.md#whoever-loses-something-by-such-a-write)

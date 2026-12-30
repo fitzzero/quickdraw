@@ -38,6 +38,7 @@ import {
   type FlushSink,
 } from "../../src/server/index";
 import { createTestApp, type TestApp } from "../../src/testing/index";
+import type { LossyLine } from "../prisma/lossyLine";
 import type { PrismaClient } from "../prisma/setup";
 import { projectContract, taskContract } from "./contracts";
 
@@ -194,15 +195,16 @@ export async function startApp(
 /**
  * The suite's harness: call once per test file. Each file gets a PGlite
  * database, each test a freshly seeded board and its own app, closed after
- * the test.
+ * the test. With a `line` the app loses the answers of its database that a test
+ * picks (`test/prisma/lossyLine.ts`).
  */
-export function e2eApp() {
+export function e2eApp(database: { readonly line?: LossyLine } = {}) {
   let harness: Harness | undefined;
   let seeded: E2EBoard | undefined;
   const apps: TestApp[] = [];
 
   beforeAll(async () => {
-    harness = await createHarness();
+    harness = await createHarness(database);
   }, 60_000);
   afterAll(async () => {
     await harness?.close();

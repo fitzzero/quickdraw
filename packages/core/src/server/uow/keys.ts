@@ -2,11 +2,14 @@
 // unique key: `delete({ where: { chatId_userId: { chatId, userId } } })`. The
 // answer says which row that was. When it gets lost, the key is all there is.
 //
+// The same goes for an update or an upsert that has read nothing first.
+//
 // So such a write's record has a name in place of the row's id: `?`, and the
 // key as JSON. No row has that id. Two of them in one transaction stay two,
 // and whoever looks for the row finds the key in it (`lostRows.ts`).
 //
-// Once the row is known to be gone, the key has done its work. What is in there
+// A row that is there says its id once it's found, and is told by that. Once the
+// row is known to be gone, the key has done its work. What is in there
 // is nobody's business: an email, or the token of an invitation. So everybody
 // else gets the name without the values (`withoutKeys`). Even then it's no id:
 // no row is read by it, and no page ever sees it (`hasId`).

@@ -8,6 +8,29 @@ places of that change in an app, or makes the edit.
 
 ### Behavior changes
 
+- **A write that got no answer says `TIMEOUT` instead of `INTERNAL`.** The database
+  stores a message, and its answer gets lost. Until now whoever sent it heard that
+  it failed, and their page took it off the screen, though it was there. Now the page
+  hears that nobody knows, keeps the message, and looks by itself. An error of
+  quickdraw's own that a handler throws stays what it is.
+  (note: none, an app hears it only from a database that stops answering)
+- **Everybody else gets such a write, too, without a word from the app.** The server
+  looks for its row, and once it's stored, every page that has it open hears of it as
+  of any other write, also from another server. Nobody hears anything of one that
+  isn't stored. An app that looked for the row itself and called `ctx.touch` can take
+  that out. Nobody can find a create without an id of its own that is in no
+  transaction. `docs/deploying.md` has what the server can find, and when to do a
+  write again ("A write that got no answer").
+  (note: none, only a running server whose database stops answering shows it)
+- **`isUnknownOutcome(error)` from `@fitzzero/quickdraw-core/prisma` is exact.** It
+  was true for every `TIMEOUT`. Now it's true for a write or a COMMIT that got no
+  answer, whatever the driver calls it, also when the app has put an error of its own
+  around it. It's false for a read, for a call that only ran too long, and for a
+  `db.$transaction(async (tx) => ...)` that never got to its COMMIT. Of a
+  `db.$transaction([...])` nobody can tell how far it got, so it's true with a write
+  in it, and false when it only reads. The function of that name for pages stays
+  as it is.
+  (note: none, an app hears it only from a database that stops answering)
 - **What a write takes from somebody stays taken, also when the database's answer
   gets lost.** Somebody is taken out of a chat, the database stores it, and the line
   breaks before its answer arrives. Until now nobody checked that person's access

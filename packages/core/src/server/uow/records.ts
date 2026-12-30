@@ -22,6 +22,10 @@
 // - A row whose merged write is a `delete` carries the junction `links` its
 //   delete records read, per junction, concatenated; none unless every one
 //   of them read that junction's.
+//
+// What a change has given its row stays beside its record (`remember`), for
+// whoever has to find out whether it's stored (`lostRows.ts`). It's no part of
+// the record: apps compare whole records in their tests.
 
 import { rowKey } from "./keys";
 import { ANY_FIELD, type WriteRecord } from "./types";
@@ -30,6 +34,49 @@ import { ANY_FIELD, type WriteRecord } from "./types";
 export { rowKey } from "./keys";
 
 type Values = Readonly<Record<string, unknown>>;
+
+/** What a change has given its row, as far as a look can compare it. */
+export interface Given {
+  /** The new values that are plain and short, by their column. */
+  readonly values: Values;
+  /** The columns that only count up or down: `{ increment: 1 }`. */
+  readonly counted: readonly string[];
+}
+
+const NOTHING_GIVEN: Given = Object.freeze({ values: Object.freeze({}), counted: [] });
+
+const givenTo = new WeakMap<WriteRecord, Given>();
+
+/** Keeps what a change has given its row, and gives `record` back. */
+export function remember(record: WriteRecord, given: Given): WriteRecord {
+  givenTo.set(record, given);
+  return record;
+}
+
+/** What a change has given its row: {@link remember}. Nothing for any other write, such as a touch. */
+export function valuesOf(record: WriteRecord): Given {
+  return givenTo.get(record) ?? NOTHING_GIVEN;
+}
+
+/** What several changes of a row have given it in the end: a field that was set again has nothing of before. */
+function lastGiven(history: readonly WriteRecord[]): Given {
+  const values = new Map<string, unknown>();
+  const counted = new Set<string>();
+  for (const record of history) {
+    const given = valuesOf(record);
+    for (const field of record.fields) {
+      values.delete(field);
+      counted.delete(field);
+    }
+    for (const [column, value] of Object.entries(given.values)) {
+      values.set(column, value);
+    }
+    for (const column of given.counted) {
+      counted.add(column);
+    }
+  }
+  return { values: Object.fromEntries(values), counted: [...counted] };
+}
 
 /** One row's writes, oldest first. */
 type History = readonly [WriteRecord, ...WriteRecord[]];
@@ -72,7 +119,7 @@ function finalOp(history: History): WriteRecord["op"] {
 }
 
 /** The writes since the row was last deleted: what its `after` values describe. */
-function sinceLastDelete(history: History): readonly WriteRecord[] {
+function sinceLastDelete(history: readonly WriteRecord[]): readonly WriteRecord[] {
   let start = 0;
   history.forEach((record, index) => {
     if (record.op === "delete") {
@@ -170,25 +217,27 @@ export function mergeRecords(records: readonly WriteRecord[]): WriteRecord[] {
  * the same unit has deleted it first, it has a `before`, though it's empty if
  * nobody has read a value. When an upsert may have found it, it goes on saying
  * `mayHaveExisted`. A flush has no use for either: its sinks send a created row
- * whole.
+ * whole. Each has what all of its row's changes together have given it.
  */
 export function mergeInDoubt(records: readonly WriteRecord[]): WriteRecord[] {
-  const firsts = new Map<string, WriteRecord>();
-  const deleted = new Set<string>();
+  const histories = new Map<string, WriteRecord[]>();
   for (const record of records) {
     const key = rowKey(record);
-    firsts.set(key, firsts.get(key) ?? record);
-    if (record.op === "delete") {
-      deleted.add(key);
-    }
+    const history = histories.get(key) ?? [];
+    history.push(record);
+    histories.set(key, history);
   }
-  return mergeRecords(records).map((record) => {
-    const key = rowKey(record);
-    if (record.op !== "create" || created(firsts.get(key) ?? record)) {
+  const marked = (record: WriteRecord, history: readonly WriteRecord[]): WriteRecord => {
+    if (record.op !== "create" || created(history[0] ?? record)) {
       return record;
     }
-    return deleted.has(key)
+    return history.some(({ op }) => op === "delete")
       ? { ...record, before: record.before ?? {} }
       : { ...record, mayHaveExisted: true };
+  };
+  return mergeRecords(records).map((record) => {
+    const history = histories.get(rowKey(record)) ?? [record];
+    const merged = marked(record, history);
+    return merged === history[0] ? merged : remember(merged, lastGiven(sinceLastDelete(history)));
   });
 }
