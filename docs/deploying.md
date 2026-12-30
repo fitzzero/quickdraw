@@ -522,7 +522,9 @@ any removal it's the same, for some milliseconds.
   moved, or gives a lower level, to whom the column of `owner` or the list of
   `jsonAcl` gives less than before, whose service-wide grants are written, and
   whose own row is deleted. After a write to somebody's grants their pages connect
-  anew in any case, because nobody has read what was there before.
+  anew in any case, because nobody has read what was there before. The same goes
+  for a new role in a table that a `resolver` reads: only the app knows which of
+  its roles gives more.
 - **Nobody can say** after a `ctx.touch`, when any other row is deleted, or when a
   column changes that `inherit` or a `resolver` reads. No connection is closed
   then. Once the write is found, everybody's access is checked, as after any write.
@@ -538,7 +540,9 @@ any removal it's the same, for some milliseconds.
   refusal, the server looks.
 - **The log has two lines for each outage,** not two for each write: "The database
   gave no answer to ...", and "Nothing is in doubt any more. ..." with how many
-  writes were stored.
+  writes were stored. An error "Nobody can find out whether ... is stored" is about
+  a row that can't be read at all, for example since `ctx.touch` got something that
+  is no id there. Nobody looks for that write again.
 
 ### Settings
 
@@ -833,10 +837,15 @@ first four is wrong.
   transaction by another key than the user's id
   (`update({ where: { email }, data: { serviceAccess } })`), and for a statement
   inside a transaction that got no answer when the app catches that and commits.
-- A `delete` outside a transaction that names its row by another key than the id,
-  and whose answer got lost: nobody knows that id any more. Whoever lost their
-  access by it is out, but a list of these rows shows the row until it's loaded
-  again.
+- A `delete` that names its row by another key than the id, as in
+  `delete({ where: { email } })`, and whose answer got lost: nobody knows that id any
+  more. Everybody's access to the rows of that service is checked then. The list that
+  the key names is loaded again, or every open list of these rows when it names none.
+  But when it was a user's own row, nobody knows whose connections to close, and that
+  user's other pages go on until they connect anew. A page that shows the row itself
+  keeps it, too, when its user may read any row there (`everyone`, a service-wide
+  grant). Neither happens with a `delete` by the id, or in
+  `db.$transaction(async (tx) => ...)`.
 - The two nodes of the test projects run in one process: state kept per
   module (the process clock of `rev.ts`) is shared by them there, unlike in a
   real deployment; the counter's own tests run each node's counter apart.

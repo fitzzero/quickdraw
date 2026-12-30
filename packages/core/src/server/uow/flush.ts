@@ -133,9 +133,10 @@ export interface FlushRevisions {
   /**
    * Called when a flush arrives: `undefined` to keep the flush's own
    * revision, or a function that resolves with the revision to use instead,
-   * called when the flush's turn comes.
+   * called when the flush's turn comes. That one is past `left`, the highest
+   * that has left by then, and known to every server of the cluster.
    */
-  forFlush(): (() => Promise<number>) | undefined;
+  forFlush(): ((left: Revision) => Promise<Revision>) | undefined;
 }
 
 /**
@@ -183,7 +184,8 @@ export interface OrderedSink extends FlushSink {
  * A flush that leaves before others that arrived first (one started from
  * inside a run, or in its turn by `inTurn`) took its revision after theirs.
  * They take a new one when they leave, or a page that has the row from the
- * first would drop what they say of it as older.
+ * first would drop what they say of it as older. With `revisions` that one is
+ * theirs to give, too: no other server would know of one that this process made.
  *
  * `observe` is told how long each flush waited for its turn and how long it
  * then took, the wait for a shared revision included: the flushes behind it
@@ -203,10 +205,7 @@ export function inRevisionOrder(
   let last: Promise<void> = Promise.resolve();
   /** The highest revision that has left. */
   let left = 0;
-  const leavingAs = (rev: Revision): Revision => {
-    left = rev > left ? rev : nextRev();
-    return left;
-  };
+  const pastLeft = (rev: Revision): Revision => (rev > left ? rev : nextRev());
   const queue = (fn: () => Promise<void>): Promise<void> => {
     const run = last.then(() => running.run(true, fn));
     last = run.catch(() => undefined);
@@ -230,7 +229,8 @@ export function inRevisionOrder(
         };
         late?.started(flush);
         try {
-          const rev = leavingAs(shared === undefined ? info.rev : await shared());
+          const rev = shared === undefined ? pastLeft(info.rev) : await shared(left);
+          left = Math.max(left, rev);
           await sink.flush(writes, { ...info, rev });
         } finally {
           const record = { ...flush, runMs: performance.now() - startedAt };

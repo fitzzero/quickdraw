@@ -468,6 +468,50 @@ describe("what is handed over of one write", () => {
     ]);
   });
 
+  it.each([
+    ["a role that the row must not have", { role: { not: "Read" } }, {}],
+    ["a role that it must have", { role: "Admin" }, { role: "Admin" }],
+    ["the same as a filter", { role: { equals: "Admin" } }, { role: "Admin" }],
+    ["a condition on its project", { project: { archived: false, name: "Launch" } }, {}],
+    ["one that is turned around", { NOT: { role: "Read" } }, {}],
+  ])(
+    "a guarded delete by another key: nothing but the key names the row (%s)",
+    async (_name, guard, values) => {
+      const pair = { projectId, userId };
+      await h.prisma.project.update({ where: { id: projectId }, data: { name: "Launch" } });
+      expect(
+        await lost((db) =>
+          db.projectMember.delete({ where: { projectId_userId: pair, ...guard } }),
+        ),
+      ).toEqual([
+        {
+          model: "projectMember",
+          id: `?${JSON.stringify(pair)}`,
+          op: "delete",
+          fields: [],
+          // The row was deleted, so it had what the guard asked for.
+          before: { ...pair, ...values },
+        },
+      ]);
+    },
+  );
+
+  it("a guarded delete by a key of one column: by that column", async () => {
+    const guest = { email: "guest@example.com", name: "Guest" };
+    const options = { interest: { user: ["name"] } };
+    const id = `?${JSON.stringify({ email: guest.email })}`;
+    const record = { model: "user", id, op: "delete", fields: [] };
+    for (const [name, values] of [
+      [{ not: "Ada" }, {}],
+      ["Guest", { before: { name: "Guest" } }],
+    ] as const) {
+      await h.prisma.user.create({ data: guest });
+      expect(
+        await lost((db) => db.user.delete({ where: { email: guest.email, name } }), options),
+      ).toEqual([{ ...record, ...values }]);
+    }
+  });
+
   it("a delete by nothing but the id: the id", async () => {
     expect(await lost((db) => db.projectMember.delete({ where: { id: memberId } }))).toEqual([
       { model: "projectMember", id: memberId, op: "delete", fields: [] },

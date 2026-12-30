@@ -10,6 +10,7 @@ import { defineContract, mutation } from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { captureLogger, deferred } from "../__tests__/fixtures";
 import {
+  owner,
   resolver,
   type AccessChange,
   type AccessOptions,
@@ -450,6 +451,33 @@ describe("eviction by tracked writes", () => {
     expect(await lookupOf(dispatcher, "taskService", board.ada, "t-new")).toEqual([3, "Admin"]);
     await dispatcher.run(() => h.db.project.delete({ where: { id: board.p2 } }));
     expect(changes).toEqual([{ service: "projectService", id: board.p2 }]);
+  });
+
+  it("forgets a deleted row whose policy reads nothing but its id", async () => {
+    const service = qd.defineService(defineContract("userService", { methods: {} }), {
+      model: "user",
+      access: owner("id"),
+      methods: {},
+    });
+    const dispatcher = qd.createDispatcher({
+      services: [service],
+      db: h.db,
+      access: { cacheMs: 60_000 },
+    });
+    const changes: AccessChange[] = [];
+    dispatcher.access.onAccessChanged((change) => {
+      changes.push(change);
+    });
+    const { id } = await h.prisma.user.create({ data: { email: "fay@example.com", name: "Fay" } });
+    const levelNow = async (): Promise<unknown> =>
+      (await dispatcher.access.levelsFor("userService", as(id), [id])).get(id);
+    expect(await levelNow()).toBe("Admin");
+    await dispatcher.run(() => h.db.user.update({ where: { id }, data: { name: "Fay B." } }));
+    expect(changes).toEqual([]);
+    await dispatcher.run(() => h.db.user.delete({ where: { id } }));
+    expect(await levelNow()).toBeNull();
+    // Another server forgets by this what it has kept of the row.
+    expect(changes).toEqual([{ service: "userService", id }]);
   });
 });
 

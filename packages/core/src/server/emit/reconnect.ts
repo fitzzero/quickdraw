@@ -41,7 +41,7 @@ export function reconnect(hub: Hub, { users, changes }: Pick<Taken, "users" | "c
     return;
   }
   closeHere(io, users);
-  if (!probe.local()) {
+  if (!probe.local() && users.size + changes.length > 0) {
     emitToNodes(io, RECONNECT_EVENT, { users: [...users], changes });
   }
 }

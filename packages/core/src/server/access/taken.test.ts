@@ -8,7 +8,7 @@ import { initQuickdraw } from "../init";
 import { createRegistry } from "../registry";
 import type { StorageAdapter } from "../storage";
 import { nameOfKey } from "../uow/keys";
-import { mergeRecords } from "../uow/records";
+import { mergeInDoubt, mergeRecords } from "../uow/records";
 import { ANY_FIELD, type WriteRecord } from "../uow/types";
 import { untrackedUnitOfWork } from "../uow/untracked";
 import { bindPolicies } from "./bindings";
@@ -44,6 +44,9 @@ const hostOfOpen = definePolicy({
     new Map(isOpen === true && typeof hostId === "string" ? [[hostId, "Admin"]] : []),
 });
 
+const crew = { model: "crew", entry: "showId", user: "userId", level: "role" } as const;
+const band = { ...crew, model: "band" } as const;
+
 /** Chats with members and an owner, documents with a list, users who own themselves, and what can't name anybody. */
 const services = [
   qd.defineService(chat, {
@@ -65,6 +68,29 @@ const services = [
     methods: {},
   }),
   qd.defineService(plain("gameService"), { model: "game", access: hostOfOpen, methods: {} }),
+  // Only the app knows what the roles in a crew or a band mean, whatever `levels` says of them.
+  qd.defineService(plain("stageService"), {
+    model: "stage",
+    access: anyOf(
+      owner("hostId"),
+      resolver({ levelsFor: () => ({}), reads: { memberships: [crew] } }),
+    ),
+    methods: {},
+  }),
+  qd.defineService(plain("tourService"), {
+    model: "tour",
+    access: resolver({
+      levelsFor: () => ({}),
+      reads: { memberships: [{ ...band, levels: { guest: "Read", player: "Moderate" } }] },
+    }),
+    methods: {},
+  }),
+  // Nothing in a room itself says who may read it, so nobody reads a value of it before a write.
+  qd.defineService(plain("roomService"), {
+    model: "room",
+    access: members({ model: "roomMember", entry: "roomId", user: "userId", level: "role" }),
+    methods: {},
+  }),
   qd.defineService(plain("userService"), {
     model: "user",
     access: anyOf(owner("id"), everyone("Read")),
@@ -197,6 +223,27 @@ describe("a membership row", () => {
     expect(taken(member("m1", { fields: ["nickname"], after: ben }))).toEqual(NOTHING);
   });
 
+  it.each([
+    ["crew", "stageService", "speaker", "listener"],
+    ["crew", "stageService", "listener", "speaker"],
+    // More by the table's own `levels`, which a resolver may read in another way.
+    ["band", "tourService", "guest", "player"],
+  ])(
+    "whose role a resolver reads names its user, whatever the roles are: %s of %s",
+    (model, service, from, to) => {
+      const at = { showId: "show-1", userId: "ben" };
+      const change = row(model, { before: { role: from }, after: { ...at, role: to } });
+      expect(taken(change)).toEqual({
+        users: ["ben"],
+        looksFor: 1,
+        changes: [{ service, id: "show-1", userId: "ben" }],
+      });
+      expect(taken(row(model, { fields: ["nickname"], after: { ...at, role: to } }))).toEqual(
+        NOTHING,
+      );
+    },
+  );
+
   it("whose role changes in the same writes as the app touches it counts as less", () => {
     const touched = member("m1", { fields: [ANY_FIELD] });
     const { users } = taken(role("reader", { role: "host" }), touched);
@@ -236,6 +283,24 @@ describe("a chat that is deleted with its 5,000 members", () => {
     const { users, looksFor } = taken(...all);
     expect(users).toHaveLength(5_000);
     expect(looksFor).toBe(5_000);
+  });
+});
+
+describe("a chat that stays", () => {
+  it("still has all of its members when something else changes in it", () => {
+    // A list is filtered by it, so the old value was read.
+    const archived = row("chat", { before: { archived: false }, after: { archived: true } });
+    expect(taken(archived)).toEqual(NOTHING);
+  });
+
+  it("has none of them when the same writes have deleted it and made it anew", () => {
+    const anew = [row("room", { op: "delete" }), row("room", { op: "create", fields: ["title"] })];
+    expect(findTaken(mergeInDoubt(anew)).changes).toEqual([
+      { service: "roomService", id: "room-1" },
+    ]);
+    // One that is new had none before, and one that an upsert has found keeps them.
+    expect(findTaken(mergeInDoubt(anew.slice(1))).writes).toEqual([]);
+    expect(taken(row("room", { op: "create", mayHaveExisted: true }))).toEqual(NOTHING);
   });
 });
 
@@ -324,17 +389,21 @@ describe("a row whose own columns give access", () => {
 });
 
 describe("a user's own row", () => {
-  it("that is deleted names that user, though no rule is about its columns", () => {
+  it("that is deleted names that user, though its policy reads nothing but the id", () => {
     expect(taken({ model: "user", id: "ben", op: "delete", fields: [] })).toEqual({
       users: ["ben"],
       looksFor: 1,
-      changes: [],
+      changes: [{ service: "userService", id: "ben" }],
     });
   });
 
-  it("that is deleted by its address names nobody, and isn't looked for", () => {
+  it("that is deleted by its address names nobody, and is looked for", () => {
     const id = nameOfKey({ email: "ben@example.com" }) ?? "";
-    expect(taken({ model: "user", id, op: "delete", fields: [] })).toEqual(NOTHING);
+    expect(taken({ model: "user", id, op: "delete", fields: [] })).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "userService" }],
+    });
   });
 
   it("that changes names nobody", () => {
@@ -466,6 +535,19 @@ describe("what the server has kept of it", () => {
     expect(cache.get(levels, "ben", "chat-1")).toBeUndefined();
     expect(cache.get(levels, "cyd", "chat-1")).toBeDefined();
     expect(cache.get(levels, "dan", "chat-1")).toBeDefined();
+  });
+
+  it("is dropped for a user whose own row is gone, or their page could be let in from memory", () => {
+    const cache = createAccessCache({ ttlMs: 60_000 });
+    const users = bindings.get("userService");
+    if (users === undefined) {
+      throw new Error("the users have a policy");
+    }
+    cache.set(users.rows, "", "ben", { id: "ben" });
+    cache.set(users.rows, "", "cyd", { id: "cyd" });
+    createFindTaken(bindings, cache)([row("user", { id: "ben", op: "delete" })]);
+    expect(cache.get(users.rows, "", "ben")).toBeUndefined();
+    expect(cache.get(users.rows, "", "cyd")).toBeDefined();
   });
 
   it("is dropped for every row when nobody knows which one is gone", () => {

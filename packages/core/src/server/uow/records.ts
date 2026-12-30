@@ -166,15 +166,29 @@ export function mergeRecords(records: readonly WriteRecord[]): WriteRecord[] {
 
 /**
  * The records merged for whoever asks what they have taken from somebody
- * (`lostWrites.ts`): a create that may have found its row goes on saying so,
- * whatever else was done to the row. A flush has no use for that, since its
- * sinks send a created row whole either way.
+ * (`lostWrites.ts`). A create says there whether its row was there before. When
+ * the same unit has deleted it first, it has a `before`, though it's empty if
+ * nobody has read a value. When an upsert may have found it, it goes on saying
+ * `mayHaveExisted`. A flush has no use for either: its sinks send a created row
+ * whole.
  */
 export function mergeInDoubt(records: readonly WriteRecord[]): WriteRecord[] {
-  const found = new Set(records.filter((record) => record.mayHaveExisted === true).map(rowKey));
-  return mergeRecords(records).map((record) =>
-    record.op === "create" && found.has(rowKey(record))
-      ? { ...record, mayHaveExisted: true }
-      : record,
-  );
+  const firsts = new Map<string, WriteRecord>();
+  const deleted = new Set<string>();
+  for (const record of records) {
+    const key = rowKey(record);
+    firsts.set(key, firsts.get(key) ?? record);
+    if (record.op === "delete") {
+      deleted.add(key);
+    }
+  }
+  return mergeRecords(records).map((record) => {
+    const key = rowKey(record);
+    if (record.op !== "create" || created(firsts.get(key) ?? record)) {
+      return record;
+    }
+    return deleted.has(key)
+      ? { ...record, before: record.before ?? {} }
+      : { ...record, mayHaveExisted: true };
+  });
 }

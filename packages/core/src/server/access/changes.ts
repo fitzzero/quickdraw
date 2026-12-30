@@ -24,7 +24,9 @@
 // subscribers stay in its room (they get its removal), and a row created
 // again with that id must authorize them again before its first frame. A new
 // id concerns no subscription, so its report costs a lookup in an index.
-// An update that sets none of the columns a policy reads changes nothing.
+// An update that sets none of the columns a policy reads changes nothing. A
+// policy that reads nothing but the row's id (`owner("id")`) still hangs on
+// whether there is such a row, so its creates and deletes count.
 // Evictions all happen before the first listener is told.
 //
 // With `cacheMs` on, the write evictor (`storage.onWrite`) evicts what the
@@ -121,7 +123,7 @@ export function rulesByModel(bindings: ReadonlyMap<string, Binding>): Map<string
     rules.set(key, [...(rules.get(key) ?? []), rule]);
   };
   for (const binding of bindings.values()) {
-    if (binding.columns.length > 0) {
+    if (binding.policy.reads.columns.length > 0) {
       add(binding.model, { kind: "rows", binding });
     }
     for (const [read, ns] of binding.memberships) {

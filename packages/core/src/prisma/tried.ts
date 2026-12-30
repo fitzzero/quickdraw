@@ -9,6 +9,9 @@
 //   foreign key that a nested write sets (`{ project: { connect } }`).
 // - A `delete` reads nothing first, so its row is known by its `where`: the
 //   id, or a name made of the unique key there (`../server/uow/keys.ts`).
+//   Whatever else is in there only says when the row may be deleted. A value
+//   that it asks for is an old value of the row. But it's no part of the key,
+//   or a row that somebody has changed meanwhile would count as gone.
 // - An update that sets no interested column has read nothing either. It's
 //   known by the ids in its `where`, which is enough for a user's grants.
 // - A create takes nothing from anybody, so none is made here.
@@ -16,6 +19,7 @@
 import { nameOfKey } from "../server/uow/keys";
 import type { WriteRecord } from "../server/uow/types";
 import { idOf, isRecord, pick, recordOf, type Row, type Values, type Written } from "./rows";
+import type { UniqueKeys } from "./schemaText";
 
 /** What an update does to its rows. */
 export interface Change {
@@ -104,46 +108,78 @@ function isValue(value: unknown): boolean {
   return value === null || value instanceof Date || !["object", "undefined"].includes(typeof value);
 }
 
+/** What a `where` asks of a column when it asks for one value: `{ equals: "Read" }` is `"Read"`. */
+function valueAsked(asked: unknown): unknown {
+  const isOne = isRecord(asked) && Object.keys(asked).join() === "equals" && isValue(asked.equals);
+  return isOne ? asked.equals : asked;
+}
+
 /**
  * True when `parts`, which a `where` has under `name`, are a unique key over
- * several columns: `chatId_userId`, whose name is made of theirs, or one with
- * a name of its own when there is nothing else in the `where`. Anything else
- * may be a filter on a related row.
+ * several columns. Without the schema it's one whose name is made of theirs, as
+ * `chatId_userId` is, or whatever is there with nothing beside it. Anything
+ * else may be a filter on a related row.
  */
-function isKey(name: string, parts: Row, isAlone: boolean): boolean {
+function isKey(name: string, parts: Row, keys: UniqueKeys | undefined, isAlone: boolean): boolean {
   const columns = Object.keys(parts);
+  if (columns.length < 2 || !Object.values(parts).every(isValue)) {
+    return false;
+  }
   const isNamedSo =
     columns.every((column) => name.includes(column)) && name.length === columns.join("_").length;
-  return columns.length > 0 && Object.values(parts).every(isValue) && (isNamedSo || isAlone);
+  return keys === undefined ? isNamedSo || isAlone : keys.has(name);
 }
 
-/** What a `where` for one row says of it: the columns it names with a value, and whether that is all it says. */
-function namedValues(where: unknown): { readonly values: Row; readonly isWhole: boolean } {
-  const entries = Object.entries(isRecord(where) ? where : {}).filter(
-    ([, value]) => value !== undefined,
+/** What a `where` for one row says of it. */
+interface Named {
+  /** The columns that it names with a value. */
+  readonly values: Row;
+  /** Those of one unique key, which find that row and no other. None when nobody can tell which they are. */
+  readonly key: Row;
+}
+
+/**
+ * Reads a `where` with the unique `keys` of its model, or without the schema.
+ * Prisma takes no `where` without such a key. So when the schema shows none in
+ * there, it isn't all there, and doesn't count.
+ */
+function namedRow(where: unknown, keys?: UniqueKeys): Named {
+  const asked = Object.entries(isRecord(where) ? where : {}).flatMap(([name, value]) =>
+    value === undefined ? [] : [[name, valueAsked(value)] as const],
   );
-  const values: Record<string, unknown> = {};
-  let isWhole = true;
-  for (const [name, value] of entries) {
-    if (isValue(value)) {
-      values[name] = value;
-    } else if (isRecord(value) && isKey(name, value, entries.length === 1)) {
-      Object.assign(values, value);
-    } else {
-      isWhole = false;
-    }
+  const single = asked.filter(([, value]) => isValue(value));
+  const together = asked.flatMap(([name, value]) =>
+    isRecord(value) && isKey(name, value, keys, asked.length === 1) ? [value] : [],
+  );
+  const values = Object.assign(Object.fromEntries(single), ...together) as Row;
+  const [key] = together;
+  if (key !== undefined) {
+    return { values, key };
   }
-  return { values, isWhole };
+  if (keys !== undefined) {
+    const unique = single.find(([name]) => keys.has(name));
+    return unique === undefined ? namedRow(where) : { values, key: Object.fromEntries([unique]) };
+  }
+  // One of the columns is unique, unless the key is among the rest, by a name of its own.
+  const mayBeElsewhere = asked.some(
+    ([, value]) => isRecord(value) && Object.keys(value).length > 1,
+  );
+  return { values, key: mayBeElsewhere ? {} : Object.fromEntries(single) };
 }
 
-/** The record a `delete` tries to make: of the row `id`, when a read found it, else of what its `where` says. */
+/**
+ * The record a `delete` tries to make: of the row `id`, when a read found it,
+ * else of what its `where` says. `keys` are the unique ones of the model, when
+ * its schema is known.
+ */
 export function triedDelete(
   { model, interest }: Pick<Written, "model" | "interest">,
   where: unknown,
   id: string | undefined,
+  keys: UniqueKeys | undefined,
 ): WriteRecord[] {
-  const { values, isWhole } = namedValues(where);
-  const name = id ?? idOf(values) ?? (isWhole ? nameOfKey(values) : undefined);
+  const { values, key } = namedRow(where, keys);
+  const name = id ?? idOf(values) ?? nameOfKey(key);
   return name === undefined
     ? []
     : [recordOf({ model, op: "delete", fields: [], interest }, name, values)];

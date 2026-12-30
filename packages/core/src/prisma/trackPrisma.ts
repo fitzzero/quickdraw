@@ -170,7 +170,10 @@ function count(
 }
 
 /** What every runtime of a tracked client shares. */
-type SharedRuntime = Pick<Runtime, "tracker" | "interestOf" | "linksOf" | "untracked"> & {
+type SharedRuntime = Pick<
+  Runtime,
+  "tracker" | "interestOf" | "linksOf" | "keysOf" | "untracked"
+> & {
   /** After such an error of a write, or of a batch, nobody knows whether it's stored. */
   readonly isOpen: (error: unknown) => boolean;
 };
@@ -613,10 +616,12 @@ export function trackPrisma<C extends PrismaClientLike>(
   const delegate = (model: string): Delegate =>
     delegateOf(tracker.transactionClient() ?? root, model);
   const links = createLinkRegistry();
+  const schema = prismaSchemaOf(client);
   const shared: SharedRuntime = {
     tracker,
     interestOf: interest.of,
     linksOf: links.of,
+    keysOf: (model) => schema?.keys(model),
     untracked: new Set(),
     isOpen: (error) => leavesOpen(error, options.isUnknownOutcome),
   };
@@ -631,7 +636,7 @@ export function trackPrisma<C extends PrismaClientLike>(
     client: {
       $transaction: (arg: unknown, txOptions?: unknown) =>
         rootTransaction(settings, arg, txOptions),
-      [STORAGE_KEY]: createStorage(tracker, [interest, links], delegate, prismaSchemaOf(client)),
+      [STORAGE_KEY]: createStorage(tracker, [interest, links], delegate, schema),
     },
   });
   // `Tracked<C>` is a type: the client carries no mark at run time.

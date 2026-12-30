@@ -24,10 +24,23 @@ places of that change in an app, or makes the edit.
   `trackPrisma(client, { isUnknownOutcome: (error) => ... })`. `docs/deploying.md` has
   how long somebody can still read what ("Whoever loses something by such a write").
   (note: none, only a running server whose database stops answering shows it)
+- **A deleted row is forgotten at once, too, when its policy reads nothing but the
+  id.** With `access: { cacheMs }`, `owner("id")` went on giving a user their own row
+  for up to that time after it was deleted, on every server. Now the server forgets it
+  with the delete, as it does for every other policy. `onAccessChanged` hears of it as
+  `{ service, id }`, and of a new row, too.
+  (note: none, only an app that keeps levels and deletes users shows it)
 - **Signing out ends the open pages, too, when the session store fails.** `logout` and
   `logout-all` call `onRevoke` also when the store couldn't say that it has revoked the
   sessions, and then fail as before. They may be gone, and only the answer got lost.
   (note: none, only a session store that fails shows it)
+
+### Server
+
+- **With several servers, every live update has a revision that the others know.** One
+  that another overtook, because a flush sink had written something itself, got a number
+  of its own server's making. The next one of another server could get the same, and a
+  page then dropped it as old.
 
 ## [5.5.2] - 2026-12-30
 

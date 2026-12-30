@@ -1282,7 +1282,10 @@ export async function spreadOrdinals(projectId: string): Promise<void> {
   error, in every environment, for one it cannot track; a test app made
   with `strictWarnings` fails to start.
 - `createServer({ flushSink })` adds the app's own sinks (an audit log, say);
-  `createRecordingSink()` on `./testing` records what is flushed, for tests.
+  `createRecordingSink()` on `./testing` records what is flushed, for tests. In one
+  case nobody knows a deleted row's id: the delete named another unique key, and
+  the database's answer got lost. Then `id` is a name such as `?{"email":1}`, which
+  no row has. It holds the key's columns, and none of its values.
 
 ## Projections and entity subscriptions
 

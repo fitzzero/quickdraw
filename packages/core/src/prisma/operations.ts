@@ -97,6 +97,7 @@ import type { WriteTracker } from "../server/uow/unitOfWork";
 import { readLinks, withLinks, type Links } from "./links";
 import { findNestedWrites } from "./nested";
 import { idOf, isRecord, pick, recordOf, type Row, type Values } from "./rows";
+import type { UniqueKeys } from "./schemaText";
 import { namedIds, narrowed, triedDelete, triedUpdate, type Change } from "./tried";
 
 export { idOf };
@@ -154,6 +155,8 @@ export interface Runtime {
   interestOf(model: string): readonly string[];
   /** The junctions whose links a delete of `model` reads first (`registerLinks`). */
   linksOf(model: string): readonly LinkInterest[];
+  /** The unique keys of `model`, when the client's schema is known. */
+  keysOf(model: string): UniqueKeys | undefined;
   /** Models whose writes run untracked: no usable `id` column. */
   readonly untracked: Set<string>;
 }
@@ -560,8 +563,9 @@ async function linksOfDelete(
 
 async function remove(op: Operation): Promise<unknown> {
   const { id, links } = await linksOfDelete(op);
+  const keys = op.runtime.keysOf(op.model);
   const { result, rows } = await op.runtime.send(
-    () => withLinks(triedDelete(targetOf(op), op.args.where, id), links),
+    () => withLinks(triedDelete(targetOf(op), op.args.where, id, keys), links),
     () => runWidened(op),
   );
   record(op, withLinks(writesOf(op, "delete", rows, []), links));

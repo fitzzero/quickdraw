@@ -81,15 +81,24 @@ const taskService = qd.defineService(taskContract, {
 
 /** Who is in a project. The other key of such a row holds the project, so it says which list the row is in. */
 const memberContract = defineContract("memberService", {
-  entity: z.object({ id: z.string(), projectId: z.string(), userId: z.string() }),
+  entity: z.object({
+    id: z.string(),
+    projectId: z.string(),
+    userId: z.string(),
+    role: z.string(),
+  }),
   methods: {},
-  collections: { team: { scope: "projectId", item: "entity", order } },
+  collections: {
+    team: { scope: "projectId", item: "entity", order },
+    /** The key doesn't say whether a row is in this one, only in which it would be. */
+    leads: { scope: "projectId", where: { role: "Moderate" }, item: "entity", order },
+  },
 });
 
 const memberService = qd.defineService(memberContract, {
   model: "projectMember",
   access: inherit({ from: projectContract, via: "projectId" }),
-  collections: { team: { anchor: projectContract } },
+  collections: { team: { anchor: projectContract }, leads: { anchor: projectContract } },
   methods: {},
 });
 
@@ -302,6 +311,12 @@ describe("whoever is out hears nothing that is written afterwards, when the answ
   it("a member who is taken out, by one write", async () => {
     await check({ who: () => board.bo, take: () => Promise.resolve() }, "write", () =>
       h.db.projectMember.delete(gone()),
+    );
+  });
+
+  it("a member who is taken out, by one write that spares an Admin", async () => {
+    await check({ who: () => board.bo, take: () => Promise.resolve() }, "write", () =>
+      h.db.projectMember.delete({ where: { ...gone().where, role: { not: "Admin" } } }),
     );
   });
 
@@ -583,6 +598,38 @@ describe("a row that is deleted by another key, so nobody knows its id", () => {
     await eventually(() => expect(people()).toEqual([board.cy]));
   });
 
+  it("no other list hears of it, and whoever watches that one reads it again", async () => {
+    const { app, lose } = await startLists();
+    const [cysPage, edsPage] = [await app.connect(as(board.cy)), await app.connect(as(board.ed))];
+    const s = "memberService";
+    for (const [{ socket }, scope] of [
+      [cysPage, board.p1] as const,
+      [edsPage, board.p2] as const,
+    ]) {
+      for (const c of ["team", "leads"]) {
+        expect(await emitWithAck(socket, "qd:col:sub", { s, c, scope })).toMatchObject({
+          ok: true,
+        });
+        const topic = `${c}:${scope}`;
+        expect(await emitWithAck(socket, "qd:watch", { s, topic })).toEqual({ ok: true });
+      }
+    }
+    app.frames.clear();
+    await lose(deleteBo);
+    // The second list leaves out whoever has another role. It may have had the row.
+    for (const c of ["team", "leads"]) {
+      const topic = `${c}:${board.p1}`;
+      const isIt = ({ data }: { readonly data: unknown }) =>
+        (data as { topic?: string }).topic === topic;
+      await app.frames.waitFor({ event: "qd:changed", userId: board.cy, where: isIt });
+    }
+    expect(app.frames({ event: "qd:c" }).map(({ data }) => data)).toEqual([
+      { s, c: "team", scope: board.p1, rev: expect.any(Number), deltas: [{ t: "reset" }] },
+      { s, c: "leads", scope: board.p1, rev: expect.any(Number), deltas: [{ t: "reset" }] },
+    ]);
+    expect(app.frames({ userId: board.ed })).toEqual([]);
+  });
+
   it("every open list of these rows is loaded again when the key doesn't say which one it was in", async () => {
     const guest = await h.prisma.user.create({ data: { email, name: board.ada } });
     const { app, asked, lose } = await startLists();
@@ -641,6 +688,10 @@ describe("a row that is deleted by another key, so nobody knows its id", () => {
     await eventually(() => expect(adas()).toHaveLength(1));
     await writer.lose(deleteGuest);
     await writer.lose(deleteBo);
+    // Lists hang on this one: which of them have to close, nobody knows either.
+    await writer.app.server.dispatcher.run(() =>
+      Promise.resolve(h.storage.unitOfWork.touch?.("project", ['?{"slug":1}'], { removed: true })),
+    );
     await holder.app.frames.waitFor({ event: "qd:c", userId: board.ada });
     // An adapter sends the names of the rooms, too, which are in a set.
     const said = JSON.stringify(

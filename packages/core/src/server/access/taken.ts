@@ -7,7 +7,9 @@
 // | a membership row is deleted, or moves to    | the user it had before               |
 // | another row or user                         |                                      |
 // | the role of a membership row changes        | its user, unless the new role is     |
-// |                                             | known to give at least as much       |
+// |                                             | known to give at least as much. What |
+// |                                             | it gives is known of `members` only: |
+// |                                             | a `resolver` ranks roles by itself   |
 // | the columns of `owner` or `jsonAcl` change  | whoever the old ones give more       |
 // | a user's service-wide grants are written    | that user                            |
 // | (`auth.serviceAccessSource`)                |                                      |
@@ -41,7 +43,7 @@ import {
 } from "./changes";
 import { meetsLevel } from "./levels";
 import { anyOfPolicies } from "./policies/anyOf";
-import type { AnyAccessPolicy, RowLevel } from "./policy";
+import type { AnyAccessPolicy, MembershipRead, RowLevel } from "./policy";
 import { roleLevel } from "./tools";
 
 /** The users who lose something by a write, none when nobody can say who, or `undefined` when it takes nothing. */
@@ -72,7 +74,11 @@ function byColumns({ policy, columns }: Binding, write: WriteRecord): Losers {
     return undefined;
   }
   const { before, after = {}, fields } = write;
-  if (write.op === "delete" || before === undefined || policy.names === undefined) {
+  if (write.op === "delete") {
+    // Only `owner("id")` names somebody by that: the user whose own row it is.
+    return hasId(write) ? [...(policy.names?.({ id: write.id }).keys() ?? [])] : NOBODY_KNOWS;
+  }
+  if (before === undefined || policy.names === undefined) {
     return NOBODY_KNOWS;
   }
   const users = lowered(policy.names({ ...after, ...before }), policy.names(after));
@@ -84,6 +90,14 @@ function byColumns({ policy, columns }: Binding, write: WriteRecord): Losers {
       .filter((column) => fields.includes(column))
       .every((column) => Object.hasOwn(before, column) && !silent.includes(column));
   return users.length === 0 && saysAll ? undefined : users;
+}
+
+/** True when a role in the table `read` gives what the table says: `members` reads it. */
+function isRanked(policy: AnyAccessPolicy, read: MembershipRead): boolean {
+  return (
+    anyOfPolicies(policy)?.some((one) => isRanked(one, read)) ??
+    (policy.kind === "members" && policy.reads.memberships.includes(read))
+  );
 }
 
 /** By a write to a row of a membership table. `gone` are the rows that the same writes delete. */
@@ -113,6 +127,7 @@ function byMembership(
   }
   const old = roleLevel(read, before?.[read.level]);
   const keeps =
+    isRanked(binding.policy, read) &&
     Object.hasOwn(before ?? {}, read.level) &&
     (old === null || meetsLevel(roleLevel(read, after?.[read.level]), old));
   return keeps ? undefined : [user];
@@ -125,8 +140,10 @@ function losersBy(rule: Rule, write: WriteRecord, gone: ReadonlySet<string>): Lo
   if (rule.kind === "members") {
     return byMembership(rule, write, gone);
   }
-  // The row that memberships are on. One that is there still has them all.
-  return write.op === "delete" || write.before !== undefined ? NOBODY_KNOWS : undefined;
+  // The row that memberships are on. As long as it's there, it has them all. One that the same
+  // writes have deleted and made anew has none.
+  const wasDeleted = write.op === "create" && write.before !== undefined;
+  return write.op === "delete" || wasDeleted ? NOBODY_KNOWS : undefined;
 }
 
 /** The columns of a row that its service's access hangs on, by one rule: none for a row that memberships are on. */
@@ -149,34 +166,17 @@ interface Loss {
   readonly columns: readonly string[];
 }
 
-/** Finds whom a write concerns by nothing but the id of its row, which is a user's. */
-function createLossById(
-  bindings: ReadonlyMap<string, Binding>,
-  source: GrantsSource | undefined,
-): (write: WriteRecord) => Loss[] {
-  return (write) => {
-    // Nobody knows whose row it was.
-    if (!hasId(write)) {
-      return [];
-    }
-    const { model, id, op, fields } = write;
-    const key = modelKey(model);
-    const losses: Loss[] = [];
-    if (source !== undefined && modelKey(source.model) === key) {
-      const { column } = source;
-      if (op === "delete" || fields.includes(column) || fields.includes(ANY_FIELD)) {
-        losses.push({ users: [id], columns: [column] });
-      }
-    }
-    // The rules leave out a policy that reads no column but the id.
-    for (const binding of op === "delete" ? bindings.values() : []) {
-      const users = binding.model === key ? [...(binding.policy.names?.({ id }).keys() ?? [])] : [];
-      if (users.length > 0) {
-        losses.push({ users, columns: [] });
-      }
-    }
-    return losses;
-  };
+/** By a write to the row that holds a user's grants, whose id is the user's. */
+function byGrants(source: GrantsSource | undefined, write: WriteRecord): Loss[] {
+  // Without an id nobody knows whose row it was.
+  if (source === undefined || modelKey(source.model) !== modelKey(write.model) || !hasId(write)) {
+    return [];
+  }
+  const { id, op, fields } = write;
+  const { column } = source;
+  return op === "delete" || fields.includes(column) || fields.includes(ANY_FIELD)
+    ? [{ users: [id], columns: [column] }]
+    : [];
 }
 
 /**
@@ -190,7 +190,6 @@ export function createFindTaken(
   source?: GrantsSource,
 ): FindTaken {
   const rules = rulesByModel(bindings);
-  const lossById = createLossById(bindings, source);
 
   return (writes): Taken => {
     const changes = new Changes();
@@ -198,7 +197,7 @@ export function createFindTaken(
     const users = new Set<string>();
     const taking: Taking[] = [];
     for (const write of writes.filter((one) => !isNew(one))) {
-      const losses = lossById(write);
+      const losses = byGrants(source, write);
       for (const rule of rules.get(modelKey(write.model)) ?? []) {
         const losers = losersBy(rule, write, gone);
         if (losers !== undefined) {

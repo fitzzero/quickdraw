@@ -1,7 +1,7 @@
 // Reading a Prisma schema's text (`schemaText.ts`): which fields may hold
-// null and which models have an `id` the tracker can key, by Prisma field
-// name, with relation fields never taken for columns. The real client's text
-// is read in `trackPrisma.test.ts`.
+// null, which models have an `id` the tracker can key, and which keys are
+// unique, by Prisma field name, with relation fields never taken for columns.
+// The real client's text is read in `trackPrisma.test.ts`.
 
 import { describe, expect, it } from "vitest";
 import { parsePrismaSchema, prismaSchemaOf, schemaTextOf } from "./schemaText";
@@ -109,6 +109,43 @@ describe("parsePrismaSchema", () => {
     expect(schema.trackable("blob")).toBeUndefined();
     expect(schema.trackable("hidden")).toBeUndefined();
     expect(schema.trackable("nothing")).toBeUndefined();
+  });
+
+  it("answers which keys of a model are unique, by the name that a where has for each", () => {
+    const { keys } = parsePrismaSchema(`
+      model Member {
+        id       String @id @default(cuid())
+        token    String @unique(map: "member_token") // not @unique in here
+        chatId   String
+        userId   String
+        nickname String @default("a @unique one")
+        text     String
+
+        @@unique([chatId, userId])
+        @@unique([chatId, nickname], name: "called", map: "member_called")
+        @@unique(fields: [userId, text(length: 100, sort: Desc)])
+        @@unique([nickname])
+        @@index([text, userId], map: "nobody_asks_by_it")
+      }
+
+      model Seat {
+        row    Int
+        number Int
+
+        @@id(name: "place", [row, number])
+      }
+    `);
+    expect(Object.fromEntries(keys("member") ?? [])).toEqual({
+      id: ["id"],
+      token: ["token"],
+      chatId_userId: ["chatId", "userId"],
+      called: ["chatId", "nickname"],
+      userId_text: ["userId", "text"],
+      nickname: ["nickname"],
+    });
+    expect(Object.fromEntries(keys("Seat") ?? [])).toEqual({ place: ["row", "number"] });
+    expect(schema.keys("nothing")).toBeUndefined();
+    expect(schema.keys("hidden")).toBeUndefined();
   });
 
   it("takes a field's kind from the runtime data model when it lists the model", () => {

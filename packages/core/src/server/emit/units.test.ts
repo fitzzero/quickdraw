@@ -3,7 +3,7 @@
 // projecting rows, field tiers, which frame a write makes, `affects`, and the
 // change log.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { z as z3 } from "zod3";
 import { defineContract, query, todoSchema, type AccessLevel } from "../../index";
@@ -13,6 +13,7 @@ import { ANY_FIELD } from "../uow/types";
 import { routesOf, touchedRows } from "./affects";
 import { createChangeLog } from "./changeLog";
 import { frameKind, selectFor } from "./frames";
+import type { Hub } from "./hub";
 import {
   inputKeys,
   isoDates,
@@ -21,6 +22,7 @@ import {
   readerView,
   schemaKeys,
 } from "./projection";
+import { reconnect } from "./reconnect";
 import { strip, tiersOf } from "./tiers";
 
 const qd = initQuickdraw();
@@ -437,6 +439,17 @@ describe("affects", () => {
     expect(() => routesOf(createRegistry([linked]), undefined)).toThrow(
       "createDispatcher: taskService affects otherService, which this dispatcher does not serve",
     );
+  });
+});
+
+describe("a page that has to connect anew", () => {
+  it("is asked of the other servers only when there's somebody, or something to forget", () => {
+    const say = vi.fn();
+    const hub = { io: { serverSideEmit: say }, probe: { local: () => false } } as unknown as Hub;
+    reconnect(hub, { users: new Set(), changes: [] });
+    expect(say).not.toHaveBeenCalled();
+    reconnect(hub, { users: new Set(), changes: [{ service: "chatService" }] });
+    expect(say).toHaveBeenCalledOnce();
   });
 });
 
