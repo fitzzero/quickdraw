@@ -16,6 +16,8 @@ const NAMED =
   /\b(?:import|export)\s*(?<type>type\b)?\s*(?<list>[^;"'()]*?)\s*\bfrom\s*["'](?<from>[^"']+)["']/gu;
 /** The one list of what an entry exports, at its end. */
 const EXPORTED = /\bexport\s*\{(?<list>[^}]*)\}(?!\s*from)/gu;
+/** What stands between `import type` and `from`. Anything else began earlier, in a comment or in a type without a `;`. */
+const ONE_CLAUSE = /^(?:\{[^{}]*\}|(?:\*\s*as\s+)?[\w$]+)$/u;
 const COMMENT = /\/\/.*|\/\*[\s\S]*?\*\//gu;
 const NAMESPACE = "quickdraw-core";
 
@@ -64,6 +66,9 @@ export function namesIn(text: string, entry: string): ReadonlySet<string> | unde
     }
     found += 1;
     if (groups.type !== undefined) {
+      if (!ONE_CLAUSE.test(groups.list ?? "")) {
+        return undefined;
+      }
       continue;
     }
     if (!/^\{[^}]*\}$/u.test(groups.list ?? "")) {

@@ -127,6 +127,15 @@ describe("forPages.esbuild", () => {
       "a name that the entry has itself",
       `import { own, row } from "${CORE}"; console.log(own, row());`,
     ],
+    [
+      "after a comment that says import type",
+      `// Pages import type names from here\nimport { row } from "${CORE}"; console.log(row());`,
+    ],
+    [
+      "after a type without a semicolon",
+      `export type Name = string\nimport { row } from "${CORE}"\nconsole.log(row())`,
+    ],
+    ["sent on after a type", `export type Name = string\nexport { row } from "${CORE}"`],
   ])("leaves an import as it is when it can't tell: %s", async (_way, text) => {
     const made = await pages({ one: text });
     expect(has(made.one)).toContain("a row");
