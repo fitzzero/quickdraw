@@ -221,6 +221,10 @@ until it is replaced.
   each still see the other, and neither is told it was the last; when the
   nodes cannot be asked, `last` is true. For a removal each node reports its
   own last socket as last, without asking.
+- **What a service opens.** Each node runs each service's `onStart`, and has
+  what it opened to itself: a board in one node's memory is not the board of
+  another. `onDisconnectUser` runs on every node whenever `disconnectUser` is
+  called on one, also where the user has no socket.
 - **Stream seeds.** A push to a stream that keeps a `seed` goes to every node
   (one publish, as a room broadcast costs), and each node keeps its own seed
   in memory and sends the items to its own subscribers, so no subscriber gets
@@ -477,8 +481,12 @@ users on those nodes are missing from presence until they are replaced.
   reads and live updates never reach `onCall`): a node whose event loop
   stalls delays every node's access changes.
 - **Shutdown.** On `SIGTERM`, `await server.close()`, then close the Valkey
-  clients (`redis.cleanup()`). `close()` disconnects the node's own sockets
-  first, while its adapter still reaches the other nodes, so their rooms
+  clients (`redis.cleanup()`). What the services hold in memory comes first:
+  `close()` calls the functions their `onStart` gave back, and waits for them.
+  Cloud Run ends the process ten seconds after `SIGTERM`, whatever still runs,
+  so set `shutdownTimeoutMs` below that (8,000, say): it limits all of
+  `close()`, and its default is 10,000. `close()` then disconnects the node's
+  own sockets, while its adapter still reaches the other nodes, so their rooms
   hear `left`; it waits for that presence work (at most `cluster.timeoutMs`),
   for the calls still running and their flushes, and takes milliseconds when
   the other nodes answer.

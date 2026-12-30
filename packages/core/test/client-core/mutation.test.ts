@@ -15,7 +15,8 @@ import type { CollectionEntry } from "../../src/client/live/collectionLoads";
 // What a live store keeps, which ./client/core does not export.
 import { liveCacheOf, liveOverlaysOf } from "../../src/client/live/liveStore";
 import { as, e2eApp, tick } from "../fixtures/app";
-import { taskContract } from "../fixtures/forPages";
+import { taskContract, thingContract } from "../fixtures/forPages";
+import { thingService } from "../fixtures/things";
 import {
   breakLines,
   bringBack,
@@ -211,6 +212,36 @@ describe("a change without React", () => {
     await shows(["card T1"]);
     expect(seen).toEqual([["card T1"], ["card conflict"], ["card T1"]]);
     expect(await written("conflict")).toEqual([]);
+  });
+
+  it("goes back at once when the answer is a no, and a yes stays", async () => {
+    const { app } = await e2e.start({ services: [thingService] });
+    const { t1, bo } = e2e.board();
+    const live = lives.as(app, bo);
+    const titles: (string | undefined)[] = [];
+    const row = core.holdEntity(live, { contract: thingContract, id: t1 }, ({ data }) => {
+      titles.push(data?.title);
+    });
+    await vi.waitFor(() => {
+      expect(row.current().data?.title).toBe("T1");
+    });
+    const claim = core.mutationOf(live, {
+      contract: thingContract,
+      method: "claim",
+      optimistic: ({ id, title }, cache) => {
+        cache.patchEntity(id, { title });
+      },
+      isRefused: (answer) => "error" in answer,
+    });
+    const claimed = claim.mutateAsync({ id: t1, title: "taken" });
+    expect(row.current().data?.title).toBe("taken");
+    // For whoever called, that is an answer like any other.
+    expect(await claimed).toEqual({ error: "taken" });
+    expect(row.current().data?.title).toBe("T1");
+    expect(await claim.mutateAsync({ id: t1, title: "Free" })).toMatchObject({ title: "Free" });
+    expect(row.current().data?.title).toBe("Free");
+    await tick(50);
+    expect(titles).toEqual([undefined, "T1", "taken", "T1", "Free"]);
   });
 
   it("shows nothing at once with optimistic: false", async () => {

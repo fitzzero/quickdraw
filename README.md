@@ -249,6 +249,8 @@ export const server = qd.createServer({
   handleSignals: true,
 });
 
+// every service has started, or this says which one couldn't
+await server.ready;
 server.httpServer.listen(4000);
 ```
 
@@ -689,6 +691,69 @@ export const taskService = qd.defineService(task, {
   union keeps what any branch declares; a value the schema allows to be
   anything (`z.unknown()`, a `Date`) goes as it is. An output schema
   without JSON Schema (Zod 3) is sent as the handler returns it.
+
+A service that holds something in memory (a board that people draw on, a
+running game, a timer) says itself how it opens and how it ends, so whoever
+starts a server has nothing to remember:
+
+<!-- example: apps/api/src/services/examples/start.ts#start -->
+
+```ts
+let drafts: ReturnType<typeof createDrafts> | undefined;
+
+export const draftService = qd.defineService(draft, {
+  model: "task",
+  // once in each server, before anybody can reach it
+  onStart: ({ db, ctx }) => {
+    const opened = createDrafts(db);
+    drafts = opened;
+    // a timer runs outside the start's unit of work, so what it writes needs a qd.run of its own
+    const timer = setInterval(() => {
+      qd.run(() => opened.store()).catch((error: unknown) => {
+        ctx.log.error("storing the drafts failed", { error: String(error) });
+      });
+    }, 60_000);
+    // when the server stops, while its pages are still connected
+    return async () => {
+      clearInterval(timer);
+      await opened.store();
+    };
+  },
+  // somebody has signed out everywhere, or their account is gone
+  onDisconnectUser: ({ userId, sessionId }) => {
+    if (sessionId === undefined) {
+      drafts?.forget(userId);
+    }
+  },
+  methods: {
+    type: {
+      access: { service: "Moderate" },
+      handler: ({ input, ctx }) => {
+        drafts?.set(input.id, { by: ctx.principal.userId, title: input.title });
+        return drafts !== undefined;
+      },
+    },
+  },
+});
+```
+
+- `onStart` runs once in each server, so also in each `createTestApp`, a
+  moment after `createServer` has returned: `qd.stream`, `qd.rooms` and
+  `qd.run` lead to that server. It never runs for `createDispatcher` (an MCP
+  server, a script). It gets `{ db, ctx }`, the `ctx` of `qd.run`, in a unit of
+  work of its own. All services start at the same time.
+- Nobody gets in before all have started: sockets and HTTP calls wait. Calls in
+  the process (`qd.caller`) and the app's own routes don't, so listen once
+  `await server.ready` is done. When a service can't start, `ready` rejects with
+  its name, and whoever connects or calls is told `INTERNAL`.
+- The function it gives back ends what it opened. `server.close()` calls it
+  first, while the pages are still connected, and waits for it, for at most
+  `shutdownTimeoutMs`.
+- `onDisconnectUser({ userId, sessionId, reason }, ctx)` hears of each
+  `qd.disconnectUser(userId, { sessionId?, reason? })`, which is
+  `server.access.disconnectUser` for any service to call: when an account is
+  deleted, for example. It runs on every node, also where the user has no page.
+  Without `sessionId`, all of the user's sessions ended.
 
 Errors are `QuickdrawError(code, message, data?)`. Anything else a handler
 throws reaches the caller as `INTERNAL` with a generic message, and is
@@ -1522,9 +1587,13 @@ written where the server is made. On HTTP the session cookie is in
 Pass your own HTTP server as `httpServer` together with the `app` it was
 created from (or with `http: false`).
 
-`server.close()` disconnects every socket, waits for the calls still in
-flight (a mutation runs to its end) and closes the HTTP server, giving up
-after `shutdownTimeoutMs` (default 10 s); behind a cluster adapter it
+`server.ready` resolves once every service has started (`onStart`,
+[Services](#services)), at once when none has one; listen after it.
+
+`server.close()` first ends what the services started, while their pages are
+still connected. Then it disconnects every socket, waits for the calls still in
+flight (a mutation runs to its end) and closes the HTTP server. It gives up
+`shutdownTimeoutMs` (default 10 s) after it was called; behind a cluster adapter it
 disconnects its own sockets first, while the adapter still reaches the other
 nodes, so their rooms hear `left`, and waits for that presence work (at most
 `cluster.timeoutMs`), so the app can close its Valkey clients next.
@@ -1533,7 +1602,8 @@ within a window; `server.access.refresh(userId)` reloads a user's grants,
 puts them in force on every server, each of which then pushes `qd:access` to
 its own pages of that user, and resolves the user's entity subscriptions again;
 `server.access.disconnectUser(userId, { sessionId? })` ends a user's (or one
-session's) sockets, on every node behind a cluster adapter.
+session's) sockets, on every node behind a cluster adapter, and tells the
+services' `onDisconnectUser`. `qd.disconnectUser` is the same.
 
 ### The 4.x legacy shim
 
@@ -1915,6 +1985,10 @@ export function TaskDetail({ id }: { readonly id: string }) {
   `optimistic: (input, cache) => ...` writes its own layers with
   `patchEntity`, `removeEntity` and `patchItem`, and adds rows with
   `addItem` and `addEntity` (below).
+- A method may answer a "no" instead of failing, `{ error: "name_taken" }`
+  for example. `isRefused: (answer) => "error" in answer` says so, to
+  `useMutation` and to `mutationOf`: what was shown at once then goes back
+  at once, as after an error, and the call still resolves with the answer.
 - Every call, a hook's, `qd.<service>.<method>.call()` or `call`, reads and
   writes alike, is bound as it is made to the user it is made as, and goes
   out only on a socket whose own hello names that user. A socket speaks
@@ -2376,6 +2450,75 @@ about a refusal, as the hook's is, and reports an error the update itself
 throws. When another user signs in, nothing of it shows any more, and a
 `retry()` still in somebody's hand is never sent as them.
 
+An input that saves is one more step than a mutation: somebody has to keep
+what is typed, know whether it's on its way, show why the server said no, and
+see to an answer that comes late. `editsOf(live, { contract, method })` does
+all of that for the rows of a contract. `edits.current().of(row)` gives what
+to show in each field and what somebody can do there, and `subscribe` calls a
+listener with every letter. The page keeps no copy of the row and no text of
+its own. This is a whole page that lets somebody change a task, with an
+`<input>` and a `<select>` of the browser (`task` is the contract of the
+read/write kit below):
+
+<!-- example: apps/web/src/components/kits/showTask.ts#inputs -->
+
+```ts
+import { editsOf, holdEntity, type LiveStore } from "@fitzzero/quickdraw-core/client/core";
+
+/** Lets somebody change the title and the status of a task in `form`. Returns what lets go of it. */
+export function showTask(live: LiveStore, id: string, form: HTMLElement) {
+  const title = document.createElement("input");
+  const status = document.createElement("select");
+  status.append(...["open", "doing", "done"].map((each) => new Option(each)));
+  const line = document.createElement("p");
+  form.append(title, status, line);
+
+  const edits = editsOf(live, { contract: task, method: "update" });
+  const row = holdEntity(live, { contract: task, id }, () => draw());
+  // the row's inputs as they are now: what to show, and what somebody can do
+  const its = () => edits.current().of(row.current().data);
+
+  function draw() {
+    const [typed, chosen] = [its().text("title"), its().choice("status")];
+    // setting a value moves the caret, so only another one is set
+    if (title.value !== typed.value) title.value = typed.value;
+    // nobody can use them while the row isn't there yet
+    title.disabled = typed.onType === null;
+    status.value = chosen.value ?? "";
+    status.disabled = chosen.onChoose === null;
+    // the server's sentence, or "saving", "saved" or "waiting"
+    line.textContent = typed.wrong ?? chosen.wrong ?? edits.current().is;
+  }
+
+  title.addEventListener("input", () => its().text("title").onType?.(title.value));
+  title.addEventListener("blur", () => its().text("title").onLeave?.());
+  title.addEventListener("keydown", ({ key }) => {
+    if (key === "Enter") its().text("title").onEnter?.();
+    if (key === "Escape") its().text("title").onEscape?.();
+  });
+  status.addEventListener("change", () => its().choice("status").onChoose?.(status.value));
+
+  // called at once with each letter, so the title never goes back to an older one
+  const stop = edits.subscribe(draw);
+  return () => {
+    // sends what is typed and not saved yet
+    stop();
+    row.release();
+  };
+}
+```
+
+Enter and leaving a field save it, a choice and a switch save at once, and
+Escape takes back what isn't on its way yet. One sees the new value at once
+in everything the live store holds. When the server says no, the text stays
+as it was typed, with the server's sentence: write that into the schema once,
+`z.string().min(1, "Give it a title")`. Without a line it all waits, and goes
+when the line is back, also when the page has gone meanwhile. `its.number`,
+`its.toggle` and `its.long` (many lines) are the other fields. With
+`saves: "together"` nothing goes before `its.save()`, for values that only
+mean something together, and `saves: "new"` makes a row that isn't there yet.
+`docs/clients.md` has the whole table: "Inputs that save".
+
 A query is held the same way, and kept current:
 `holdQuery(live, { contract, method, input }, listener)` shows
 `{ data, error, isLoading }`. It asks the server again when what the contract
@@ -2519,8 +2662,10 @@ import { z } from "zod";
 import { cardSchema, taskSchema } from "../schemas";
 
 const newTaskSchema = z.object({ projectId: z.string(), title: z.string() });
-// every field optional
-const taskPatch = z.object({ title: z.string(), status: z.string() }).partial();
+// every field optional; what an input shows when somebody empties it stands here once
+const taskPatch = z
+  .object({ title: z.string().min(1, "Give it a title"), status: z.string() })
+  .partial();
 
 export const task = defineContract("taskService", {
   describe: "Tasks on a project's board.",

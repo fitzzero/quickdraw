@@ -52,6 +52,8 @@ const DEFINITION_KEYS = new Set([
   "streams",
   "onRoomLeave",
   "onHostLeave",
+  "onStart",
+  "onDisconnectUser",
   "adminBypass",
   "kinds",
 ]);
@@ -375,7 +377,7 @@ export function buildService(
     fail("the definition must be an object");
   }
   checkKeys(definition, DEFINITION_KEYS, "the definition", fail);
-  const { adminBypass = true, onRoomLeave, onHostLeave } = definition;
+  const { adminBypass = true, onRoomLeave, onHostLeave, onStart, onDisconnectUser } = definition;
   if (typeof adminBypass !== "boolean") {
     fail("adminBypass must be a boolean");
   }
@@ -384,6 +386,12 @@ export function buildService(
   }
   if (onHostLeave !== undefined && typeof onHostLeave !== "function") {
     fail("onHostLeave must be a function of the leave and a run context");
+  }
+  if (onStart !== undefined && typeof onStart !== "function") {
+    fail("onStart must be a function of the database and a run context");
+  }
+  if (onDisconnectUser !== undefined && typeof onDisconnectUser !== "function") {
+    fail("onDisconnectUser must be a function of the disconnect and a run context");
   }
   const data = checkServiceData(definition, runtime, fail);
   const projections = compileProjections(checked, definition.project, fail);
@@ -416,6 +424,8 @@ export function buildService(
     ),
     onRoomLeave: onRoomLeave as AnyService["onRoomLeave"],
     onHostLeave: onHostLeave as AnyService["onHostLeave"],
+    onStart: onStart as AnyService["onStart"],
+    onDisconnectUser: onDisconnectUser as AnyService["onDisconnectUser"],
   });
   checkHandlers(service, fail);
   registerRuntime(service, runtime);

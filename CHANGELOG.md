@@ -4,6 +4,48 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Client
+
+- **Inputs that save, without React.** `editsOf(live, { contract, method })` on
+  `./client/core` keeps what somebody changes until the server has it.
+  `edits.of(row).text("name")` says what to show in that field, what somebody can
+  do there, and what's wrong with it. `long`, `number`, `toggle` and `choice` do
+  the same for the other kinds. Each field saves by itself, or a whole form with
+  `save`. One sees a change at once wherever the live store holds the row. A
+  refused text stays, with the sentence of the contract's schema. What somebody
+  was done with goes, also after a lost line or a lost answer and once the page
+  has gone, and never as somebody else. A slider that somebody pulls makes two
+  calls. The compiler knows the fields, their options and which can be `null`. An
+  app that did this by hand can take that code out. `docs/clients.md`, "Inputs
+  that save", has all of it, and the README a whole page. A page that doesn't use
+  it doesn't load it.
+- **`isRefused` for `mutationOf` and `useMutation`** says that an answer is a
+  "no", such as `{ error: "name_taken" }`. What was shown at once then goes back
+  at once, and an item added with `{ onRefused: "keep" }` moves to `refused`. The
+  call still resolves with the answer. An app that doesn't say it sees no
+  difference: every answer is a yes, and what was shown stays for up to ten
+  seconds. One that put the old value back by itself can take that out.
+
+### Server
+
+- **A service opens and closes what it holds in memory by itself.** `onStart` in
+  `defineService` runs once in each server, also in each `createTestApp`, before
+  anybody can reach it, and may give back a function that ends what it opened.
+  `server.close()` calls that first, while the pages are still connected, and
+  waits for it within `shutdownTimeoutMs`. So a board, a game or a timer is no
+  longer opened and stored by hand wherever a server starts. `createDispatcher`
+  never runs it.
+- **`await server.ready`** before `listen`: every service has started, or it says
+  which one couldn't. Until then sockets and HTTP calls wait. Without an
+  `onStart` it is done at once.
+- **`qd.disconnectUser(userId, { sessionId?, reason? })`** ends a user's open
+  pages from any service, as `server.access.disconnectUser` does. Each service
+  hears of both in its own `onDisconnectUser`, on every server behind a Valkey.
+- **A request that hangs no longer holds `server.close()`** when it came in just as
+  `shutdownTimeoutMs` was up: the server stops listening at that moment.
+
 ## [5.5.0] - 2026-12-30
 
 ### Behavior changes

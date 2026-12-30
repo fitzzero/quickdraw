@@ -12,7 +12,8 @@
 //   node reads itself (`auth.loadServiceAccess`), and ends with the newest
 //   read (`grants.ts`);
 // - `server.access.disconnectUser(userId, { sessionId? })`: the user's
-//   sockets (of one session) are disconnected, on every node.
+//   sockets (of one session) are disconnected, on every node, and every
+//   node's services hear of it (`onDisconnectUser`), with or without a socket.
 //
 // The adapter probe tells the live data whether rooms are local: true while
 // the server runs the in-memory adapter it was created with. Every event to
@@ -24,6 +25,7 @@ import { SERVER_EVENTS, userRoom } from "../../contract/names";
 import { emitToNodes, onNodeEvent } from "../cluster/deployment";
 import type { ClusterBroadcasts } from "../cluster/broadcasts";
 import type { ClusterOptions } from "../cluster/revisions";
+import type { UserDisconnect } from "../context";
 import type { AdapterProbe } from "../emit/hub";
 import { socketSessionExpiryOf, socketSessionOf } from "./auth";
 import type { SocketExtension } from "./socketio";
@@ -50,7 +52,7 @@ export const DISCONNECT_USER_EVENT = "quickdraw:disconnect-user";
 export interface DisconnectUserOptions {
   /** End only the sockets that authenticated with this session (`recordSocketSession`). */
   readonly sessionId?: string;
-  /** Why, for the log. */
+  /** Why, for the log and the services' `onDisconnectUser`. */
   readonly reason?: string;
 }
 
@@ -145,18 +147,39 @@ export function endAtSessionExpiry(socket: QuickdrawServerSocket, logger: Logger
   wait();
 }
 
+/** Hears whose sockets this node was told to end, once it did: the services' `onDisconnectUser`. */
+export type DisconnectListener = (gone: UserDisconnect) => void;
+
+/** What is said of a disconnect, to the other nodes and to the services: only what the caller gave. */
+function disconnectOf(
+  userId: string,
+  sessionId: string | undefined,
+  reason: string | undefined,
+): UserDisconnect {
+  return Object.freeze({
+    userId,
+    ...(sessionId === undefined ? {} : { sessionId }),
+    ...(reason === undefined ? {} : { reason }),
+  });
+}
+
 /** A broadcast `disconnectUser`, read; `undefined` for anything else. */
-function readDisconnect(
-  value: unknown,
-): { readonly userId: string; readonly sessionId: string | undefined } | undefined {
-  const { userId, sessionId } = (value ?? {}) as {
-    readonly userId?: unknown;
-    readonly sessionId?: unknown;
-  };
+function readDisconnect(value: unknown): UserDisconnect | undefined {
+  const { userId, sessionId, reason } = (value ?? {}) as Readonly<Record<string, unknown>>;
   if (typeof userId !== "string" || userId.length === 0) {
     return undefined;
   }
-  return { userId, sessionId: typeof sessionId === "string" ? sessionId : undefined };
+  const text = (part: unknown): string | undefined => (typeof part === "string" ? part : undefined);
+  return disconnectOf(userId, text(sessionId), text(reason));
+}
+
+/** What a disconnect works with besides the user. */
+export interface DisconnectContext {
+  readonly io: QuickdrawIo;
+  readonly probe: AdapterProbe;
+  readonly logger: Logger;
+  /** `undefined` when no service has an `onDisconnectUser`. */
+  readonly heard: DisconnectListener | undefined;
 }
 
 /**
@@ -166,12 +189,11 @@ function readDisconnect(
  * session the app revoked (`createAuthRoutes`' `onRevoke`): a socket keeps
  * the principal it authenticated with until it reconnects (or until its
  * session expires, when that was recorded: `endAtSessionExpiry`), and its
- * reconnect is authenticated afresh. Returns how many sockets this node ended.
+ * reconnect is authenticated afresh. `heard` is told on every node, also
+ * where the user has no socket. Returns how many sockets this node ended.
  */
 export function disconnectUser(
-  io: QuickdrawIo,
-  probe: AdapterProbe,
-  logger: Logger,
+  { io, probe, logger, heard }: DisconnectContext,
   userId: string,
   options: DisconnectUserOptions = {},
 ): number {
@@ -179,30 +201,31 @@ export function disconnectUser(
     throw new TypeError("access.disconnectUser: pass the user's id");
   }
   const { sessionId, reason } = options;
+  const gone = disconnectOf(userId, sessionId, reason);
   if (!probe.local()) {
-    emitToNodes(
-      io,
-      DISCONNECT_USER_EVENT,
-      sessionId === undefined ? { userId } : { userId, sessionId },
-    );
+    emitToNodes(io, DISCONNECT_USER_EVENT, gone);
   }
   const ended = disconnectHere(io, userId, sessionId);
   logger.info("Disconnected a user's sockets", {
     category: "quickdraw.socket",
-    userId,
+    ...gone,
     sockets: ended,
-    ...(sessionId === undefined ? {} : { sessionId }),
-    ...(reason === undefined ? {} : { reason }),
   });
+  heard?.(gone);
   return ended;
 }
 
 /** Listens for `disconnectUser` broadcasts from other nodes of its deployment, and ends this node's sockets they name. */
-export function listenForDisconnects(io: QuickdrawIo, logger: Logger): void {
+export function listenForDisconnects({
+  io,
+  logger,
+  heard,
+}: Omit<DisconnectContext, "probe">): void {
   onNodeEvent(io, logger, DISCONNECT_USER_EVENT, (broadcast) => {
     const request = readDisconnect(broadcast);
     if (request !== undefined) {
       disconnectHere(io, request.userId, request.sessionId);
+      heard?.(request);
     }
   });
 }

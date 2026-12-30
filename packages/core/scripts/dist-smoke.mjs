@@ -335,6 +335,7 @@ const expectations = {
       "channelOf",
       "onEvent",
       "mutationOf",
+      "editsOf",
       "createServerCaller",
       "methodKey",
       "entityKey",

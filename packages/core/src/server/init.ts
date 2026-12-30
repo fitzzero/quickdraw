@@ -12,7 +12,12 @@ import { QuickdrawError } from "../protocol/errors";
 import { buildService, createRuntime } from "./buildService";
 import { callerGrantsOf, createCaller, type CallerFor } from "./caller";
 import type { BaseContext, RunContext, RunOptions } from "./context";
-import { createServer, type QuickdrawServer, type ServerOptions } from "./createServer";
+import {
+  createServer,
+  disconnectUserOf,
+  type QuickdrawServer,
+  type ServerOptions,
+} from "./createServer";
 import type { DefineService } from "./defineService";
 import {
   createDispatcher,
@@ -171,6 +176,17 @@ export interface Quickdraw<T extends QuickdrawTypes> {
    */
   readonly rooms: ServerRooms;
   /**
+   * Ends a user's open pages on every node (only those of one session with
+   * `sessionId`), and tells every service's `onDisconnectUser`: for an
+   * account that is deleted, or somebody who signs out everywhere. The same
+   * as `server.access.disconnectUser`, of the server this instance created
+   * last; without one it throws. Returns how many sockets this node ended.
+   *
+   * @example
+   * qd.disconnectUser(input.id, { reason: "user deleted" });
+   */
+  readonly disconnectUser: QuickdrawServer["access"]["disconnectUser"];
+  /**
    * Serves `services` over Socket.IO and HTTP on the app's Express app and
    * HTTP server (see `createServer`), and makes the server's dispatcher the
    * one `qd.caller` calls through.
@@ -310,6 +326,16 @@ export function initQuickdraw<T extends QuickdrawTypes = QuickdrawTypes>(
       streamOf(() => current, contract, name) as unknown as StreamHandle<C, K>,
     presence: presenceOf(() => current),
     rooms: roomsOf(() => current),
+    disconnectUser(userId, options) {
+      const disconnect = disconnectUserOf(current);
+      if (disconnect === undefined) {
+        throw new QuickdrawError(
+          "INTERNAL",
+          "qd.disconnectUser has no server whose sockets to end: create one with qd.createServer first",
+        );
+      }
+      return disconnect(userId, options);
+    },
     createServer(options) {
       const server = createServer(options);
       current = server.dispatcher as Dispatcher;

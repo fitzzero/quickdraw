@@ -24,7 +24,7 @@ import {
 } from "./observability/stallWatchdog";
 import type { CallRecord } from "./pipeline/metrics";
 import type { AnyService } from "./service";
-import type { SocketServer } from "./transports/socketServer";
+import type { DisconnectUserOptions, SocketServer } from "./transports/socketServer";
 
 export type { StallWatchdogOptions };
 // `createServer` takes them from here, within its import budget.
@@ -33,6 +33,7 @@ export {
   type CallStatsOptions,
   type ServerCallStats,
 } from "./observability/callStats";
+export { disconnectListener, prepareStarts, type Starts } from "./starts";
 
 /** Watches `SIGTERM` and `SIGINT` until the server closes; returns the function that stops watching. */
 export function watchSignals(close: () => Promise<void>, logger: Logger): () => void {
@@ -165,12 +166,23 @@ export function trackCalls<S extends readonly AnyService[]>(
 export interface Closer {
   /** One shutdown, however often it is called. */
   readonly close: () => Promise<void>;
-  /** Adds something to stop as the shutdown starts: the signal handlers, the watchdog. */
+  /** Adds something to stop once the services have ended: the watchdog, the probes. */
   readonly onClose: (stop: () => void) => void;
+  /**
+   * Adds something to stop as the shutdown begins, before it waits for
+   * anything: the signal handlers, so a second Ctrl+C ends a server that hangs.
+   */
+  readonly onClosing: (stop: () => void) => void;
 }
 
-/** What a closing server lets settle before Socket.IO closes: the work its sockets' last events start. */
+/** What a closing server lets settle before Socket.IO closes. */
 export interface Departure {
+  /**
+   * Ends what the services started, while their pages are still connected;
+   * `undefined` when there is nothing to end. Waited for until the
+   * shutdown's one limit is up.
+   */
+  readonly services?: (() => Promise<void>) | undefined;
   /** Resolves once the live data's work in flight settled (a room's presence read from every node). */
   readonly drain: () => Promise<void>;
   /** How long it is waited for at most: `cluster.timeoutMs`. Default 1,000. */
@@ -186,9 +198,10 @@ export function closer(
   departure?: Departure,
 ): Closer {
   let closing: Promise<void> | undefined;
+  const first: (() => void)[] = [];
   const stops: (() => void)[] = [];
   const shutdown = async (): Promise<void> => {
-    for (const stop of stops) {
+    for (const stop of first) {
       stop();
     }
     let expire = (): void => undefined;
@@ -196,10 +209,21 @@ export function closer(
       expire = resolve;
     });
     const timer = setTimeout(() => {
+      // It stops listening too: a request that came in after this, before `io.close()` closes the
+      // server, could hang and hold `close()` for ever. Closing it a second time does no harm.
+      httpServer.close();
       httpServer.closeAllConnections();
       expire();
     }, timeoutMs);
     try {
+      // What the services hold in memory matters most, and whoever stops the process may not wait
+      // long; what they send now still reaches their pages.
+      if (departure?.services !== undefined) {
+        await Promise.race([departure.services(), expired]);
+      }
+      for (const stop of stops) {
+        stop();
+      }
       // This node's sockets go first, while a cluster adapter still reaches the
       // other nodes: each app room a socket was in asks them whether its user
       // is still there and tells them it left, which settles (bounded) before
@@ -225,6 +249,9 @@ export function closer(
     close: () => (closing ??= shutdown()),
     onClose: (stop) => {
       stops.push(stop);
+    },
+    onClosing: (stop) => {
+      first.push(stop);
     },
   };
 }
@@ -264,6 +291,22 @@ export function prepareWatchdog<O extends { readonly onCall?: (record: CallRecor
       return watchdog;
     },
   };
+}
+
+/** `server.access.disconnectUser`. */
+export type DisconnectUser = (userId: string, options?: DisconnectUserOptions) => number;
+
+/** `access.disconnectUser` of each server, by its dispatcher, for `qd.disconnectUser`. */
+const DISCONNECTS = new WeakMap<object, DisconnectUser>();
+
+/** Keeps a server's `access.disconnectUser` beside its dispatcher. */
+export function setDisconnectUser(dispatcher: object, disconnect: DisconnectUser): void {
+  DISCONNECTS.set(dispatcher, disconnect);
+}
+
+/** The `access.disconnectUser` of the server `dispatcher` belongs to, or `undefined` when it has none. */
+export function disconnectUserOf(dispatcher: object | undefined): DisconnectUser | undefined {
+  return dispatcher === undefined ? undefined : DISCONNECTS.get(dispatcher);
 }
 
 /** The checks each server started at start, by the server's dispatcher, which a test app awaits. */

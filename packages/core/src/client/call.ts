@@ -143,9 +143,28 @@ export function isUnknownOutcome(error: unknown): boolean {
   return error instanceof QuickdrawError && (error.code === "TIMEOUT" || lostInFlight.has(error));
 }
 
+/** The errors of calls that found no line and never left: the server can't have run them. */
+const neverSent = new WeakSet<QuickdrawError>();
+
+/**
+ * True when `error` is of a call that was never sent, because there was no
+ * line for as long as it may take. Whoever keeps its input may send it again
+ * later, a create too. Not on `./client/core`.
+ */
+export function isUnsent(error: unknown): boolean {
+  return error instanceof QuickdrawError && neverSent.has(error);
+}
+
+/** The error of a call that never left. */
+function neverSentError(message: string): QuickdrawError {
+  const error = internalError(message);
+  neverSent.add(error);
+  return error;
+}
+
 /** The error of a call whose time ran out before it was sent. */
 function unsentError(): QuickdrawError {
-  return internalError("Not sent: the connection to the server is down");
+  return neverSentError("Not sent: the connection to the server is down");
 }
 
 /** The error of a call whose connection dropped after it was sent. */
@@ -165,7 +184,7 @@ function refusedBeforeSending(
     return cancelledError();
   }
   if (!connection.socket.connected && !mayConnect(connection)) {
-    return internalError("Not connected to the server");
+    return neverSentError("Not connected to the server");
   }
   const remaining = connection.backoffRemaining(kind);
   if (remaining > 0) {

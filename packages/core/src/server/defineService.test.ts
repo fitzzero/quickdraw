@@ -86,6 +86,12 @@ describe("defineService", () => {
     expect(() => defineLoosely(task, { methods: taskDefaults, relations: ["taskLabel"] })).toThrow(
       'the definition has an unknown option "relations"',
     );
+    expect(() => defineLoosely(task, { methods: taskDefaults, onStart: {} })).toThrow(
+      "onStart must be a function",
+    );
+    expect(() => defineLoosely(task, { methods: taskDefaults, onDisconnectUser: true })).toThrow(
+      "onDisconnectUser must be a function",
+    );
     expect(() => defineLoosely({ name: "taskService" }, { methods: {} })).toThrow(
       "the first argument must be a contract from defineContract",
     );

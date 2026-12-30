@@ -11,7 +11,7 @@
 // throw, and a warning raised at start (`tiered-field-in-output`,
 // `resolver-without-reads`, `channel-without-requires`, or
 // `untracked-access-model`, which `createServer` checks in the background
-// and this awaits) fails its start;
+// and this awaits) fails its start, as a service whose `onStart` throws does;
 // `close()` ends both. It replaces 4.1's
 // `createTestServer` and `connectAsUser` (4.1 `src/server/testing.ts:62-130`),
 // which took a fixed port counter and authenticated by a bare user id.
@@ -225,15 +225,18 @@ export async function createTestApp<const S extends readonly AnyService[]>(
       ...options.auth,
     },
   } as ServerOptions<S>);
+  // Before anything is awaited: a service's `onStart` runs then, and must not push into the app before.
+  adoptDispatcher(options.services, server.dispatcher);
   try {
     // The checks createServer starts in the background: a strict app fails to start on one.
     await startupChecksOf(server);
+    await server.ready;
   } catch (error) {
-    // The warning is the answer, whatever closing the server that never listened says.
+    // The warning, or the service that could not start, is the answer, whatever closing the server
+    // that never listened says.
     await server.close().catch(() => undefined);
     throw error;
   }
-  adoptDispatcher(options.services, server.dispatcher);
   const frames = recordFrames(server.io);
   const unmeter = meterServer({ io: server.io, db: options.db, storage: options.storage });
   await new Promise<void>((resolve) => {
