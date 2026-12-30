@@ -11,7 +11,8 @@ export interface Move {
 // a page checks it, and has no schemas of the contracts: so this is a plain function
 export function isMove(value: unknown): value is Move {
   const { x, y } = (value ?? {}) as Partial<Record<keyof Move, unknown>>;
-  return typeof x === "number" && typeof y === "number";
+  // not only typeof: JSON's 1e999 arrives as Infinity
+  return Number.isFinite(x) && Number.isFinite(y);
 }
 // #endregion
 
