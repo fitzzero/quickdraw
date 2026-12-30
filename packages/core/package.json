@@ -35,6 +35,10 @@
       "types": "./dist/server/index.d.ts",
       "import": "./dist/server/index.js"
     },
+    "./server/app": {
+      "types": "./dist/server/app/index.d.ts",
+      "import": "./dist/server/app/index.js"
+    },
     "./server/auth": {
       "types": "./dist/server/auth/index.d.ts",
       "import": "./dist/server/auth/index.js"

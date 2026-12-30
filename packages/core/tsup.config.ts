@@ -17,6 +17,8 @@ import { defineConfig } from "tsup";
 const named = {
   index: "src/index.ts",
   "server/index": "src/server/index.ts",
+  // The only one that imports Express (dist-smoke checks it).
+  "server/app/index": "src/server/app/index.ts",
   "server/auth/index": "src/server/auth/index.ts",
   "server/express/index": "src/server/express/index.ts",
   "server/mcp/index": "src/server/mcp/index.ts",
