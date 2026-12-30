@@ -27,6 +27,9 @@ const standard = /* @__PURE__ */ Object.freeze({
 const isNothing = (name: string | symbol): name is symbol =>
   typeof name === "symbol" || name === "then";
 
+/** What somebody reads who only looks at a function: React's Fast Refresh does it with each export of a module. */
+const LOOKS = /^(?:prototype|name|displayName|\$\$typeof|toJSON)$/u;
+
 /**
  * It stands for zod itself, for a schema, or for the fields of one (`task.shape`), where any name is a field:
  * `z.enum` makes a schema, `levels.enum` tells of one, and `task.shape.enum` is one again.
@@ -55,7 +58,8 @@ function standIn(is: StandsFor): unknown {
         // Whoever only prints it isn't asking
         return () => "[a schema that is not sent to the browser]";
       }
-      if (isNothing(name)) {
+      // Zod's own classes keep theirs, for a library that writes a method into it
+      if (isNothing(name) || (is !== "zod" && name === "prototype")) {
         return undefined;
       }
       if (is === "fields") {
@@ -83,5 +87,5 @@ export const noSchema: unknown = /* @__PURE__ */ standIn("schema");
 
 /** Takes the place of what zod exports to ask a schema, such as `parse` of `zod/mini`. */
 export const refuse: unknown = /* @__PURE__ */ new Proxy(fail, {
-  get: (_, name) => (isNothing(name) ? undefined : fail()),
+  get: (_, name) => (isNothing(name) || LOOKS.test(name) ? undefined : fail()),
 });

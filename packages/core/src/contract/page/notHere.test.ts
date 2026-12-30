@@ -9,7 +9,7 @@ import * as z3 from "zod3";
 import { channelRoomOf, streamRoomOf } from "../../client/host/rooms";
 import { topicOf } from "../../client/watching";
 import { isStandardSchema } from "../standardSchema";
-import { notHere, refuse } from "./notHere";
+import { noSchema, notHere, refuse } from "./notHere";
 import { isAsked, tells } from "./words";
 
 const SENTENCE = /Contract schemas are not sent to the browser/u;
@@ -280,6 +280,14 @@ describe("the stand-in for a schema", () => {
       expect({ value }).not.toEqual({ value: z.string() });
       expect(() => expect({ value }).toEqual({ value: 1 })).toThrow(/to deeply equal/u);
       expect(Object.isFrozen(value)).toBe(false);
+    }
+    // React's Fast Refresh asks each function that a module exports. Zod's own stand-in keeps its `prototype`, see above
+    expect(() => page.prototype.isReactComponent).not.toThrow();
+    // oxlint-disable-next-line typescript/no-explicit-any -- it stands for a function of zod/mini, and for a record
+    for (const value of [task, task.shape, task.shape.title, noSchema as any, refuse as any]) {
+      expect(value.prototype?.isReactComponent).toBeUndefined();
+      expect(typeof (value.name || value.displayName)).not.toBe("string");
+      expect(JSON.stringify({ value })).toBe("{}");
     }
     expect(logged).not.toHaveBeenCalled();
   });

@@ -138,9 +138,9 @@ does a test in Vitest.
 In that build no schema of the folder works in a page. Whoever asks one gets an
 error, and the console has the same sentence, also when somebody catches the
 error: "Contract schemas are not sent to the browser; check browser values with
-a plain guard instead." One question still gets a wrong answer:
-`task.shape[key] !== undefined` is true for every key. (`key in task.shape`
-throws.)
+a plain guard instead." Some questions still get a wrong answer, such as
+`task.shape[key] !== undefined`, which is true for every key. (With `in`
+it throws.)
 
 - A form writes a plain check, or takes its schema from a file outside the
   folder.
