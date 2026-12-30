@@ -748,8 +748,8 @@ describe("a write that takes nothing from anybody", () => {
     for (const row of before) {
       started.store.put("task", row);
     }
-    const doubt = started.lose(...writes);
-    return { ...started, known: () => doubt?.known() };
+    const ended = started.lose(...writes);
+    return { ...started, known: () => ended?.known() };
   }
 
   it.each([

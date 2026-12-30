@@ -659,9 +659,9 @@ describe("what is handed over of one write", () => {
     // It gets an id that nobody knows, and not the one that was looked for.
     expect(await lost(upsert("t-2", {}))).toEqual([]);
     const pair = { projectId, userId: await h.seed().then((other) => other.userId) };
-    const member = { where: { projectId_userId: pair }, create: { ...pair, role: "Read" } };
+    const found = { where: { projectId_userId: pair }, create: { ...pair, role: "Read" } };
     for (const update of [{}, { role: "Read" }]) {
-      expect(await lost((db) => db.projectMember.upsert({ ...member, update }))).toEqual([
+      expect(await lost((db) => db.projectMember.upsert({ ...found, update }))).toEqual([
         expect.objectContaining({ id: nameOfKey(pair), op: "create" }),
       ]);
       await h.prisma.projectMember.deleteMany({ where: pair });
