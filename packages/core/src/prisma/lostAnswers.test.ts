@@ -768,6 +768,25 @@ describe("the error of a write", () => {
       "write",
       (db: Db) => db.$executeRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId}`,
     ],
+    [
+      "raw SQL with an answer",
+      "write",
+      (db: Db) => db.$queryRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId} RETURNING id`,
+    ],
+    [
+      "a batch with nothing but such",
+      "COMMIT",
+      (db: Db) =>
+        db.$transaction([
+          db.user.count(),
+          db.$queryRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId} RETURNING id`,
+        ]),
+    ],
+    [
+      "a SELECT that is marked as a write",
+      "COMMIT",
+      (db: Db) => db.$transaction([db.user.count(), db.$queryRaw`/* writes */ SELECT 1 AS one`]),
+    ],
   ] as const)("says that it may be stored: %s", async (_name, picked, work) => {
     const error = await errorOf(work, picked);
     expect(isUnknownOutcome(error)).toBe(true);
@@ -785,7 +804,9 @@ describe("the error of a write", () => {
   it("doesn't say so of a batch that only reads", async () => {
     const { db, call, told } = dispatcher();
     line.next("COMMIT", notStored(known("P1017")));
-    const error = await call(() => db.$transaction([db.user.count(), db.user.findMany()]));
+    const error = await call(() =>
+      db.$transaction([db.user.count(), db.$queryRaw`SELECT 1 AS one`]),
+    );
     expect(error).toMatchObject({ code: "P1017" });
     expect(isUnknownOutcome(error)).toBe(false);
     expect(toQuickdrawError(error).code).toBe("INTERNAL");
@@ -831,6 +852,14 @@ describe("the error of a write", () => {
           await inner.$transaction(async (last) => {
             await last.user.create({ data: guest });
           });
+        });
+      },
+    ],
+    [
+      "raw SQL in a savepoint",
+      async (tx) => {
+        await tx.$transaction(async (inner) => {
+          await inner.$executeRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId}`;
         });
       },
     ],

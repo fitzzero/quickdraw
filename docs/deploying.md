@@ -492,8 +492,8 @@ of its statements says `TIMEOUT`, and `false` when it only reads.
 A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
 breaks, nor does the COMMIT of a transaction with nothing but that: write
-`/* writes */ SELECT ...` there. On another driver than `openDatabase`'s that
-helps only in a `db.$transaction(async (tx) => ...)`.
+`/* writes */ SELECT ...` there. That helps with every driver, in a `$queryRaw` by
+itself, in a `db.$transaction(async (tx) => ...)` and in a `db.$transaction([...])`.
 
 ### A write that got no answer
 
