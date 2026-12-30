@@ -576,6 +576,28 @@ describe("a switch and a choice", () => {
     ]);
   });
 
+  it("can be a date, which is another one when its time is, by itself or in a list", async () => {
+    const [first, second] = [new Date(1000), new Date(2000)];
+    const w = pretend();
+    w.put({ ...ADA, due: first, days: [first] });
+    const [due, days] = [() => w.its().choice("due"), () => w.its().choice("days")];
+    due().onChoose?.(new Date(1000));
+    days().onChoose?.([new Date(1000)]);
+    expect([w.calls.length, w.edits.size()]).toEqual([0, 0]);
+    due().onChoose?.(second);
+    days().onChoose?.([second]);
+    // The first one again, while the other is on its way
+    due().onChoose?.(first);
+    await call(w, 0).ok();
+    await call(w, 1).ok();
+    await quiet();
+    expect(w.inputs().map(({ id: _id, ...fields }) => fields)).toEqual([
+      { due: second },
+      { days: [second] },
+      { due: first },
+    ]);
+  });
+
   it("give back the options that they get, and none without", () => {
     const { size, bare } = {
       size: pretend().its().choice("size", ["s", "m"]),

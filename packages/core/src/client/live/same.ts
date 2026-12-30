@@ -13,6 +13,10 @@ export function sameRow(one: unknown, other: unknown): boolean {
   if (Object.is(one, other)) {
     return true;
   }
+  // A date has no fields of its own, so any two would be the same.
+  if (one instanceof Date && other instanceof Date) {
+    return Object.is(one.getTime(), other.getTime());
+  }
   // An error is itself only: what tells it from another is no field of it.
   if (!isRecord(one) || !isRecord(other) || one instanceof Error || other instanceof Error) {
     return false;
