@@ -304,8 +304,9 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   are not sent to the browser". Write a list such as an enum's as a constant and
   give it to the schema, check a form with a plain guard or with a schema from a
   file outside the folder, and give a page that hosts a room (`defineHost`) the
-  whole contract through `import()`. The schemas that the kits make are in no
-  page, with or without the line. Never write a stand-in for zod by hand.
+  whole contract through `import()`. The schemas of the kits' methods, a
+  `create.input` that the app wrote too, and their descriptions are in no page,
+  with or without the line. Never write a stand-in for zod by hand.
 - React-free live data is a live store:
   `const live = liveStoreOf(connection)` (before `open()`, one per
   connection), then

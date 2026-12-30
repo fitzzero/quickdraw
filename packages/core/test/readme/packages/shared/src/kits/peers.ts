@@ -1,10 +1,20 @@
 import { defineContract, mutation } from "@fitzzero/quickdraw-core";
 import { z } from "zod";
 
+// #region move
 // what players send each other over their links: the server never sees it
-export const moveSchema = z.object({ x: z.number(), y: z.number() });
+export interface Move {
+  readonly x: number;
+  readonly y: number;
+}
 
-export type Move = z.infer<typeof moveSchema>;
+// a page checks it, and has no schemas of the contracts: so this is a plain function
+export function isMove(value: unknown): value is Move {
+  const { x, y } = (value ?? {}) as Partial<Record<keyof Move, unknown>>;
+  // not only typeof: JSON's 1e999 arrives as Infinity
+  return Number.isFinite(x) && Number.isFinite(y);
+}
+// #endregion
 
 export const match = defineContract("matchService", {
   describe: "Small matches whose players link to each other.",

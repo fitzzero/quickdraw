@@ -45,7 +45,7 @@ describe("admin.handlers", () => {
   it("refuses a page's contract", () => {
     const contract = page.defineContract("pageService", { methods: page.admin.contract({}) });
     expect(() => admin.handlers(contract as never)).toThrow(
-      /a page's contract checks nothing, so bundle a server for Node/,
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
     );
   });
 

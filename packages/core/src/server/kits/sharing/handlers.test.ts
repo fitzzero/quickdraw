@@ -49,7 +49,7 @@ it("sharing.handlers refuses a page's contract", () => {
   const methods = page.sharing.contract({ mode: "acl" });
   const contract = page.defineContract("pageService", { methods });
   expect(() => sharing.handlers(contract as never, {} as never)).toThrow(
-    /a page's contract checks nothing, so bundle a server for Node/,
+    /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
   );
 });
 

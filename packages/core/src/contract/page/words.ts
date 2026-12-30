@@ -2,9 +2,12 @@
 // (`notHere.ts`), and a build takes the schemas out (`../../bundler/cut.ts`): both have to know when somebody asks one.
 // `notHere.test.ts` goes through every word of the installed zod, and fails for one that nobody has decided about.
 
-/** Whoever calls one of these on zod or on a schema wants an answer that only a schema has. `meta()` is without a value. */
+/**
+ * Whoever calls one of these on zod or on a schema wants an answer that only a schema has. `meta()` is without a value.
+ * `get` and `has` are what a registry of schemas is asked: no schema has a member with such a name.
+ */
 const CALLED =
-  /^(?:_?(?:safe)?(?:[Pp]arse|[Vv]alidate|[Ee]ncode|[Dd]ecode).*|spa|is[A-Z].*|(?:strictI|i)mplement(?:Async)?|meta\(\)|toJSONSchema|(?:prettify|treeify|flatten|format)Error|getErrorMap|getParsedType|quotelessJson|datetimeRegex|makeIssue)$/u;
+  /^(?:_?(?:safe)?(?:[Pp]arse|[Vv]alidate|[Ee]ncode|[Dd]ecode).*|spa|get|has(?:OwnProperty)?|is[A-Z].*|(?:strictI|i)mplement(?:Async)?|meta\(\)|toJSONSchema|(?:prettify|treeify|flatten|format)Error|getErrorMap|getParsedType|quotelessJson|datetimeRegex|makeIssue)$/u;
 /** Whoever reads one of these of a schema, too. */
 const READ =
   /^(?:_?def|_zod|_cached|type|description|format|(?:min|max)(?:Length|Value|Date)|is[A-Z].*|discriminator|options(?:Map)?|items|[Vv]alues?|[Ee]num)$/u;

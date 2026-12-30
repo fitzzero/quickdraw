@@ -1,6 +1,7 @@
 // Takes out of a module of contracts what no page reads (`../contract/facts.ts`): schemas, descriptions, and options that
-// only a server uses. It reads the module and never runs it. The functions of a contract stay where they are, with all that
-// they use, and what this doesn't know stays too: in every doubt a page is larger, and never wrong.
+// only a server uses. The numbers of a contract stay, such as a channel's `ratePerSecond`: the client reads none of them,
+// but the page of an app can. It reads the module and never runs it. The functions of a contract stay where they are, with
+// all that they use, and what this doesn't know stays too: in every doubt a page is larger, and never wrong.
 //
 // It takes plain JavaScript, so a build takes the types away first (`contracts.ts`).
 
@@ -40,16 +41,16 @@ export const NOT_READ = {
   defineContract: {
     ...never("describe", "fields"),
     events: { "*": never("describe", "payload") },
-    collections: { "*": never("describe", "access", "limit") },
+    collections: { "*": never("describe", "access") },
     streams: {
       "*": {
-        ...never("describe", "item", "seed", "volatile"),
+        ...never("describe", "item"),
         access: "never, unless a peer hosts it",
       },
     },
     channels: {
       "*": {
-        ...never("describe", "payload", "ratePerSecond", "burst"),
+        ...never("describe", "payload"),
         requires: "never, unless a peer hosts it",
       },
     },
@@ -159,6 +160,9 @@ function chainOf(node: AnyNode): Chain {
 function makesSchema(steps: readonly string[], from: "zod" | "schema"): boolean {
   let at: "zod" | "schema" | "fields" = from;
   for (const step of steps) {
+    if (at === "fields" && step === "hasOwnProperty") {
+      return false;
+    }
     if (step === CALL || at === "fields") {
       at = "schema";
     } else if (isAsked(step) || tells(step, at)) {
@@ -272,8 +276,13 @@ function finderOf(zod: Names, schemas: Names): (node: AnyNode, hidden: Names) =>
   };
 }
 
-/** The edits inside of what a module runs. */
-function editsOf(body: readonly AnyNode[], { zod, makers }: Imports, schemas: Names): Edit[] {
+/** The edits inside of what a module runs. `commas` are those behind the last option or item of something. */
+function editsOf(
+  body: readonly AnyNode[],
+  { zod, makers }: Imports,
+  schemas: Names,
+  commas: readonly number[],
+): Edit[] {
   const edits: Edit[] = [];
   const [z = ""] = zod;
   const isSchema = finderOf(zod, schemas);
@@ -307,9 +316,11 @@ function editsOf(body: readonly AnyNode[], { zod, makers }: Imports, schemas: Na
       if (!goes(rule, one)) {
         return visit(one);
       }
+      const comma = commas.find((at) => at >= one.end && at < node.end);
       return edits.push({
         start: one.start,
-        end: all[n + 1]?.start ?? one.end,
+        // An option before this one keeps its comma, and two in a row are no JavaScript
+        end: all[n + 1]?.start ?? (comma === undefined ? one.end : comma + 1),
         text: "",
         order: 2,
       });
@@ -390,9 +401,11 @@ function wrapped(body: readonly AnyNode[], ours: Names): Edit[] {
  * the parser throws for text that it can't read.
  */
 export function cut(code: string): string | undefined {
+  const commas: number[] = [];
   const body: readonly AnyNode[] = parse(code, {
     ecmaVersion: "latest",
     sourceType: "module",
+    onTrailingComma: (at) => commas.push(at),
   }).body;
   const imports = importsOf(body, code);
   if (imports === undefined) {
@@ -409,7 +422,7 @@ export function cut(code: string): string | undefined {
   }
   const edits = [
     ...imports.edits,
-    ...editsOf(body, imports, schemas),
+    ...editsOf(body, imports, schemas, commas),
     ...wrapped(body, new Set([...zod, ...asking, ...schemas, ...makers.keys()])),
   ].sort((a, b) => a.start - b.start || a.order - b.order);
   let out = "";

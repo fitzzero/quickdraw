@@ -54,7 +54,7 @@ describe("crud.handlers", () => {
       methods: page.crud.contract({ entity: taskEntity, get: true }),
     });
     expect(() => crud.handlers(contract as never, { access: { get: "public" } })).toThrow(
-      /a page's contract checks nothing, so bundle a server for Node/,
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
     );
   });
 

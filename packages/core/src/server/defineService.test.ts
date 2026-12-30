@@ -96,7 +96,9 @@ describe("defineService", () => {
     const contract = page.defineContract("pageService", { methods: { say: method } });
     expect(() =>
       defineLoosely(contract, { methods: { say: { access: "public", handler: () => "hi" } } }),
-    ).toThrow(/a page's contract checks nothing, so bundle a server for Node/);
+    ).toThrow(
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
+    );
   });
 
   it("requires an access form and a handler on every method", () => {
