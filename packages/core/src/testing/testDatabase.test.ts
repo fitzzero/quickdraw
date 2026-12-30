@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Client } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDatabase, PrismaClient } from "../../test/prisma/setup";
 import { storageOf } from "../server/storage";
@@ -29,51 +30,72 @@ const modes = [["PGlite", undefined] as const, ["PostgreSQL (QD_PG_URL)", server
 
 describe.each(modes)("testDatabase on %s", (mode, address) => {
   const isAway = mode !== "PGlite" && address === undefined;
-  const test = testDatabase(make, { migrations, name: "Core's own", cacheDir, workers: 9 });
+  const test = testDatabase(make, { migrations, name: "Core's own", cacheDir, workers: 1 });
 
   beforeAll(async () => {
     if (isAway) {
       return;
     }
     vi.stubEnv("TEST_DATABASE_URL", address);
-    vi.stubEnv("VITEST_POOL_ID", "9");
+    vi.stubEnv("VITEST_POOL_ID", "1");
     await test.setup();
   }, 60_000);
+  afterAll(async () => {
+    if (address === undefined) {
+      return;
+    }
+    const client = new Client({ connectionString: address });
+    await client.connect();
+    for (const name of ["_worker_0", "_worker_1", ""]) {
+      await client.query(`DROP DATABASE IF EXISTS test_core_s_own${name} WITH (FORCE)`);
+    }
+    await client.end();
+  });
   beforeEach(() => {
     vi.stubEnv("TEST_DATABASE_URL", address);
-    vi.stubEnv("VITEST_POOL_ID", "9");
+    vi.stubEnv("VITEST_POOL_ID", "1");
   });
   afterEach(async () => {
     await test.close();
   });
 
-  it.skipIf(isAway)("has the app's tables, tracks one client, and empties them", async () => {
-    await test.open();
-    expect(storageOf(test.db)).toBeDefined();
-    expect(storageOf(test.prisma)).toBeUndefined();
-    await test.prisma.user.create({ data: ada });
-    expect(await test.db.user.count()).toBe(1);
-    await test.reset();
-    expect(await test.prisma.user.count()).toBe(0);
-  });
+  it.skipIf(isAway)(
+    "has the app's tables, tracks one client, and empties them",
+    async () => {
+      await test.open();
+      expect(storageOf(test.db)).toBeDefined();
+      expect(storageOf(test.prisma)).toBeUndefined();
+      await test.prisma.user.create({ data: ada });
+      expect(await test.db.user.count()).toBe(1);
+      await test.reset();
+      expect(await test.prisma.user.count()).toBe(0);
+    },
+    60_000,
+  );
 
-  it.skipIf(isAway)("runs a transaction in a transaction", async () => {
-    await test.open();
-    await test.prisma.$transaction(async (tx) => {
-      await tx.user.create({ data: ada });
-      await tx
-        .$transaction(async (inner) => {
-          await inner.user.create({ data: { email: "bo@example.com", name: "Bo" } });
-          throw new Error("take it back");
-        })
-        .catch(() => undefined);
-    });
-    expect(await test.prisma.user.findMany({ select: { name: true } })).toEqual([{ name: "Ada" }]);
-  });
+  it.skipIf(isAway)(
+    "runs a transaction in a transaction",
+    async () => {
+      await test.open();
+      await test.prisma.$transaction(async (tx) => {
+        await tx.user.create({ data: ada });
+        await tx
+          .$transaction(async (inner) => {
+            await inner.user.create({ data: { email: "bo@example.com", name: "Bo" } });
+            throw new Error("take it back");
+          })
+          .catch(() => undefined);
+      });
+      expect(await test.prisma.user.findMany({ select: { name: true } })).toEqual([
+        { name: "Ada" },
+      ]);
+    },
+    60_000,
+  );
 
   it.skipIf(isAway)("says where this worker's database is", () => {
     const name = address === undefined ? undefined : new URL(test.url ?? "").pathname;
-    expect(name).toBe(address === undefined ? undefined : "/test_core_s_own_worker_9");
+    expect(name).toBe(address === undefined ? undefined : "/test_core_s_own_worker_1");
   });
 });
 

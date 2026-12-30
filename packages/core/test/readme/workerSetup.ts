@@ -9,5 +9,5 @@ import { afterAll, beforeAll, beforeEach } from "vitest";
 installJsdomShims();
 
 // #region hooks
-eachTest({ beforeAll, beforeEach, afterAll }); // its own database, empty before each test
+eachTest({ beforeAll, beforeEach, afterAll });
 // #endregion

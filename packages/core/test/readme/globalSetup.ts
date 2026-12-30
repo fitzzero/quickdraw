@@ -3,5 +3,5 @@
 // vitest project runs the app's component tests with it.
 
 // #region setup
-export { setup } from "@project/db/testing"; // vitest's `globalSetup` names this file
+export { setup } from "@project/db/testing";
 // #endregion

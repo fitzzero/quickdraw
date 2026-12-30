@@ -28,7 +28,7 @@ export function isUnknownOutcome(error: unknown): boolean {
   return error instanceof QuickdrawError && error.code === "TIMEOUT";
 }
 
-/** The error of a statement that got no answer, with what the driver said as its `cause`. */
+/** The error of a statement that got no answer, with the error it came from (the driver's, or Prisma's around it) as its `cause`. */
 export function unknownOutcome(cause: unknown): QuickdrawError {
   const error = new QuickdrawError("TIMEOUT", NO_ANSWER);
   error.cause = cause;

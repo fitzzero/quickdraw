@@ -116,7 +116,8 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
     line = await SilentLine.open(database.url);
     opened = open(line.url);
     db = opened.client;
-  });
+    // Other files make databases on the same server meanwhile, and a TRUNCATE waits for its disk
+  }, 30_000);
   afterEach(async () => {
     line.cut();
     await end(opened);
@@ -298,7 +299,8 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
     }
     const rows = await direct.$queryRaw<{ working: number }[]>`
       SELECT count(*)::int AS working FROM pg_stat_activity
-      WHERE state = 'active' AND query LIKE '%given_up%' AND pid <> pg_backend_pid()`;
+      WHERE state = 'active' AND query LIKE '%given_up%' AND pid <> pg_backend_pid()
+        AND datname = current_database()`;
     await end(small);
     expect(rows[0]?.working).toBeLessThanOrEqual(2);
   }, 15_000);
