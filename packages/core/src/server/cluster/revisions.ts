@@ -9,7 +9,10 @@
 //   the dispatcher's sinks, one round trip, and its sinks run once it
 //   answered, still in arrival order (`../uow/flush.ts`), so a payload is
 //   never older than its revision claims and frames leave each process in
-//   revision order; across nodes, revisions are one total order;
+//   revision order; across nodes, revisions are one total order. One that
+//   others have overtaken meanwhile asks again when its turn comes: a number
+//   of the node's own would be ahead of the counter, where a read on another
+//   node claims less, and another node's next flush gets the same;
 // - a read that claims a revision (a subscription's rows, a page, a search,
 //   a row sent again after a level change) reads the counter first: the
 //   last revision any node took, so a write with a revision up to it
@@ -83,9 +86,10 @@ export interface Revisions {
   /**
    * Called when a flush is handed to the sinks: `undefined` when revisions
    * are the process's (the flush keeps the one it took), else a function to
-   * call when the flush's turn comes, which resolves with its revision.
+   * call when the flush's turn comes, which resolves with its revision: past
+   * `left`, the highest one that has left by then.
    */
-  forFlush(): (() => Promise<Revision>) | undefined;
+  forFlush(): ((left: Revision) => Promise<Revision>) | undefined;
   /**
    * The revision a read made from now on is no older than: at once on one
    * server; behind a counter its last revision, or the clock's when it does
@@ -108,6 +112,25 @@ interface Found {
   readonly raw: object;
   readonly client: ClusterClient;
   readonly keyPrefix: string;
+}
+
+/**
+ * What the counter says to a flush whose turn has come. Others may have
+ * overtaken it since it `asked`, past `floor`, or do so while it asks again.
+ * Then the answer isn't past what was `issued`, and it asks anew.
+ */
+async function answerTo(
+  counter: SharedCounter,
+  asked: { readonly floor: Revision; readonly answer: Promise<Revision | undefined> },
+  issued: () => Revision,
+): Promise<Revision | undefined> {
+  let { floor } = asked;
+  let answer = await asked.answer;
+  while (answer !== undefined && answer <= issued() && floor < issued()) {
+    floor = issued();
+    answer = await counter.next(floor);
+  }
+  return answer;
 }
 
 /** Creates the revisions of the hub. */
@@ -154,7 +177,7 @@ export function createRevisions(hub: RevisionHub): Revisions {
     return counter;
   };
 
-  /** The flush's revision: the counter's answer, or the clock's; above every one issued before. */
+  /** The flush's revision: the counter's answer, or without one the clock's; above every one issued before. */
   const assign = (answer: Revision | undefined): Revision => {
     const rev = Math.max(answer ?? nextRev(), issued + 1);
     issued = rev;
@@ -176,8 +199,11 @@ export function createRevisions(hub: RevisionHub): Revisions {
         return undefined;
       }
       // Asked now, in arrival order: one connection answers in order.
-      const answer = counter.next(issued);
-      return async () => assign(await answer);
+      const asked = { floor: issued, answer: counter.next(issued) };
+      return async (left: Revision) => {
+        issued = Math.max(issued, left);
+        return assign(await answerTo(counter, asked, () => issued));
+      };
     },
     claim() {
       const counter = counterOf();

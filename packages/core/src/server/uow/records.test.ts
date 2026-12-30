@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { mergeRecords } from "./records";
+import { mergeInDoubt, mergeRecords } from "./records";
 import { ANY_FIELD, type WriteRecord } from "./types";
 
 const task = (
@@ -21,6 +21,13 @@ describe("mergeRecords", () => {
       { model: "task", id: "t1", op: "update", fields: ["status"] },
       { model: "project", id: "t2", op: "update", fields: ["name"] },
     ]);
+  });
+
+  it("knows a row by its model however that is spelled, as whoever looks for it does", () => {
+    const writes = [task("update", ["title"]), { ...task("update", ["status"]), model: "Task" }];
+    const merged = [task("update", ["title", "status"])];
+    expect(mergeRecords(writes)).toEqual(merged);
+    expect(mergeInDoubt(writes)).toEqual(merged);
   });
 
   it("unions the fields of ten updates to one row", () => {
@@ -152,5 +159,37 @@ describe("mergeRecords", () => {
     const only = task("update", ["title"]);
     expect(mergeRecords([only])[0]).toBe(only);
     expect(mergeRecords([])).toEqual([]);
+  });
+});
+
+describe("mergeInDoubt", () => {
+  const maybe = { mayHaveExisted: true } as const;
+  const merged = (...records: WriteRecord[]): WriteRecord | undefined => mergeInDoubt(records)[0];
+
+  it("says of a row that is deleted and made anew that it was there, though nobody has read it", () => {
+    const anew = task("create", ["title"], { before: {} });
+    expect(merged(task("delete"), task("create", ["title"]))).toEqual(anew);
+    expect(merged(task("update"), task("delete"), task("create", ["title"]))).toEqual(anew);
+    expect(merged(task("create", [], maybe), task("delete"), task("create", ["title"]))).toEqual(
+      anew,
+    );
+    const before = { projectId: "p1" };
+    expect(merged(task("delete", [], { before }), task("create"))).toEqual(
+      task("create", [], { before }),
+    );
+  });
+
+  it("says of a row that an upsert may have found that it may have been there", () => {
+    expect(merged(task("create", [], maybe))).toEqual(task("create", [], maybe));
+    expect(merged(task("create", [], maybe), task("update", ["title"]))).toEqual(
+      task("create", ["title"], maybe),
+    );
+  });
+
+  it("says nothing of the kind of a row that is new for sure, or still the same", () => {
+    expect(merged(task("create"), task("delete"), task("create"))).toEqual(task("create"));
+    // An upsert finds what the same writes have made.
+    expect(merged(task("create"), task("create", [], maybe))).toEqual(task("create"));
+    expect(merged(task("update", ["title"]))).toEqual(task("update", ["title"]));
   });
 });

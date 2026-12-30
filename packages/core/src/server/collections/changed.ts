@@ -144,13 +144,15 @@ function markUnread(flush: Flush): void {
     }
   }
   for (const [collection, scope] of anchoredScopes(flush.hub.collections.routes, flush.writes)) {
-    markScope(flush, collection, scope);
+    if (scope !== undefined) {
+      markScope(flush, collection, scope);
+    }
   }
 }
 
 /** The scopes one collection's moves changed: every scope a row left, entered or changed in. */
 function scopesOf(moves: Moves, watched: ReadonlySet<string>): Set<string> {
-  const scopes = new Set<string>();
+  const scopes = new Set<string>(moves.resets);
   for (const move of moves.moves) {
     for (const scope of [...move.left, ...move.entered, ...move.stayed]) {
       scopes.add(scope);

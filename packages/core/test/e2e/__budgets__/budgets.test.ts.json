@@ -54,6 +54,17 @@
       "bytes": 11523,
       "calls": []
     },
+    "take a member out, in a transaction": {
+      "statements": 7,
+      "bytes": 240,
+      "calls": [
+        {
+          "call": "projectService.takeOut",
+          "statements": 2,
+          "bytes": 17
+        }
+      ]
+    },
     "writes that change nothing": {
       "statements": 4,
       "bytes": 0,

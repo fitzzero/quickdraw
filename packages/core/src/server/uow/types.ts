@@ -16,6 +16,9 @@ import type { DevWarnings } from "../devWarnings";
 import type { Transport } from "../types";
 import type { FlushSink } from "./flushSink";
 
+// Whoever uses a record's id asks this first, from here within its import budget.
+export { hasId } from "./keys";
+
 /**
  * The `fields` of a write whose changed fields are unknown, such as a
  * `ctx.touch`: any field may have changed. No column can have this name.
@@ -31,7 +34,12 @@ export const ANY_FIELD = "*";
 export interface WriteRecord {
   /** The database model, named as the client names it: `"task"`, `"taskLabel"`. */
   readonly model: string;
-  /** The written row's id. */
+  /**
+   * The written row's id. In one case nobody knows it: a `delete` named the row
+   * by another unique key, the database's answer got lost, and the server found
+   * the row gone. Then it's a name that no row has, with the columns of that key
+   * and a number: `?{"email":1}`.
+   */
   readonly id: string;
   readonly op: "create" | "update" | "delete";
   /**

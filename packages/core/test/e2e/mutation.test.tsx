@@ -3,19 +3,28 @@
 // before the server answers, settles to the server's data once the server
 // has written it, and rolls back when the server refuses it. A create shows
 // its new card at once (`cache.addItem`), flagged pending, and becomes the
-// server's own card with no gap and no second copy, or goes when refused.
+// server's own card with no gap and no second copy, or goes when refused. When
+// the database's answer to the create gets lost, it stays until the page knows.
 
 import { act, fireEvent, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { createQuickdrawClient, overlaysOf, type CollectionEntry } from "../../src/client/index";
+import {
+  createQuickdrawClient,
+  newId,
+  overlaysOf,
+  type CollectionEntry,
+} from "../../src/client/index";
 import { deferred } from "../../src/server/__tests__/fixtures";
 import { renderWithQuickdraw } from "../../src/testing/client";
+import { emitWithAck } from "../../src/testing/index";
 import { collectionKey } from "../../src/utils/index";
 import { as, e2eApp } from "../fixtures/app";
 import { projectContract, taskContract, thingContract } from "../fixtures/forPages";
 import { thingService } from "../fixtures/things";
+import { LossyLine, notStored, stored } from "../prisma/lossyLine";
 
-const e2e = e2eApp();
+const line = new LossyLine();
+const e2e = e2eApp({ line });
 const qd = createQuickdrawClient({
   task: taskContract,
   project: projectContract,
@@ -150,6 +159,7 @@ function Board({ projectId, seen }: { readonly projectId: string; readonly seen:
   const create = qd.task.create.useMutation({
     optimistic: (input, cache) =>
       cache.addItem("board", input.projectId, {
+        ...(input.id === undefined ? {} : { id: input.id }),
         projectId: input.projectId,
         title: input.title,
         status: "open",
@@ -177,6 +187,12 @@ function Board({ projectId, seen }: { readonly projectId: string; readonly seen:
         onClick={() => create.mutate({ projectId, title: "conflict", ordinal: 99 })}
       >
         add a title in use
+      </button>
+      <button
+        type="button"
+        onClick={() => create.mutate({ id: newId(), projectId, title: "Added", ordinal: 99 })}
+      >
+        add with an id
       </button>
       <p>{create.error === null ? `create ${create.status}` : `refused ${create.error.code}`}</p>
     </>
@@ -245,6 +261,38 @@ describe("an optimistic create", () => {
     expect(view.getByText("card T1")).toBeTruthy();
     expect(await titlesOf(board.p1)).toEqual(before);
     expect(app.frames({ event: "qd:c", userId: board.bo })).toEqual([]);
+  });
+});
+
+describe("an optimistic create with an id of its own, whose answer the database loses", () => {
+  it("keeps its card, which then stands, when it's stored", async () => {
+    const { app, board, view, seen } = await renderBoard();
+    const cysPage = await app.connect(as(board.cy));
+    const list = { s: "taskService", c: "board", scope: board.p1 };
+    expect(await emitWithAck(cysPage.socket, "qd:col:sub", list)).toMatchObject({ ok: true });
+    line.next("write", stored());
+    fireEvent.click(view.getByText("add with an id"));
+    await view.findByText("refused TIMEOUT");
+    await view.findByText("card Added");
+    const shownAt = seen.findIndex((shown) => shown.some((text) => text.endsWith(" Added")));
+    for (const shown of seen.slice(shownAt)) {
+      expect(shown.filter((text) => text.endsWith(" Added"))).toHaveLength(1);
+    }
+    expect((await titlesOf(board.p1)).filter((title) => title === "Added")).toHaveLength(1);
+    // Everybody else has it, too.
+    const { data } = await app.frames.waitFor({ event: "qd:c", userId: board.cy });
+    expect(JSON.stringify(data)).toContain("Added");
+  });
+
+  it("takes its card off once the list says that it isn't there", async () => {
+    const { board, view } = await renderBoard();
+    const before = await titlesOf(board.p1);
+    line.next("write", notStored());
+    fireEvent.click(view.getByText("add with an id"));
+    await view.findByText("refused TIMEOUT");
+    await waitFor(() => expect(view.queryByText(/Added$/)).toBeNull());
+    expect(view.getByText("card T1")).toBeTruthy();
+    expect(await titlesOf(board.p1)).toEqual(before);
   });
 });
 

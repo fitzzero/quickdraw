@@ -146,6 +146,8 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
       line.goSilent();
       const { ms, error } = await timed(db.user.count());
       expect(codeOf(error)).toBe("TIMEOUT");
+      // It stores nothing, so there is nothing to look for
+      expect(isUnknownOutcome(error)).toBe(false);
       expect(ms).toBeLessThan(LIMIT + SLACK);
       finish();
       await add("after");
@@ -163,6 +165,8 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
         }),
       );
       expect(codeOf(error)).toBe("TIMEOUT");
+      // It never got to its COMMIT
+      expect(isUnknownOutcome(error)).toBe(false);
       expect(ms).toBeLessThan(2 * LIMIT + SLACK);
       finish();
       await add("after");
@@ -181,6 +185,7 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
         }),
       );
       expect(codeOf(error)).toBe("TIMEOUT");
+      expect(isUnknownOutcome(error)).toBe(true);
       finish();
       await add("after");
       expect(await isThere("after")).toBe(true);
@@ -243,6 +248,34 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
       expect(await isThere("after")).toBe(true);
     },
   );
+
+  it.each(["closed", "reset"] as const)(
+    "transactions that only read, whose COMMIT finds the line %s, store nothing",
+    async (how) => {
+      const tracked = trackPrisma(db);
+      const reads: readonly (() => Promise<unknown>)[] = [
+        () => db.$transaction([db.user.count(), db.user.findMany()]),
+        () => tracked.$transaction([tracked.user.count(), tracked.user.findMany()]),
+        () => tracked.$transaction(async (tx) => await tx.user.count()),
+      ];
+      for (const read of reads) {
+        line.loseAnswerTo("COMMIT", how);
+        const { error } = await timed(read());
+        expect(error).toBeInstanceOf(Error);
+        expect(codeOf(error)).not.toBe("TIMEOUT");
+        expect(isUnknownOutcome(error)).toBe(false);
+      }
+    },
+  );
+
+  it("a write in a transaction whose line breaks before its COMMIT isn't stored", async () => {
+    line.loseAnswerTo("INSERT", "closed");
+    const { error } = await timed(works["a transaction"]?.() ?? Promise.resolve());
+    expect(error).toBeInstanceOf(Error);
+    expect(codeOf(error)).not.toBe("TIMEOUT");
+    expect(isUnknownOutcome(error)).toBe(false);
+    expect(await isThere("maybe")).toBe(false);
+  });
 
   it.each(["closed", "reset"] as const)(
     "a read whose line is %s is asked once more by the page",
@@ -387,6 +420,7 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
     line.goSilent();
     const { error } = await timed(tracked.user.updateMany({ data: { name: "after" } }));
     expect(codeOf(error)).toBe("TIMEOUT");
+    expect(isUnknownOutcome(error)).toBe(true);
   });
 
   it("a client that the app has extended says the same", async () => {

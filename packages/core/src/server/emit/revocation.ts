@@ -34,7 +34,7 @@
 // whose answer counts when two checks of it overlap.
 
 import { SERVER_EVENTS, userRoom } from "../../contract/names";
-import type { AccessChange } from "../access/changes";
+import { readAccessChange, type AccessChange } from "../access/changes";
 import { onNodeEvent } from "../cluster/deployment";
 import { describeError } from "../pipeline/metrics";
 import type { QuickdrawServerSocket } from "../transports/types";
@@ -43,6 +43,9 @@ import { projectRow } from "./projection";
 import { anchorsOf, resolveAccess, subscriberLevel } from "./resolve";
 import type { EntitySubscription, SubscriptionEntry } from "./subscriptions";
 import { strip } from "./tiers";
+
+// The live data takes it from here, within its import budget.
+export { listenForReconnects, reconnect } from "./reconnect";
 
 /** The server-to-server event an access change is broadcast on behind a cluster adapter. */
 export const ACCESS_CHANGED_EVENT = "quickdraw:access-changed";
@@ -481,20 +484,10 @@ function rowStateOf(value: Readonly<Record<string, unknown>>): Partial<Broadcast
  * its row's state when it names a row, or `undefined` for anything else.
  */
 function readChange(value: unknown): BroadcastChange | undefined {
-  if (typeof value !== "object" || value === null) {
-    return undefined;
-  }
-  const fields = value as Readonly<Record<string, unknown>>;
-  const { service, id, userId } = fields;
-  if (typeof service !== "string" || service.length === 0) {
-    return undefined;
-  }
-  const named = typeof id === "string" && id.length > 0;
-  return {
-    service,
-    ...(named ? { id, ...rowStateOf(fields) } : {}),
-    ...(typeof userId === "string" && userId.length > 0 ? { userId } : {}),
-  };
+  const change = readAccessChange(value);
+  return change?.id === undefined
+    ? change
+    : { ...change, ...rowStateOf(value as Readonly<Record<string, unknown>>) };
 }
 
 /** Records the row state a broadcast change carries in this process's change log. */

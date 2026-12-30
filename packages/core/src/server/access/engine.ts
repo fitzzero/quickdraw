@@ -38,6 +38,7 @@ import {
   type WriteEvictor,
 } from "./changes";
 import { createRowAccess } from "./rowAccess";
+import { createFindTaken, type GrantsSource } from "./taken";
 
 /** The access options of a dispatcher: its `access` option, when it is not an engine. */
 export interface AccessOptions {
@@ -65,6 +66,8 @@ export interface PolicyEngineOptions extends AccessOptions {
   readonly registry: Registry;
   readonly storage: StorageAdapter | undefined;
   readonly logger: Logger;
+  /** Where users' service-wide grants are stored: a write to them may take some away (`PolicyEngine.doubt`). */
+  readonly grantsSource?: GrantsSource;
 }
 
 function checkCacheMs(cacheMs: unknown): number | undefined {
@@ -147,6 +150,7 @@ export function createPolicyEngine(options: PolicyEngineOptions): PolicyEngine {
     rows: createRowAccess(state),
     sink: createChangeSink(bindings, state.cache, listeners, options.logger),
     forget: (forgotten: Forgotten) => forgetAccess(bindings, state.cache, forgotten),
+    doubt: createFindTaken(bindings, state.cache, options.grantsSource),
     listen: writes.listen,
     close: writes.close,
   });

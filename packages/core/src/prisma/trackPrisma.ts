@@ -35,6 +35,14 @@
 // Make it the last extension applied: an extension added after it still
 // runs outside transactions, but not on a transaction's client.
 //
+// The answer to a write or a COMMIT can get lost, and nobody knows then
+// whether it's stored. `lostAnswers.ts` says which errors leave that open. The
+// tracker hears of it before the error leaves this module, since whatever the
+// app writes next must not leave the server before it has looked
+// (`../server/uow/lostWrites.ts`). It marks the error, too, for the app's
+// `isUnknownOutcome` and for what the caller hears, also when there is nobody
+// to look, or nothing to look for.
+//
 // The storage adapter's `nullable` and `trackable` read the one Prisma
 // internal used here, the schema text the client keeps
 // (`_engineConfig.inlineSchema`, `schemaText.ts`). Without it they ask the
@@ -52,11 +60,14 @@ import {
   type FindManyArgs,
   type StorageAdapter,
 } from "../server/storage";
+import type { Sent } from "../server/uow/sent";
+import { markLost } from "../server/uow/unknownOutcome";
 import {
   createWriteTracker,
   type TrackedTransaction as TransactionFrame,
   type WriteTracker,
 } from "../server/uow/unitOfWork";
+import { leavesOpen, refusesCommit, type UnknownOutcome } from "./lostAnswers";
 import {
   delegates,
   idOf,
@@ -90,6 +101,24 @@ export interface TrackPrismaOptions {
    * Default: on unless `NODE_ENV` is `"production"`.
    */
   readonly development?: boolean;
+  /**
+   * True for an error after which a write that isn't in a transaction may be
+   * stored all the same, in the words of the app's own database or driver:
+   * no answer came, or the line broke. The server then looks for the row. When
+   * it's stored, every open page hears of it, and whoever lost something by it
+   * is out (docs/deploying.md, "When the database goes silent"). The caller
+   * hears `TIMEOUT`. It counts beside
+   * what quickdraw knows itself: a `TIMEOUT`, as a database opened with
+   * `openDatabase` says it, and Prisma's `P1008` and `P1017`. The COMMIT of a
+   * transaction needs no word of it: after any error but a refusal the server
+   * looks.
+   *
+   * @example
+   * trackPrisma(client, {
+   *   isUnknownOutcome: (error) => error instanceof Error && error.message.includes("gone away"),
+   * });
+   */
+  readonly isUnknownOutcome?: UnknownOutcome;
 }
 
 /** The part of a Prisma client `trackPrisma` relies on: client extensions. */
@@ -145,7 +174,13 @@ function count(
 }
 
 /** What every runtime of a tracked client shares. */
-type SharedRuntime = Pick<Runtime, "tracker" | "interestOf" | "linksOf" | "untracked">;
+type SharedRuntime = Pick<
+  Runtime,
+  "tracker" | "interestOf" | "linksOf" | "keysOf" | "untracked"
+> & {
+  /** After such an error of a write, or of a batch, nobody knows whether it's stored. */
+  readonly isOpen: (error: unknown) => boolean;
+};
 
 /**
  * The runtime of the root client's operations. They run outside every
@@ -159,6 +194,12 @@ function rootRuntime(shared: SharedRuntime, root: () => unknown): Runtime {
   return {
     ...shared,
     live: () => true,
+    send(tried, run) {
+      const isInBatch = tracker.inBatch();
+      const sent = tracker.send(tried);
+      // As it is in a batch, whose end is what counts: the records of its statements keep their order.
+      return isInBatch ? run() : ended(sent, run, shared.isOpen);
+    },
     inBatch: () => tracker.inBatch(),
     delegate: (model) => delegateOf(root(), model),
     record: (writes) => {
@@ -192,6 +233,11 @@ function transactionRuntime(shared: SharedRuntime, lineage: Lineage): Runtime {
     live: () => lineage.length > 0,
     // Its operations run in its transaction, never in an array-form batch holding them.
     inBatch: () => false,
+    // The end of the transaction decides, whatever becomes of a statement in it.
+    send: (_tried, run) => {
+      lineage.at(-1)?.tries();
+      return run();
+    },
     delegate: (model) => delegateOf(lineage.at(-1)?.client, model),
     record: (writes) => {
       lineage.at(-1)?.record(writes);
@@ -202,6 +248,21 @@ function transactionRuntime(shared: SharedRuntime, lineage: Lineage): Runtime {
   };
 }
 
+/**
+ * Raw SQL that may write, by its text: `$queryRaw` takes an `INSERT ... RETURNING`
+ * too. When its answer gets lost, or that of the COMMIT after it, it may be stored.
+ */
+function mayWrite(operation: string, args: unknown): boolean {
+  if (!operation.startsWith("$queryRaw")) {
+    return operation.startsWith("$executeRaw");
+  }
+  const text: unknown = Array.isArray(args)
+    ? args[0]
+    : (args as { readonly sql?: unknown } | undefined)?.sql;
+  return typeof text !== "string" || !/^\s*SELECT\b/i.test(text);
+}
+
+/** The hook over `runtime`. */
 function createHook(runtime: Runtime) {
   return async function track({ model, operation, args, query }: QueryHookArgs): Promise<unknown> {
     const handler = model === undefined ? undefined : WRITE_OPERATIONS[operation];
@@ -212,7 +273,14 @@ function createHook(runtime: Runtime) {
       !runtime.live()
     ) {
       count(runtime, model, operation, args);
-      return query(args);
+      // Nobody can look for these. But the app hears that they may be stored.
+      const isWrite = handler !== undefined || (model === undefined && mayWrite(operation, args));
+      return isWrite && runtime.live()
+        ? runtime.send(
+            () => [],
+            () => query(args),
+          )
+        : query(args);
     }
     if (!delegates(runtime, operation, args)) {
       count(runtime, model, operation, args);
@@ -231,7 +299,6 @@ function createHook(runtime: Runtime) {
 
 /** What every transaction of a tracked client begins on. */
 interface TransactionSettings {
-  readonly tracker: WriteTracker;
   readonly shared: SharedRuntime;
   /** The client `trackPrisma` was given: each interactive transaction begins on its own extension of it. */
   readonly base: ExtendableClient;
@@ -244,6 +311,32 @@ function leave(lineage: Lineage, frame: TransactionFrame): void {
   const index = lineage.lastIndexOf(frame);
   if (index !== -1) {
     lineage.splice(index, 1);
+  }
+}
+
+/**
+ * Awaits what was sent as `sent`, if anybody follows it, and says how it ended:
+ * `isOpen` tells the errors after which nobody knows. That comes before the
+ * error goes on to the app, or what the app writes next could leave before the
+ * server has looked.
+ */
+async function ended<T>(
+  sent: Sent | undefined,
+  run: () => Promise<T>,
+  isOpen: (error: unknown) => boolean,
+): Promise<T> {
+  try {
+    const result = await run();
+    sent?.known();
+    return result;
+  } catch (error) {
+    if (isOpen(error)) {
+      markLost(error);
+      sent?.lost();
+    } else {
+      sent?.known();
+    }
+    throw error;
   }
 }
 
@@ -271,16 +364,23 @@ async function settled(
  * transaction of its own, wherever it is begun, so its frame commits on its
  * own: the root client's operations in it are its own, while one made on a
  * transaction's client runs in that transaction all the same (the hook
- * awaits it there) and is recorded there.
+ * awaits it there) and is recorded there. When its answer gets lost, nobody
+ * can tell whether that was the COMMIT's: with a write in it, it may be stored.
  */
 async function batch(
-  tracker: WriteTracker,
+  { tracker, isOpen }: SharedRuntime,
   client: ExtendedClient,
   arg: unknown,
   options: unknown,
 ): Promise<unknown> {
   const frame = tracker.openTransaction("batch");
-  return await settled(frame, [], () => frame.run(() => client.$transaction(arg, options)));
+  return await settled(frame, [], () =>
+    ended(
+      frame.sent(),
+      () => frame.run(() => client.$transaction(arg, options)),
+      (error) => frame.hasTried() && isOpen(error),
+    ),
+  );
 }
 
 /**
@@ -288,7 +388,7 @@ async function batch(
  * except that its `$transaction` goes through {@link nestedTransaction}, in
  * `lineage`. A client without `$transaction` is handed on as it is.
  */
-function nestable(tracker: WriteTracker, client: unknown, lineage: Lineage): unknown {
+function nestable(shared: SharedRuntime, client: unknown, lineage: Lineage): unknown {
   if (
     (typeof client !== "object" && typeof client !== "function") ||
     client === null ||
@@ -300,8 +400,7 @@ function nestable(tracker: WriteTracker, client: unknown, lineage: Lineage): unk
   return new Proxy(own, {
     get(target, property) {
       return property === "$transaction"
-        ? (arg: unknown, options?: unknown) =>
-            nestedTransaction(tracker, own, lineage, arg, options)
+        ? (arg: unknown, options?: unknown) => nestedTransaction(shared, own, lineage, arg, options)
         : Reflect.get(target, property);
     },
   });
@@ -316,14 +415,14 @@ function nestable(tracker: WriteTracker, client: unknown, lineage: Lineage): unk
  * transaction of its own ({@link batch}).
  */
 async function nestedTransaction(
-  tracker: WriteTracker,
+  shared: SharedRuntime,
   own: ExtendedClient,
   lineage: Lineage,
   arg: unknown,
   options: unknown,
 ): Promise<unknown> {
   if (typeof arg !== "function") {
-    return await batch(tracker, own, arg, options);
+    return await batch(shared, own, arg, options);
   }
   const around = lineage.at(-1);
   if (around === undefined) {
@@ -336,7 +435,7 @@ async function nestedTransaction(
       frame.setClient(inner);
       lineage.push(frame);
       return frame.run(() =>
-        (arg as (client: unknown) => unknown)(nestable(tracker, inner, lineage)),
+        (arg as (client: unknown) => unknown)(nestable(shared, inner, lineage)),
       );
     }, options),
   );
@@ -348,28 +447,40 @@ async function nestedTransaction(
  * own, the hook over its lineage's runtime extending the client `trackPrisma`
  * was given, so the operations of its client and of its savepoints' are told
  * from every other transaction's, wherever they run (`transactionRuntime`).
+ * Prisma sends the COMMIT once the callback has returned.
  */
 async function rootTransaction(
   settings: TransactionSettings,
   arg: unknown,
   options: unknown,
 ): Promise<unknown> {
-  const { tracker } = settings;
+  const { shared } = settings;
   if (typeof arg !== "function") {
-    return await batch(tracker, settings.hooked, arg, options);
+    return await batch(shared, settings.hooked, arg, options);
   }
   const lineage: Lineage = [];
   const client = settings.base.$extends({
     name: "quickdraw-tracking-transaction",
-    query: { $allOperations: createHook(transactionRuntime(settings.shared, lineage)) },
+    query: { $allOperations: createHook(transactionRuntime(shared, lineage)) },
   });
-  const frame = tracker.openTransaction("interactive");
+  const frame = shared.tracker.openTransaction("interactive");
+  let sent: Sent | undefined;
+  const inside = async (tx: unknown): Promise<unknown> => {
+    frame.setClient(tx);
+    lineage.push(frame);
+    const result = await frame.run(() =>
+      (arg as (client: unknown) => unknown)(nestable(shared, tx, lineage)),
+    );
+    // Without a write there is nothing that its COMMIT could store.
+    sent = frame.hasTried() ? frame.sent() : undefined;
+    return result;
+  };
   return await settled(frame, lineage, () =>
-    client.$transaction((tx: unknown) => {
-      frame.setClient(tx);
-      lineage.push(frame);
-      return frame.run(() => (arg as (client: unknown) => unknown)(nestable(tracker, tx, lineage)));
-    }, options),
+    ended(
+      { known: () => sent?.known(), lost: () => sent?.lost() },
+      () => client.$transaction(inside, options),
+      (error) => sent !== undefined && !refusesCommit(error),
+    ),
   );
 }
 
@@ -529,6 +640,9 @@ export function trackPrisma<C extends PrismaClientLike>(
   if (storageOf(client) !== undefined) {
     throw new TypeError("trackPrisma: this client is tracked already; pass the untracked client");
   }
+  if (options.isUnknownOutcome !== undefined && typeof options.isUnknownOutcome !== "function") {
+    throw new TypeError("trackPrisma: isUnknownOutcome must be a function of an error");
+  }
   const tracker = createWriteTracker({
     logger: guardLogger(options.logger),
     development: options.development,
@@ -540,24 +654,29 @@ export function trackPrisma<C extends PrismaClientLike>(
   const delegate = (model: string): Delegate =>
     delegateOf(tracker.transactionClient() ?? root, model);
   const links = createLinkRegistry();
+  const schema = prismaSchemaOf(client);
   const shared: SharedRuntime = {
     tracker,
     interestOf: interest.of,
     linksOf: links.of,
+    keysOf: (model) => schema?.keys(model),
     untracked: new Set(),
+    isOpen: (error) => leavesOpen(error, options.isUnknownOutcome),
   };
   const hooked = client.$extends({
     name: "quickdraw-tracking",
-    query: { $allOperations: createHook(rootRuntime(shared, () => root)) },
+    query: {
+      $allOperations: createHook(rootRuntime(shared, () => root)),
+    },
   });
   root = hooked;
-  const settings: TransactionSettings = { tracker, shared, base: client, hooked };
+  const settings: TransactionSettings = { shared, base: client, hooked };
   const tracked = hooked.$extends({
     name: "quickdraw-transactions",
     client: {
       $transaction: (arg: unknown, txOptions?: unknown) =>
         rootTransaction(settings, arg, txOptions),
-      [STORAGE_KEY]: createStorage(tracker, [interest, links], delegate, prismaSchemaOf(client)),
+      [STORAGE_KEY]: createStorage(tracker, [interest, links], delegate, schema),
     },
   });
   // `Tracked<C>` is a type: the client carries no mark at run time.

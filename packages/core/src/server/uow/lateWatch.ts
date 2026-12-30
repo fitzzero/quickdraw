@@ -88,7 +88,7 @@ function stuckMessage(running: FlushRecord, waiting: number): string {
 }
 
 /** One timer that calls `ring`. It belongs to no call, and does not keep the process alive. */
-function createAlarm(outsideCalls: <T>(fn: () => T) => T, ring: () => void) {
+export function createAlarm(outsideCalls: <T>(fn: () => T) => T, ring: () => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let stopped = false;
   const clear = (): void => {

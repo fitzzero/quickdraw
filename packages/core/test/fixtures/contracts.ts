@@ -106,6 +106,11 @@ export const projectContract = defineContract("projectService", {
       input: z.object({ projectId: z.string(), userId: z.string() }),
       output: z.number(),
     }),
+    /** The same in a transaction, as an app does it that writes something else with it. */
+    takeOut: mutation({
+      input: z.object({ projectId: z.string(), userId: z.string() }),
+      output: z.number(),
+    }),
     setGrants: mutation({
       input: z.object({ userId: z.string(), grants: z.record(z.string(), z.string()) }),
       output: z.null(),

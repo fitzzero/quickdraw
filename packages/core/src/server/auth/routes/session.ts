@@ -95,6 +95,9 @@ async function revoked(
   }
 }
 
+// Both routes tell `onRevoke` also when the store failed: the sessions may be gone, and only the
+// answer got lost. The page on a lost laptop must not stay open for that.
+
 /** `POST {basePath}/logout`. */
 export function logoutRoute(settings: RouteSettings): Handler {
   return async (req, res) => {
@@ -104,9 +107,12 @@ export function logoutRoute(settings: RouteSettings): Handler {
     }
     const payload = token === null ? null : await readVerifiedJWT(token, settings.keys.jwtSecret);
     if (payload?.sid !== undefined) {
-      await settings.keys.sessions.revoke(payload.sid);
-      settings.logger.info("Signed out", { category: "quickdraw.auth", userId: payload.userId });
-      await revoked(settings, payload.userId, payload.sid);
+      try {
+        await settings.keys.sessions.revoke(payload.sid);
+        settings.logger.info("Signed out", { category: "quickdraw.auth", userId: payload.userId });
+      } finally {
+        await revoked(settings, payload.userId, payload.sid);
+      }
     }
     clearSession(res, settings, req);
     noContent(res);
@@ -126,12 +132,15 @@ export function logoutAllRoute(settings: RouteSettings): Handler {
       refuse(res, "UNAUTHENTICATED", NOT_SIGNED_IN);
       return;
     }
-    await settings.keys.sessions.revokeAll(session.userId);
-    settings.logger.info("Signed out everywhere", {
-      category: "quickdraw.auth",
-      userId: session.userId,
-    });
-    await revoked(settings, session.userId, null);
+    try {
+      await settings.keys.sessions.revokeAll(session.userId);
+      settings.logger.info("Signed out everywhere", {
+        category: "quickdraw.auth",
+        userId: session.userId,
+      });
+    } finally {
+      await revoked(settings, session.userId, null);
+    }
     noContent(res);
   };
 }

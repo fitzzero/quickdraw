@@ -36,6 +36,22 @@ function counterClient(answers: readonly (number | Error)[], last: number | null
   return { client, sent };
 }
 
+/** The counter's script as Valkey runs it for every node, with a clock that stands still. */
+function valkey(clock: number) {
+  let last = 0;
+  const client: ClusterClient = {
+    isReady: true,
+    sendCommand(args: string[]) {
+      if (args[0] === "GET") {
+        return Promise.resolve(String(last));
+      }
+      last = Math.max(last + 1, clock, Number(args.at(-1)) + 1);
+      return Promise.resolve([last, 1]);
+    },
+  };
+  return { client, last: () => last };
+}
+
 /** The clock as a revision, now. */
 const clockNow = () => Date.now() * 1000;
 
@@ -69,29 +85,35 @@ describe("revisions", () => {
   });
 
   it("come from the adapter's client, under the cluster's key prefix, never below one issued", async () => {
-    const { client, sent } = counterClient([1_800_000_000_000_000, 1_799_000_000_000_000]);
+    const { client, sent } = counterClient([
+      ...[1_800_000_000_000_000, 1_799_000_000_000_000],
+      ...[1_800_000_000_000_001, 1_800_000_000_000_002],
+    ]);
     const revisions = createRevisions(clusteredHub(client, { keyPrefix: "app" }));
     expect(revisions.shared()).toBe(true);
     const first = revisions.forFlush();
     const second = revisions.forFlush();
-    expect(await first?.()).toBe(1_800_000_000_000_000);
-    // An answer below the last revision issued (a clock that jumped back) is moved past it.
-    expect(await second?.()).toBe(1_800_000_000_000_001);
+    expect(await first?.(0)).toBe(1_800_000_000_000_000);
+    // An answer below the last revision issued (the key was lost, and a clock jumped back): the
+    // counter is moved past it, and answers anew.
+    expect(await second?.(0)).toBe(1_800_000_000_000_001);
     expect(sent.map((args) => args.slice(2))).toEqual([
       ["1", "app:rev", "0"],
       ["1", "app:rev", "0"],
+      ["1", "app:rev", "1800000000000000"],
     ]);
     const third = revisions.forFlush();
-    await third?.();
-    expect(sent[2]?.slice(2)).toEqual(["1", "app:rev", "1800000000000001"]);
+    expect(await third?.(0)).toBe(1_800_000_000_000_002);
+    expect(sent).toHaveLength(4);
+    expect(sent[3]?.slice(2)).toEqual(["1", "app:rev", "1800000000000001"]);
   });
 
   it("take the process's clock when the counter does not answer, still above every one issued", async () => {
     const { client } = counterClient([3_000_000_000_000_000, new Error("ECONNRESET")]);
     const hub = clusteredHub(client);
     const revisions = createRevisions(hub);
-    expect(await revisions.forFlush()?.()).toBe(3_000_000_000_000_000);
-    expect(await revisions.forFlush()?.()).toBe(3_000_000_000_000_001);
+    expect(await revisions.forFlush()?.(0)).toBe(3_000_000_000_000_000);
+    expect(await revisions.forFlush()?.(0)).toBe(3_000_000_000_000_001);
     expect((hub.logger as ReturnType<typeof captureLogger>).at("error")).toHaveLength(1);
   });
 
@@ -127,7 +149,7 @@ describe("revisions", () => {
     const adapter = counterClient([1]);
     const given = counterClient([2]);
     const revisions = createRevisions(clusteredHub(adapter.client, { client: given.client }));
-    expect(await revisions.forFlush()?.()).toBe(2);
+    expect(await revisions.forFlush()?.(0)).toBe(2);
     expect(adapter.sent).toEqual([]);
   });
 });
@@ -164,5 +186,72 @@ describe("inRevisionOrder with shared revisions", () => {
     const info = { requestId: "r", transport: "internal" as const, rev: 1 };
     await Promise.all([sink.flush([], info), sink.flush([], info), sink.flush([], info)]);
     expect(seen).toEqual([101, 102, 103]);
+  });
+
+  it("asks the counter anew for a flush that was overtaken, so no other node gets its revision", async () => {
+    const counter = valkey(1_800_000_000_000_000);
+    const here = createRevisions(clusteredHub(counter.client));
+    const there = createRevisions(clusteredHub(counter.client));
+    /** What left, with which revision, and what the counter had given by then. */
+    const left: {
+      readonly id: string | undefined;
+      readonly rev: number;
+      readonly given: number;
+    }[] = [];
+    const sink = inRevisionOrder(
+      {
+        flush: ([write], { rev }) => {
+          left.push({ id: write?.id, rev, given: counter.last() });
+          return Promise.resolve();
+        },
+      },
+      here,
+    );
+    const flush = (id: string): Promise<void> =>
+      sink.flush([{ model: "task", id, op: "update", fields: ["title"] }], {
+        requestId: id,
+        transport: "internal",
+        rev: 1,
+      });
+    await Promise.all([
+      sink.inTurn(async () => {
+        // The two behind it have asked the counter by now.
+        await Promise.resolve();
+        await flush("found");
+      }),
+      flush("waited"),
+      flush("waited too"),
+    ]);
+    expect(left.map(({ id }) => id)).toEqual(["found", "waited", "waited too"]);
+    const revs = left.map(({ rev }) => rev);
+    expect(revs).toEqual([...new Set(revs)].sort((a, b) => a - b));
+    // A read on another node claims the counter's last one, and must not be older than what left.
+    expect(left.filter(({ rev, given }) => rev > given)).toEqual([]);
+    expect(await there.forFlush()?.(0)).toBeGreaterThan(revs.at(-1) ?? 0);
+  });
+
+  it("moves the counter past what left with the process's own clock, before it could be reached", async () => {
+    const counter = valkey(1_000);
+    let isReachable = false;
+    const revisions = createRevisions({
+      ...clusteredHub(counter.client),
+      probe: { local: () => !isReachable },
+    });
+    const revs: number[] = [];
+    const sink = inRevisionOrder(
+      {
+        flush: (_writes, { rev }) => {
+          revs.push(rev);
+          return Promise.resolve();
+        },
+      },
+      revisions,
+    );
+    const info = { requestId: "r", transport: "internal" as const };
+    await sink.flush([], { ...info, rev: 5_000 });
+    isReachable = true;
+    await sink.flush([], { ...info, rev: 5_001 });
+    expect(revs).toEqual([5_000, 5_001]);
+    expect(counter.last()).toBe(5_001);
   });
 });

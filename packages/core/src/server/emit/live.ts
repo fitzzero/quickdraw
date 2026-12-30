@@ -27,7 +27,7 @@ import { createTopics } from "../topics";
 import { createEntitySinks } from "./entitySink";
 import { entitySubscriptions } from "./extension";
 import { createHub, drain, track, type AdapterProbe, type Hub, type HubOptions } from "./hub";
-import { createRevocation, listenForChanges } from "./revocation";
+import { createRevocation, listenForChanges, listenForReconnects, reconnect } from "./revocation";
 import { createVersionSource } from "./versions";
 
 export type {
@@ -94,6 +94,8 @@ export interface Live {
    * their grants changed, reading the user's levels afresh.
    */
   regranted(userId: string): Promise<void>;
+  /** Has the pages of whoever a write may have taken something from connect anew, on every server. */
+  reconnect(taken: Parameters<typeof reconnect>[1]): void;
   /** Sends a `reset` to one scope of a collection: `dispatcher.collections.reset`. */
   resetCollection(contract: AnyContract, collection: string, scope: string): void;
   /** Resolves once the work the live data started for sockets' events has settled: a server's `close()`. */
@@ -155,15 +157,15 @@ export function createLive(
       hub.broadcasts = broadcasts;
       collections.listen();
       realtime.listen();
-      listenForChanges(hub, revocation, (change) => {
-        options.policies.forget(change);
-      });
+      listenForChanges(hub, revocation, options.policies.forget);
+      listenForReconnects(hub, options.policies.forget);
     },
     regranted: (userId: string) => {
       // The grants may come with writes this node's cache has not seen: read the user's levels afresh.
       options.policies.forget({ userId });
       return revocation.regranted(userId);
     },
+    reconnect: (taken: Parameters<typeof reconnect>[1]) => reconnect(hub, taken),
     resetCollection: (contract: AnyContract, collection: string, scope: string) => {
       collections.reset(contract, collection, scope);
     },

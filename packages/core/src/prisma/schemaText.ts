@@ -1,5 +1,6 @@
 // What a Prisma client's own schema says about its models' fields, for the
-// storage adapter's `nullable` and `trackable` (`trackPrisma.ts`). Prisma 7's
+// storage adapter's `nullable` and `trackable` (`trackPrisma.ts`), and which
+// keys are unique, for a delete whose answer got lost (`tried.ts`). Prisma 7's
 // generated client carries the schema's text (`config.inlineSchema`), which
 // its runtime keeps on every client, extended ones included, as
 // `_engineConfig.inlineSchema`. Its runtime data model (`_runtimeDataModel`)
@@ -12,11 +13,18 @@
 //
 // Only what the answers need is read: the field lines of `model` and `view`
 // blocks (`name Type`, `Type?` optional, `Type[]` a list), the names of
-// `enum`s, and `@ignore`. Comments, block attributes (`@@id`, `@@map`) and
-// the other field attributes (`@map`, `@default`) are skipped: the answers
-// are by Prisma field name, as the probes ask.
+// `enum`s, `@ignore`, and the unique keys (`@id`, `@unique`, `@@id`,
+// `@@unique`). Comments, the other block attributes (`@@map`) and the other
+// field attributes (`@map`, `@default`) are skipped: the answers are by Prisma
+// field name, as the probes ask.
 
 import { modelKey } from "../server/storage";
+
+/**
+ * The unique keys of a model, each by the name that a `where` has for it: the
+ * column itself, `chatId_userId` for several, or the name the schema gives them.
+ */
+export type UniqueKeys = ReadonlyMap<string, readonly string[]>;
 
 /** What a client's schema says, by model (either spelling) and Prisma field name. */
 export interface PrismaSchemaFacts {
@@ -29,6 +37,8 @@ export interface PrismaSchemaFacts {
    * not say, or the answer depends on the rows (an optional `id`).
    */
   trackable(model: string): boolean | undefined;
+  /** The unique keys of `model`; `undefined` when the schema does not say. */
+  keys(model: string): UniqueKeys | undefined;
 }
 
 /** One scalar field of a model, as its schema declares it. */
@@ -41,6 +51,7 @@ interface SchemaField {
 interface SchemaModel {
   readonly fields: ReadonlyMap<string, SchemaField>;
   readonly trackable: boolean | undefined;
+  readonly keys: UniqueKeys;
 }
 
 interface Block {
@@ -57,6 +68,14 @@ const BLOCK_START = /^(\w+)\s+([A-Za-z_]\w*)\s*\{/;
 const FIELD = /^([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(\([^)]*\))?(\[\])?(\?)?(?=\s|$)/;
 
 const IGNORED = /(?:^|\s)@ignore(?=\s|$|\()/;
+
+const UNIQUE = /(?:^|\s)@(?:id|unique)(?=\s|$|\()/;
+
+/** `@@unique([chatId, userId], name: "pair")`: its columns, wherever they are among what it's given. */
+const UNIQUE_TOGETHER = /^@@(?:id|unique)\s*\([^[]*\[([^\]]*)\]/;
+
+/** What the schema calls a key; `map` is its name in the database. */
+const KEY_NAME = /\bname:\s*"([^"]+)"/;
 
 /** The `id` types whose values the tracker keys rows by (`idOf`). */
 const KEY_TYPES: ReadonlySet<string> = new Set(["String", "Int", "BigInt", "Float"]);
@@ -164,6 +183,22 @@ function trackableOf(
   return KEY_TYPES.has(id.type) || enums.has(id.type) ? true : undefined;
 }
 
+/** The unique key that a line of a model declares, by its name, or `undefined`. */
+function keyOf(line: string): readonly [string, readonly string[]] | undefined {
+  const listed = UNIQUE_TOGETHER.exec(line)?.[1];
+  if (listed !== undefined) {
+    // A column can have settings of its own: `text(length: 100, sort: Desc)`
+    const columns = listed
+      .replaceAll(/\([^()]*\)/g, "")
+      .split(",")
+      .map((column) => column.trim())
+      .filter((column) => column !== "");
+    return [KEY_NAME.exec(line)?.[1] ?? columns.join("_"), columns];
+  }
+  const column = UNIQUE.test(line) ? FIELD.exec(line)?.[1] : undefined;
+  return column === undefined ? undefined : [column, [column]];
+}
+
 function modelOf(
   block: Block,
   kinds: FieldKinds | undefined,
@@ -178,7 +213,8 @@ function modelOf(
       fields.set(name, { type, optional: optional !== undefined, list: list !== undefined });
     }
   }
-  return { fields, trackable: trackableOf(fields, kinds, enums) };
+  const keys = new Map(block.lines.map(keyOf).filter((key) => key !== undefined));
+  return { fields, trackable: trackableOf(fields, kinds, enums), keys };
 }
 
 /**
@@ -208,6 +244,7 @@ export function parsePrismaSchema(text: string, runtimeDataModel?: unknown): Pri
       return field === undefined ? undefined : field.optional && !field.list;
     },
     trackable: (model: string): boolean | undefined => models.get(modelKey(model))?.trackable,
+    keys: (model: string): UniqueKeys | undefined => models.get(modelKey(model))?.keys,
   });
 }
 

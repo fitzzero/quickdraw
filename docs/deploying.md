@@ -466,26 +466,140 @@ that something is stored, and it never was. `openDatabase` from
 its limit, and new connections work as soon as the database does, without a
 restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
 
-| What happened                                    | What the app's code gets                                    | `isUnknownOutcome(error)` |
-| ------------------------------------------------ | ----------------------------------------------------------- | ------------------------- |
-| No answer within the limit, to a query or COMMIT | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
-| The line broke while a write or a COMMIT waited  | the same                                                    | `true`                    |
-| The line broke while a read waited               | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
-| There was no connection, so nothing was sent     | an error, often `No connection to the database: …`          | `false`                   |
-| The database said no                             | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
+| What happened                                      | What the app's code gets                                    | `isUnknownOutcome(error)` |
+| -------------------------------------------------- | ----------------------------------------------------------- | ------------------------- |
+| No answer within the limit, to a write or COMMIT   | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
+| No answer within the limit, to a read              | the same                                                    | `false`                   |
+| The line broke while a write or a COMMIT waited    | the same                                                    | `true`                    |
+| The line broke while a read waited                 | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
+| The line broke in a transaction, before its COMMIT | Prisma's error, and nothing is stored                       | `false`                   |
+| There was no connection, so nothing was sent       | an error, often `No connection to the database: …`          | `false`                   |
+| The database said no                               | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
 
 The `cause` of a `TIMEOUT` is the error it came from: Prisma's, which names the
 call, or after a COMMIT what `pg` said. The log always has what `pg` said.
 
-**A write that says `TIMEOUT` may be stored all the same.** Look before you do
-it again, or before you say that it failed. `isUnknownOutcome` from
-`@fitzzero/quickdraw-core/prisma` tells, as the client's function of that name
-does in a page. A create that carries an id the page made fails `CONFLICT` the
-second time, and isn't there twice.
+**A write that got no answer may be stored all the same.** `isUnknownOutcome` from
+`@fitzzero/quickdraw-core/prisma` tells, also when the app has put an error of its
+own around it (`cause`). With `TIMEOUT` alone nobody can tell: a read says that
+too, and so does a call that only ran too long. It's `false` for a write in a
+transaction that never got to its COMMIT, since that one isn't stored. When the
+line breaks there, the app gets Prisma's error, as after a read. It's `false`, too,
+for the COMMIT of a transaction that wrote nothing. Of a `db.$transaction([...])`
+nobody can always tell how far it got. So with a write in it, it's `true` whichever
+of its statements says `TIMEOUT`, and `false` when it only reads.
 
 A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
-breaks: write `/* writes */ SELECT ...` there.
+breaks, nor does the COMMIT of a transaction with nothing but that: write
+`/* writes */ SELECT ...` there. That helps with every driver, in a `$queryRaw` by
+itself, in a `db.$transaction(async (tx) => ...)` and in a `db.$transaction([...])`.
+
+### A write that got no answer
+
+Ada sends a message. The database stores it, and its answer gets lost. Ada hears
+`TIMEOUT`, and her page keeps the message as one that it isn't sure of, loads the
+list once more, and sees it. Everybody else gets it as well, because **the server
+looks for the row by itself,** and tells of it like of any other write. When it
+isn't stored, nobody hears anything, and Ada's page takes the message off.
+
+So this is what an app does, and what it leaves alone:
+
+- **Let the error go on to the caller.** The page waits and looks by itself.
+- **Don't look for the row, and don't touch it.** The server does that.
+- **Do it again only when the second time can do no harm.** To take somebody out
+  can't, and to set a value can't. To count up can: twice 1 is 2. A create can:
+  it's there twice, unless the page has made its id (`newId()`). Then the second
+  one says `CONFLICT`. That means "it's there", and by now everybody has it. So
+  what must not be there twice gets an id that the page makes.
+
+A transaction is stored as a whole or not at all, so one row speaks for all of it.
+When it takes something from somebody, it's the row that says so (next section).
+Otherwise it's the first of these that there is:
+
+| What the write did to the row                                      | It's stored                                                                                          |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Created it                                                         | When it's there                                                                                      |
+| Deleted it                                                         | When it's gone                                                                                       |
+| Changed numbers, dates, `true` or `false`, `null`, or short texts  | When it holds the new values, and it's known that it didn't before, or that nothing else was written |
+| Only counted, as `{ increment: 1 }` does                           | Nobody can say. Pages get the row as it is, and again when that number changes                       |
+| Only JSON or texts of more than 200 characters, an upsert, a touch | Nobody can say. Pages get the row as it is, and once more after 30 seconds                           |
+
+- **New values prove nothing when nobody knows the old ones.** A form that sends
+  all of its fields sets the title to what it was. So when the write also changed
+  JSON, a long text, a counter or another row, pages get the row as it is, and
+  again when the counter changes, or else once more after 30 seconds. It's certain
+  when the server has read another value in one of these columns before. A column
+  that keeps less than it's given proves nothing when it held the same before: one
+  for a day, after another hour of that day.
+- **Nobody can find** a create without an id of its own that is in no
+  transaction, an `updateMany` in none that sets no column which a list or an
+  access policy hangs on (unless its `where` names the ids), an `update` in none
+  that sets the very key it finds its row by to `null`, raw SQL, and a table
+  without an `id`. Those who have the list open see such a write when something
+  else changes that row, or when they load the page anew.
+- **It costs nothing as long as the database answers.** A write that takes longer
+  than a second costs a small read every 2 seconds, and a warning in the log.
+- **The server never does a write again by itself.** Whether twice does no harm,
+  only the app knows.
+
+### Whoever loses something by such a write
+
+Ada takes Ben out of a chat. The database stores it, and its answer gets lost.
+The app's code hears an error, and nothing runs that it does after a commit. The
+server finds out by itself, as for every write, and here it matters most, or Ben
+would go on reading:
+
+1. **It looks for the row at once,** before any later live update leaves. When
+   it's stored, everybody hears of it as always, and Ben is out first. Then Ben's
+   connections are closed. A page whose connection was closed comes back by
+   itself, with what it may read then. When it isn't stored, Ben goes on reading,
+   and nobody notices anything.
+2. **When the database says nothing for a second,** Ben's connections are closed
+   on every server. The pages say that they're reconnecting, keep what they show,
+   and get in once the database answers. Nobody else's page connects anew.
+3. **It looks again** every 2 to 5 seconds until it knows. A COMMIT that was held
+   up on the line can arrive late, so it goes on for 2 minutes after the
+   database's first answer.
+
+So this is what Ben can still read, and for how long:
+
+| What happened                                          | What                                                                   | How long                                         |
+| ------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------ |
+| The line breaks, and others work                       | New messages                                                           | Milliseconds                                     |
+| One line goes silent without an error, and others work | New messages                                                           | About 1 second                                   |
+| The whole database is silent                           | Presence, streams and room events. Nobody can store a new message then | About 2 seconds                                  |
+| The COMMIT was held up, and arrives later              | New messages. Until it arrives, Ben is a member                        | Up to 2 seconds after it has arrived             |
+| Nobody can say whom the write concerns                 | The same while the database is silent, and new messages after that     | Up to 5 seconds after the database answers again |
+
+With several servers, what another one sends in that time reaches Ben too. After
+any removal it's the same, for some milliseconds.
+
+- **Whom it concerns** the write itself says: whose membership row is deleted,
+  moved, or gives a lower level, to whom the column of `owner` or the list of
+  `jsonAcl` gives less than before, whose service-wide grants are written, and
+  whose own row is deleted. After a write to somebody's grants their pages connect
+  anew in any case, because nobody has read what was there before. The same goes
+  for a new role in a table that a `resolver` reads: only the app knows which of
+  its roles gives more.
+- **Nobody can say** after a `ctx.touch`, when any other row is deleted, or when a
+  column changes that `inherit` or a `resolver` reads. No connection is closed
+  then. Once the write is found, everybody's access is checked, as after any write.
+- **What an app does by hand after a commit doesn't run** when the answer gets
+  lost: `ctx.rooms.leave`, `disconnectUser`, the admin kit's `onCommitted`. For
+  the people named their closed connection makes up for it. Anything else that has
+  to happen belongs in a `finally`.
+- **An app with a driver of its own** says once after which errors a write may be
+  stored that isn't in a transaction, or a whole `db.$transaction([...])`:
+  `trackPrisma(client, { isUnknownOutcome: (error) => ... })`. With `openDatabase`
+  there is nothing to say, and about the COMMIT of
+  `db.$transaction(async (tx) => ...)` there never is: after any error that isn't a
+  refusal, the server looks.
+- **The log has two lines for each outage,** not two for each write: "The database
+  gave no answer to ...", and "Nothing is in doubt any more. ..." with how many
+  writes were stored. An error "Nobody can find out whether ... is stored" is about
+  a row that can't be read at all, for example since `ctx.touch` got something that
+  is no id there. Nobody looks for that write again.
 
 ### Settings
 
@@ -769,6 +883,26 @@ first four is wrong.
   nodes' change logs keep it marked deleted until its next write, so an
   access change on its anchors there does not revoke its subscribers until
   then (the flushing node corrects its own log).
+- A write that takes something from somebody, and whose answer got lost ("Whoever
+  loses something by such a write"), isn't noticed in two cases: its COMMIT
+  arrives more than 2 minutes after the database answers again, or its server
+  crashes before it has looked. That person then reads on until their page
+  connects anew. `idle_in_transaction_session_timeout` rules out the first, and
+  `openDatabase` sets it.
+- Nobody looks for what the tracked client doesn't see: raw SQL and an untracked
+  client without `ctx.touch`. The same goes for grants that are written outside a
+  transaction by another key than the user's id
+  (`update({ where: { email }, data: { serviceAccess } })`), and for a statement
+  inside a transaction that got no answer when the app catches that and commits.
+- A `delete` that names its row by another key than the id, as in
+  `delete({ where: { email } })`, and whose answer got lost: nobody knows that id any
+  more. Everybody's access to the rows of that service is checked then. The list that
+  the key names is loaded again, or every open list of these rows when it names none.
+  But when it was a user's own row, nobody knows whose connections to close, and that
+  user's other pages go on until they connect anew. A page that shows the row itself
+  keeps it, too, when its user may read any row there (`everyone`, a service-wide
+  grant). Neither happens with a `delete` by the id, or in
+  `db.$transaction(async (tx) => ...)`.
 - The two nodes of the test projects run in one process: state kept per
   module (the process clock of `rev.ts`) is shared by them there, unlike in a
   real deployment; the counter's own tests run each node's counter apart.

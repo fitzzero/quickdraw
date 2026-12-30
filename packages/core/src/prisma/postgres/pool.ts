@@ -10,9 +10,9 @@ import type { Socket } from "node:net";
 import type { PrismaPg } from "@prisma/adapter-pg";
 import pg, { type Pool, type PoolClient } from "pg";
 import { QuickdrawError } from "../../protocol/errors";
-import { NO_ANSWER, unknownOutcome } from "../../server/uow/unknownOutcome";
+import { markLost, NO_ANSWER, unknownOutcome } from "../../server/uow/unknownOutcome";
 import type { PrismaClientLike } from "../trackPrisma";
-import { LimitedPg, neverSent, onceAMinute, PG_SAYS } from "./adapter";
+import { LimitedPg, mayBeStored, neverSent, onceAMinute, PG_SAYS } from "./adapter";
 import type { PoolSettings } from "./settings";
 
 /**
@@ -154,9 +154,20 @@ function openPool(connectionString: string, settings: PoolSettings): Pool {
   return pool;
 }
 
-/** Whether the adapter has marked it. Prisma puts an error of its own around it, with the same code. */
-const isMarked = (error: unknown): boolean =>
-  error instanceof Error && "code" in error && error.code === "TIMEOUT";
+/** What the adapter said, when `error` is the one that Prisma has made of it, with the same code. Else `error`. */
+function asSaid(error: unknown): unknown {
+  if (
+    !(error instanceof Error && "code" in error && error.code === "TIMEOUT") ||
+    error instanceof QuickdrawError
+  ) {
+    return error;
+  }
+  const said = unknownOutcome(error);
+  if (mayBeStored(error)) {
+    markLost(said);
+  }
+  return said;
+}
 
 /** The part of Prisma's client that is set up here. One that an app has extended has no `$on`. */
 interface PreparedClient {
@@ -226,9 +237,7 @@ export function connect<C extends PrismaClientLike>(
         try {
           return await query(args);
         } catch (error) {
-          throw isMarked(error) && !(error instanceof QuickdrawError)
-            ? unknownOutcome(error)
-            : error;
+          throw asSaid(error);
         }
       },
     },

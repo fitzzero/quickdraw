@@ -32,6 +32,13 @@
 //   never joins: it starts a stack of its own and flushes on its own;
 // - `countStatements` frames only count.
 //
+// A write that is on its way to the database is followed (`sent.ts`): a
+// transaction from the moment only its COMMIT is left (`TrackedTransaction.sent`),
+// and a write of the root client from the moment it's sent (`send`), which an
+// array-form batch holding it answers for. When its answer gets lost, the
+// sink its writes would have been flushed to hears of them (`FlushSink.lost`):
+// the nearest open unit's, else the attached dispatcher's.
+//
 // A write with no open buffer above it (a job that did not use `qd.run`, or
 // a handler's background work that outlived its unit's flush) is ambient: it
 // flushes on its own on the next tick, with a development warning.
@@ -54,6 +61,7 @@ import type { RunContext, RunOptions, TouchOptions } from "../context";
 import { createDevWarnings, isQuiet, type DevWarning, type DevWarnings } from "../devWarnings";
 import { flushWrites, inObserver, outsideObserver } from "./flush";
 import { noFlushSink, type FlushSink } from "./flushSink";
+import { sending, sendingAll, type Sent, type Tried } from "./sent";
 import {
   createStatementChecks,
   type CallSite,
@@ -88,6 +96,10 @@ interface Frame {
   readonly warnings: DevWarnings | undefined;
   /** A method call's unit in development: checks the statements run inside it. */
   readonly check: StatementCheck | undefined;
+  /** A unit's: where its writes come from, and the sink they go to. */
+  readonly unit: UnitOfWorkScope | undefined;
+  /** An array-form transaction: follows one more write of its own. */
+  readonly tries: ((writes: Tried) => void) | undefined;
   open: boolean;
 }
 
@@ -113,6 +125,21 @@ export interface TrackedTransaction {
    * whose writes join this one's when it commits.
    */
   nest(): TrackedTransaction;
+  /**
+   * Follows its writes from now on: nothing is left of it but its COMMIT, or
+   * an array-form transaction begins, whose statements add what they try as
+   * they are sent ({@link WriteTracker.send}). Say how it ended before
+   * `commit` or `rollback`.
+   */
+  sent(): Sent;
+  /** A statement that writes is sent in it. An array-form one hears of its own by {@link WriteTracker.send}. */
+  tries(): void;
+  /**
+   * True once a statement that writes was sent in it, or in a savepoint that
+   * joined it, also when nobody knows of what row, and after a `ctx.touch`. One
+   * that only reads stores nothing, whatever becomes of its COMMIT.
+   */
+  hasTried(): boolean;
   /** The transaction committed: its writes join the enclosing buffer. */
   commit(): void;
   /** The transaction rolled back: its writes are dropped. */
@@ -169,6 +196,13 @@ export interface WriteTracker {
    * transaction frame when it commits. A savepoint is `nest`ed instead.
    */
   openTransaction(kind: "interactive" | "batch"): TrackedTransaction;
+  /**
+   * Follows a write of the root client that is sent now. `writes` are the
+   * records its answer would give, as far as they are known without one.
+   * `undefined` when there is nothing to say of its end: nobody asks, or it's
+   * in an array-form transaction, whose end is what counts.
+   */
+  send(writes: Tried): Sent | undefined;
   /** The client of the open interactive transaction where this runs, or `undefined`. */
   transactionClient(): unknown;
   /** True inside an array-form transaction. */
@@ -299,14 +333,15 @@ function notify(state: TrackerState, writes: readonly WriteRecord[]): void {
   }
 }
 
+/** Where writes outside any unit come from, and where they go: to the attached dispatcher. */
+function ambientScope(state: TrackerState): UnitOfWorkScope {
+  return { requestId: randomUUID(), transport: "internal", sink: state.sink };
+}
+
 function flushAmbient(state: TrackerState): void {
   const writes = state.ambient;
   state.ambient = [];
-  const scope: UnitOfWorkScope = {
-    requestId: randomUUID(),
-    transport: "internal",
-    sink: state.sink,
-  };
+  const scope = ambientScope(state);
   const flush = (): Promise<void> => flushWrites(writes, scope, state.logger);
   // It runs where the first of the writes did, which speaks for the others too.
   void (state.ambientObserved ? flush() : outsideObserver(flush));
@@ -395,12 +430,7 @@ async function runLoose<T>(fn: () => T | PromiseLike<T>): Promise<T> {
   } finally {
     run.open = false;
     const flushed = [...run.writes].map(async ([state, writes]) => {
-      const scope: UnitOfWorkScope = {
-        requestId: randomUUID(),
-        transport: "internal",
-        sink: state.sink,
-      };
-      await flushWrites(writes, scope, state.logger);
+      await flushWrites(writes, ambientScope(state), state.logger);
     });
     run.writes.clear();
     await Promise.all(flushed);
@@ -436,6 +466,19 @@ function deliver(
 }
 
 /**
+ * Follows `writes`, sent now, for the sink they'd be flushed to: the nearest
+ * open unit's (one that joined another has no buffer), else the attached
+ * dispatcher's. It's found now, since the frames may be closed when the clock
+ * rings. A sink that doesn't ask costs nothing, not even a timer.
+ */
+function followWrites(state: TrackerState, writes: Tried): Sent | undefined {
+  const unit = frameWhere(state, (frame) => frame.durable && frame.buffer !== undefined)?.unit;
+  return (unit?.sink ?? state.sink).lost === undefined
+    ? undefined
+    : sending(writes, unit ?? ambientScope(state), state.logger);
+}
+
+/**
  * A transaction's frame, inside the active one. `settle` takes its writes
  * when it commits, and any its client records after that.
  */
@@ -444,6 +487,10 @@ function openFrame(
   kind: "interactive" | "batch",
   settle: (writes: readonly WriteRecord[]) => void,
 ): TrackedTransaction {
+  const { sent, tries, hasTried } = sendingAll(
+    () => frame.buffer ?? [],
+    (writes) => followWrites(state, writes),
+  );
   const frame: Frame = {
     parent: state.als.getStore(),
     buffer: [],
@@ -454,9 +501,12 @@ function openFrame(
     call: undefined,
     warnings: undefined,
     check: undefined,
+    unit: undefined,
+    tries: kind === "batch" ? tries : undefined,
     open: true,
   };
   let committed = false;
+  let hasWritten = false;
   const transaction: TrackedTransaction = {
     setClient: (tx) => {
       frame.tx = tx;
@@ -473,7 +523,20 @@ function openFrame(
       }
     },
     // A savepoint: its writes join this transaction's when it commits.
-    nest: () => openFrame(state, "interactive", (writes) => transaction.record(writes)),
+    nest: () => {
+      const inner = openFrame(state, "interactive", (writes) => {
+        if (inner.hasTried()) {
+          transaction.tries();
+        }
+        transaction.record(writes);
+      });
+      return inner;
+    },
+    sent,
+    tries: () => {
+      hasWritten = true;
+    },
+    hasTried: () => hasWritten || hasTried() || (frame.buffer ?? []).length > 0,
     commit: () => {
       frame.open = false;
       committed = true;
@@ -490,6 +553,16 @@ function openFrame(
 function openTransaction(state: TrackerState, kind: "interactive" | "batch"): TrackedTransaction {
   const parent = state.als.getStore();
   return openFrame(state, kind, (writes) => deliver(state, writes, parent, true));
+}
+
+/** Follows one write of the root client; one in an array-form transaction is that one's. */
+function send(state: TrackerState, writes: Tried): Sent | undefined {
+  const batch = frameWhere(state, (frame) => frame.buffer !== undefined)?.tries;
+  if (batch === undefined) {
+    return followWrites(state, writes);
+  }
+  batch(writes);
+  return undefined;
 }
 
 async function countStatements<T>(
@@ -509,6 +582,8 @@ async function countStatements<T>(
     call: undefined,
     warnings: undefined,
     check: undefined,
+    unit: undefined,
+    tries: undefined,
     open: true,
   };
   try {
@@ -573,6 +648,8 @@ function createUnit(state: TrackerState, scope: UnitOfWorkScope): UnitOfWork {
           statements += n;
         },
         ...callOf(state, scope),
+        unit: scope,
+        tries: undefined,
         open: true,
       };
       frame = own;
@@ -683,6 +760,7 @@ export function createWriteTracker(options: WriteTrackerOptions = {}): WriteTrac
       }
     },
     openTransaction: (kind: "interactive" | "batch") => openTransaction(state, kind),
+    send: (writes: Tried) => send(state, writes),
     transactionClient: () => frameWhere(state, (frame) => frame.tx !== undefined)?.tx,
     inBatch: () => inBatch(state),
     countStatements: <T>(fn: () => T | PromiseLike<T>) => countStatements(state, fn),

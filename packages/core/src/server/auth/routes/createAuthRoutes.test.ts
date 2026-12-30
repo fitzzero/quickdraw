@@ -741,6 +741,27 @@ describe("me, logout and logout-all", () => {
     expect((await get(`${url}/auth/me`, bob.session)).status).toBe(200);
   });
 
+  it.each(["logout", "logout-all"])(
+    "tells onRevoke on %s, too, when the store gives no answer, and fails",
+    async (route) => {
+      const noAnswer = () =>
+        Promise.reject(new QuickdrawError("TIMEOUT", "The database gave no answer"));
+      const ended: unknown[] = [];
+      const { url } = await harness.boot({
+        sessions: { ...createMemorySessionStore(), revoke: noAnswer, revokeAll: noAnswer },
+        onRevoke: (userId, sessionId) => ended.push([userId, sessionId]),
+      });
+      const { session } = await signIn(url, "ada@demo.local");
+      const response = await post(`${url}/auth/${route}`, { cookie: session });
+      // The sessions may be gone, and only the answer got lost.
+      expect(ended).toEqual([
+        [userIdOf("ada@demo.local"), route === "logout" ? expect.any(String) : null],
+      ]);
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({ error: "INTERNAL", message: INTERNAL_MESSAGE });
+    },
+  );
+
   it("needs a JSON content type on its POST routes, which a cross-site form cannot send", async () => {
     const { url, sessions } = await harness.boot();
     const { session } = await signIn(url, "ada@demo.local");

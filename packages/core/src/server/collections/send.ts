@@ -109,8 +109,10 @@ export function closeAnchors(
 ): Set<string> {
   const closed = new Set<string>();
   for (const [collection, scope] of anchoredScopes(hub.collections.routes, writes)) {
-    closed.add(collectionRoom(collection.service.name, collection.name, scope));
-    closeScope(hub, io, collection, scope, rev);
+    if (scope !== undefined) {
+      closed.add(collectionRoom(collection.service.name, collection.name, scope));
+      closeScope(hub, io, collection, scope, rev);
+    }
   }
   return closed;
 }
