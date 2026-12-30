@@ -78,7 +78,7 @@ export function useMockMutation(
 ) {
   const connection = useMockConnection(own, queryClient);
   // Optimistic layers are not shown on a mock: the test sets the rows a component reads.
-  const { optimistic: _shown, ...rest } = options;
+  const { optimistic: _shown, isRefused: _refused, ...rest } = options;
   return useUserMutation(
     connection,
     queryClient,

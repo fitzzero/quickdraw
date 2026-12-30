@@ -236,6 +236,99 @@ describe("a finished call", () => {
   });
 });
 
+describe("an answer that is a no", () => {
+  const isRefused = (answer: unknown): boolean => "error" in (answer as object);
+
+  it("drops the call's layers the moment it arrives, and the call still resolves with it", async () => {
+    const client = new QueryClient();
+    const overlays = overlaysOf(client);
+    const reply = deferred<unknown>();
+    let arrive = (_answer: unknown): void => undefined;
+    const done = mutateOptimistically(
+      storeOf(client),
+      task,
+      undefined,
+      { id: "t1", title: "New" },
+      (replied) => {
+        arrive = replied;
+        return reply.promise;
+      },
+      { isRefused },
+    );
+    expect(overlays.applyOverlay("taskService", row)).toEqual({ ...row, title: "New" });
+    arrive({ error: "taken" });
+    // The promise has not settled yet.
+    expect(overlays.applyOverlay("taskService", row)).toBe(row);
+    reply.resolve({ error: "taken" });
+    expect(await done).toEqual({ error: "taken" });
+    expect(overlays.applyOverlay("taskService", row)).toBe(row);
+  });
+
+  it("is a yes where the app says so, and where its function throws, which is reported", async () => {
+    const reported: unknown[] = [];
+    const microtask = vi.spyOn(globalThis, "queueMicrotask").mockImplementation((run) => {
+      try {
+        run();
+      } catch (error) {
+        reported.push(error);
+      }
+    });
+    try {
+      const answers = [
+        () => false,
+        () => {
+          throw new Error("a mistake of the app's own");
+        },
+      ];
+      for (const says of answers) {
+        const client = new QueryClient();
+        const answer = { ...row, title: "New" };
+        const input = { id: "t1", title: "New" };
+        const answered = () => Promise.resolve(answer);
+        await mutateOptimistically(storeOf(client), task, undefined, input, answered, {
+          isRefused: says,
+        });
+        expect(overlaysOf(client).applyOverlay("taskService", row)).toEqual(answer);
+      }
+    } finally {
+      microtask.mockRestore();
+    }
+    expect(reported).toEqual([new Error("a mistake of the app's own")]);
+  });
+
+  it('refuses an item added with onRefused: "keep", with the answer in its error, and a retry hears a no too', async () => {
+    const client = new QueryClient();
+    const view = () => overlaysOf(client).view("taskService");
+    const answers = [{ error: "taken" }, { error: "still taken" }, { id: "t9", title: "Draft" }];
+    const answerNext = () => Promise.resolve(answers.shift());
+    const sent = await mutateOptimistically(
+      storeOf(client),
+      { service: "taskService", entityOutput: false },
+      (_input, cache) => {
+        cache.addItem("board", "p1", { title: "Draft" }, { onRefused: "keep" });
+      },
+      {},
+      answerNext,
+      { isRefused },
+    );
+    expect(sent).toEqual({ error: "taken" });
+    for (const error of ["taken", "still taken"]) {
+      expect(view().added("board", "p1")).toEqual([]);
+      const [refused] = view().refused("board", "p1");
+      expect(refused).toMatchObject({
+        item: { title: "Draft" },
+        error: { code: "CONFLICT", data: { error } },
+      });
+      storeOf(client).dismiss(refused?.addition as never);
+      await refused?.addition.refusal?.retry();
+    }
+    expect(view().refused("board", "p1")).toEqual([]);
+    expect(view().added("board", "p1")).toEqual([
+      { item: { id: "t9", title: "Draft" }, pending: false, unknown: false },
+    ]);
+  });
+});
+
 describe("a custom optimistic update", () => {
   it("hides removed rows from lists and nullable results, and patches items of one collection only", async () => {
     const client = new QueryClient();

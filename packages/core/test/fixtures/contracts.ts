@@ -117,6 +117,52 @@ export const myProjectsContract = defineContract("myProjectsService", {
   },
 });
 
+const thing = z.object({
+  id: z.string(),
+  projectId: z.string(),
+  title: z.string(),
+  ordinal: z.number(),
+  pinned: z.boolean(),
+  status: z.string(),
+  notes: z.string().nullable(),
+});
+/** What somebody can change of a thing, with the sentence for whoever gets it wrong. */
+const thingChanges = z
+  .object({
+    title: z.string().trim().min(1, "Give it a name"),
+    ordinal: z.number().int("No halves").max(9, "Nine at most"),
+    pinned: z.boolean(),
+    status: z.enum(["open", "doing", "done"]),
+    notes: z.string().nullable(),
+  })
+  .partial();
+
+/** The tasks once more, as things with a field of each kind that somebody changes in a form (`things.ts`). */
+export const thingContract = defineContract("thingService", {
+  entity: thing,
+  methods: {
+    /** Changes the fields that it's given. The title "taken" is refused with a sentence at that field. */
+    update: mutation({ input: thingChanges.extend({ id: z.string() }), output: "entity" }),
+    /** The same, with the changes in `data`. */
+    edit: mutation({ input: z.object({ id: z.string(), data: thingChanges }), output: "entity" }),
+    /** Gives it a title, and answers that somebody else has it instead of an error. */
+    claim: mutation({
+      input: z.object({ id: z.string(), title: z.string() }),
+      output: z.union([thing, z.object({ error: z.literal("taken") })]),
+    }),
+    /** Makes one with the `id` that the client gives: a second call with it fails `CONFLICT`. */
+    create: mutation({
+      input: thingChanges.extend({
+        id: z.string(),
+        projectId: z.string(),
+        title: z.string().min(1, "Give it a name"),
+      }),
+      output: "entity",
+    }),
+  },
+  collections: { board: { scope: "projectId", item: "entity", order: [["id", "asc"]] } },
+});
+
 const line = z.object({ text: z.string() });
 /** A query whose answer the test gives, whatever it is. */
 export const noteContract = defineContract("noteService", {

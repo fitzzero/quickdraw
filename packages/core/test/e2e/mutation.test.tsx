@@ -12,10 +12,15 @@ import { deferred } from "../../src/server/__tests__/fixtures";
 import { renderWithQuickdraw } from "../../src/testing/client";
 import { collectionKey } from "../../src/utils/index";
 import { as, e2eApp } from "../fixtures/app";
-import { projectContract, taskContract } from "../fixtures/forPages";
+import { projectContract, taskContract, thingContract } from "../fixtures/forPages";
+import { thingService } from "../fixtures/things";
 
 const e2e = e2eApp();
-const qd = createQuickdrawClient({ task: taskContract, project: projectContract });
+const qd = createQuickdrawClient({
+  task: taskContract,
+  project: projectContract,
+  thing: thingContract,
+});
 
 function Task({ id, projectId }: { readonly id: string; readonly projectId: string }) {
   const { data } = qd.task.useEntity(id);
@@ -94,6 +99,48 @@ describe("an optimistic mutation", () => {
     expect(view.getByText("card T1")).toBeTruthy();
     expect(await storedTitle(board.t1)).toBe("T1");
     expect(app.frames({ event: "qd:e", userId: board.bo })).toEqual([]);
+  });
+});
+
+/** T1 with a claim to a title, which the server answers with a "no" that is no error; `seen` is what each render showed. */
+function Claim({ id, seen }: { readonly id: string; readonly seen: string[] }) {
+  const { data } = qd.thing.useEntity(id);
+  const claim = qd.thing.claim.useMutation({
+    optimistic: (input, cache) => {
+      cache.patchEntity(input.id, { title: input.title });
+    },
+    isRefused: (answer) => "error" in answer,
+  });
+  const said = claim.data !== undefined && "error" in claim.data ? claim.data.error : "nothing";
+  seen.push(`${data?.title} ${claim.status}`);
+  return (
+    <>
+      <p>{`thing ${data?.title ?? "loading"}`}</p>
+      <button type="button" onClick={() => claim.mutate({ id, title: "taken" })}>
+        claim
+      </button>
+      <p>{`claim ${claim.status}, said ${said}`}</p>
+    </>
+  );
+}
+
+describe("an optimistic mutation whose answer is a no", () => {
+  it("rolls the edit back at once, and the hook has the answer", async () => {
+    const { app } = await e2e.start({ services: [thingService] });
+    const board = e2e.board();
+    const seen: string[] = [];
+    const view = await renderWithQuickdraw(<Claim id={board.t1} seen={seen} />, {
+      app,
+      as: as(board.bo),
+      client: qd,
+    });
+    await view.findByText("thing T1");
+    fireEvent.click(view.getByText("claim"));
+    await view.findByText("thing taken");
+    await view.findByText("claim success, said taken");
+    expect(view.getByText("thing T1")).toBeTruthy();
+    expect(seen).not.toContain("taken success");
+    expect(await storedTitle(board.t1)).toBe("T1");
   });
 });
 
