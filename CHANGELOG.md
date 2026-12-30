@@ -12,7 +12,8 @@ places of that change in an app, or makes the edit.
   signs in.** `defineApp(qd, { name, database, services, signIn })` from the new
   `@fitzzero/quickdraw-core/server/app` gives an app, and `await app.start()` runs
   it. What every app had by hand comes with the package: files with settings, every
-  setting checked and everything wrong said at once, headers, CORS, limits, the
+  setting checked and everything wrong said at once (also that nobody could sign in,
+  where `"demo"` counts only in development and in tests), headers, CORS, limits, the
   sign-in's routes, `/health`, the answer for errors, traces, sessions that are
   over, a port that opens once every service has started, and an end in the right
   order. What only one app has stands beside that: `routes`, `problems`,
@@ -27,7 +28,10 @@ places of that change in an app, or makes the edit.
   adds.
 - **`createServerLogger()`** writes JSON lines with Google's `severity` in production
   and readable ones elsewhere. An error among an entry's fields becomes its name,
-  text, code and stack, where `winston` writes `{}`. `quickdraw-stats` reads both.
+  text, code and stack, where `winston` writes `{}`. One in the place of the fields,
+  as in `logger.error("Failed", error)`, is written the same way. No line throws: one
+  that can't be written has its text, and says why in `unwritten`. `quickdraw-stats`
+  reads both.
 - **`validateRequest(schema, req.body, res)` and `rawBodyOf(req)`,** for an app's own
   routes: the first answers 400 with what is wrong with each field, the second has
   the bytes that a webhook has signed.

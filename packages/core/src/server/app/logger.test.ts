@@ -173,6 +173,79 @@ describe("createServerLogger", () => {
     });
   });
 
+  describe.each(["production", "development"])("under NODE_ENV=%s", (env) => {
+    /** The fields of the one line written since the last call, whose text is `text`. */
+    function fieldsAfter(text: string): unknown {
+      expect(out).toHaveLength(1);
+      const line = out.splice(0).join("");
+      if (env === "production") {
+        const { message, level, severity, timestamp, ...fields } = JSON.parse(line) as Record<
+          string,
+          unknown
+        >;
+        expect(message).toBe(text);
+        expect([level, severity, timestamp]).not.toContain(undefined);
+        return fields;
+      }
+      const [, rest = ""] = line.split(/^\S+ \S+ \[\w+\]: /);
+      expect(rest.slice(0, text.length)).toBe(text);
+      return JSON.parse(rest.slice(text.length));
+    }
+
+    beforeEach(() => {
+      vi.stubEnv("NODE_ENV", env);
+    });
+
+    it("writes an error in the place of the fields, and a child's fields beside it", () => {
+      const logger = createServerLogger().child({ service: "boardService" });
+      const failed: unknown = new Error("boom");
+      const error = {
+        name: "Error",
+        message: "boom",
+        stack: expect.stringContaining("logger.test.ts") as unknown,
+      };
+      logger.error("Failed", failed as Record<string, unknown>);
+      expect(fieldsAfter("Failed")).toEqual({ service: "boardService", error });
+      logger.child(failed as Record<string, unknown>).info("Again");
+      expect(fieldsAfter("Again")).toEqual({ service: "boardService", error });
+    });
+
+    it("writes a message among the fields that is no text as JSON", () => {
+      const logger = createServerLogger();
+      logger.info("A", { message: Object.create(null) as unknown, by: "ada" });
+      expect(fieldsAfter("A {}")).toEqual({ by: "ada" });
+      logger.info("C", { message: { a: 1 }, by: "ada" });
+      expect(fieldsAfter('C {"a":1}')).toEqual({ by: "ada" });
+      logger.info("D", { message: 12n, by: "ada" });
+      expect(fieldsAfter("D 12")).toEqual({ by: "ada" });
+    });
+
+    it("says of a line that can't be written why, and never throws", () => {
+      const logger = createServerLogger();
+      const throws = (thrown: unknown) => ({
+        get secret(): string {
+          throw thrown;
+        },
+      });
+      const closed = new Error("not open");
+      logger.info("B", throws(closed));
+      expect(fieldsAfter("B")).toEqual({ unwritten: "Error: not open" });
+      logger.info("B", { deep: throws(closed), message: "by ada" });
+      expect(fieldsAfter("B by ada")).toEqual({ unwritten: "Error: not open" });
+      logger.info("B", { message: throws(closed) });
+      expect(fieldsAfter("B")).toEqual({ unwritten: "Error: not open" });
+      logger.info("B", throws(Object.create(null)));
+      expect(fieldsAfter("B")).toEqual({ unwritten: "an error without a text" });
+    });
+
+    it("writes an error in the place of the text, with its stack", () => {
+      const failed: unknown = new Error("boom");
+      createServerLogger().error(failed as string);
+      expect(out.join("")).toContain("boom");
+      expect(out.join("")).toContain("logger.test.ts");
+    });
+  });
+
   it("writes the same thing twice when it's there twice, and is no ring", () => {
     vi.stubEnv("NODE_ENV", "production");
     const who = { id: "ada" };

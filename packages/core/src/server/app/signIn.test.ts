@@ -76,14 +76,16 @@ describe("the ways to sign in", () => {
 describe("signInProblems", () => {
   it("wants both keys or neither", () => {
     const ways = { with: ["google", "discord", "demo"] } as const;
-    expect(signInProblems(ways, {})).toEqual([]);
+    expect(signInProblems(ways, { NODE_ENV: "development" })).toEqual([]);
     expect(signInProblems(ways, { GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "s" })).toEqual([]);
     expect(signInProblems(ways, { GOOGLE_CLIENT_ID: "id", DISCORD_CLIENT_SECRET: "s" })).toEqual([
       "GOOGLE_CLIENT_SECRET is missing: GOOGLE_CLIENT_ID is set",
       "DISCORD_CLIENT_ID is missing: DISCORD_CLIENT_SECRET is set",
     ]);
     // Somebody else's setting, as far as this app goes
-    expect(signInProblems({ with: ["demo"] }, { GOOGLE_CLIENT_ID: "id" })).toEqual([]);
+    expect(
+      signInProblems({ with: ["demo"] }, { NODE_ENV: "development", GOOGLE_CLIENT_ID: "id" }),
+    ).toEqual([]);
   });
 
   it("wants one that has its keys when there's no other way", () => {
@@ -97,4 +99,29 @@ describe("signInProblems", () => {
       ),
     ).toEqual([]);
   });
+
+  it.each(["production", "staging", undefined])(
+    "counts no demo as a way under NODE_ENV=%s",
+    (NODE_ENV) => {
+      const env = { NODE_ENV };
+      const keys = { GOOGLE_CLIENT_ID: "id", GOOGLE_CLIENT_SECRET: "s" };
+      expect(signInProblems({ with: ["google", "demo"] }, env)).toEqual([
+        "Nobody could sign in: it takes GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET",
+      ]);
+      expect(signInProblems({ with: ["google", "demo"] }, { ...env, ...keys })).toEqual([]);
+      expect(signInProblems({ with: ["demo"] }, env)).toEqual([
+        'Nobody could sign in: "demo" is only there in development and in tests',
+      ]);
+      const own = guest({ createUser: () => ({ userId: "g1" }) });
+      expect(signInProblems({ with: ["google", "demo", own] }, env)).toEqual([]);
+    },
+  );
+
+  it.each(["development", "test"])(
+    "needs no keys beside the demo under NODE_ENV=%s",
+    (NODE_ENV) => {
+      expect(signInProblems({ with: ["google", "demo"] }, { NODE_ENV })).toEqual([]);
+      expect(signInProblems({ with: ["demo"] }, { NODE_ENV })).toEqual([]);
+    },
+  );
 });
