@@ -313,8 +313,9 @@ export function createDispatcher<const S extends readonly AnyService[]>(
   // `createServer` attaches its Socket.IO server to the dispatcher's live data.
   registerLive(dispatcher, settings.live);
   LOOPS.set(dispatcher, settings.loops);
+  LAST_LOOKS.set(dispatcher, settings.lastLook);
   DETACHES.set(dispatcher, () => {
-    settings.stopLateWatch();
+    settings.stopTimers();
     // The access cache stops hearing the client's writes, which other dispatchers go on making;
     // the tracker detaches even when that throws.
     try {
@@ -341,6 +342,17 @@ const LOOPS = new WeakMap<object, PipelineSettings["loops"]>();
  */
 export function loopsOf(dispatcher: object): PipelineSettings["loops"] | undefined {
   return LOOPS.get(dispatcher);
+}
+
+const LAST_LOOKS = new WeakMap<object, () => Promise<void>>();
+
+/**
+ * Looks once more for the writes of `dispatcher` that the database gave no
+ * answer to (`uow/lostWrites.ts`), as its server closes. Resolves after a
+ * second at most, with whatever it found flushed.
+ */
+export function lastLook(dispatcher: object): Promise<void> {
+  return LAST_LOOKS.get(dispatcher)?.() ?? Promise.resolve();
 }
 
 /**

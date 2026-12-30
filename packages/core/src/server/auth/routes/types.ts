@@ -101,6 +101,10 @@ export interface AuthRoutesOptions {
    * open with them, which keep their principal until they reconnect:
    * `(userId, sessionId) => server.access.disconnectUser(userId, sessionId
    * === null ? {} : { sessionId })`. A failure is logged; the sign-out stands.
+   *
+   * It's called, too, when `sessions` failed to revoke them, and the request
+   * then fails: the sessions may be gone, and only the database's answer got
+   * lost. Nobody stays signed in on a page for that.
    */
   readonly onRevoke?: (userId: string, sessionId: string | null) => MaybePromise<unknown>;
   /** Default: the console. */

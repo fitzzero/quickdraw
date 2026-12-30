@@ -4,6 +4,44 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **What a write takes from somebody stays taken, also when the database's answer
+  gets lost.** Somebody is taken out of a chat, the database stores it, and the line
+  breaks before its answer arrives. Until now nobody checked that person's access
+  again, and their page got every new message until it connected anew. Now the server
+  looks whether such a write is stored, before any later live update leaves. If it is,
+  everybody hears of it as always, first of all whoever is out. Then that person's
+  connections are closed, because nothing ran that the app does after a commit. When
+  the database says nothing for a second, their connections are closed on every
+  server, and nobody else's. A page whose connection was closed comes back by itself,
+  with what it may read then. This holds for a member who is taken out or gets a lower
+  level, a name that comes off an access list, a new owner, a user's grants and a
+  deleted account. The app's code hears the same error as before. An app with a driver
+  of its own says after which errors a write may be stored:
+  `trackPrisma(client, { isUnknownOutcome: (error) => ... })`. `docs/deploying.md` has
+  how long somebody can still read what ("Whoever loses something by such a write").
+  (note: none, only a running server whose database stops answering shows it)
+- **A deleted row is forgotten at once, too, when its policy reads nothing but the
+  id.** With `access: { cacheMs }`, `owner("id")` went on giving a user their own row
+  for up to that time after it was deleted, on every server. Now the server forgets it
+  with the delete, as it does for every other policy. `onAccessChanged` hears of it as
+  `{ service, id }`, and of a new row, too.
+  (note: none, only an app that keeps levels and deletes users shows it)
+- **Signing out ends the open pages, too, when the session store fails.** `logout` and
+  `logout-all` call `onRevoke` also when the store couldn't say that it has revoked the
+  sessions, and then fail as before. They may be gone, and only the answer got lost.
+  (note: none, only a session store that fails shows it)
+
+### Server
+
+- **With several servers, every live update has a revision that the others know.** One
+  that another overtook, because a flush sink had written something itself, got a number
+  of its own server's making. The next one of another server could get the same, and a
+  page then dropped it as old.
+
 ## [5.5.2] - 2026-12-30
 
 ### Client

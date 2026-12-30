@@ -63,6 +63,18 @@ function aclLevel(acl: unknown, userId: string): RowLevel {
   return level;
 }
 
+/** Everybody whom an access list names, each with the level `aclLevel` finds for them, in one pass. */
+function listedUsers(acl: unknown): Map<string, RowLevel> {
+  const users = new Map<string, RowLevel>();
+  for (const entry of Array.isArray(acl) ? (acl as readonly unknown[]) : []) {
+    if (isRecord(entry) && typeof entry.userId === "string") {
+      const { userId, level } = entry;
+      users.set(userId, maxLevel(users.get(userId), level as AccessLevel));
+    }
+  }
+  return users;
+}
+
 /**
  * The level comes from the JSON access list in `field`, `[{ userId, level }]`,
  * plus `Admin` for the user named in the `owner` column. One query reads both
@@ -111,6 +123,11 @@ export function jsonAcl<const Field extends string, const Owner extends string =
       }));
       const owned = ownerColumn === undefined ? [] : [{ [ownerColumn]: principal.userId }];
       return Promise.resolve({ OR: [...owned, ...listed] });
+    },
+    names(values) {
+      const users = listedUsers(values[field]);
+      const user = ownerColumn === undefined ? undefined : values[ownerColumn];
+      return typeof user === "string" ? users.set(user, "Admin") : users;
     },
   });
   COLUMNS.set(policy, Object.freeze({ field, owner: ownerColumn }));

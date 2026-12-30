@@ -23,7 +23,11 @@
 //   delete records read, per junction, concatenated; none unless every one
 //   of them read that junction's.
 
+import { rowKey } from "./keys";
 import { ANY_FIELD, type WriteRecord } from "./types";
+
+// Whoever reads merged records tells their rows apart by it, from here within its import budget.
+export { rowKey } from "./keys";
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -81,6 +85,11 @@ function sinceLastDelete(history: History): readonly WriteRecord[] {
 /** True when the row's first write certainly created it: not an upsert that read nothing. */
 function created(first: WriteRecord): boolean {
   return first.op === "create" && first.mayHaveExisted !== true;
+}
+
+/** True for a merged record of a row that is new for sure: nobody had anything of it before. */
+export function isNew(write: WriteRecord): boolean {
+  return created(write) && write.before === undefined;
 }
 
 /** The `links` of a row merged into a delete: every delete record's, per junction each read. */
@@ -153,4 +162,33 @@ export function mergeRecords(records: readonly WriteRecord[]): WriteRecord[] {
     }
   }
   return [...rows.values()].flatMap((history) => mergeRow(history) ?? []);
+}
+
+/**
+ * The records merged for whoever asks what they have taken from somebody
+ * (`lostWrites.ts`). A create says there whether its row was there before. When
+ * the same unit has deleted it first, it has a `before`, though it's empty if
+ * nobody has read a value. When an upsert may have found it, it goes on saying
+ * `mayHaveExisted`. A flush has no use for either: its sinks send a created row
+ * whole.
+ */
+export function mergeInDoubt(records: readonly WriteRecord[]): WriteRecord[] {
+  const firsts = new Map<string, WriteRecord>();
+  const deleted = new Set<string>();
+  for (const record of records) {
+    const key = rowKey(record);
+    firsts.set(key, firsts.get(key) ?? record);
+    if (record.op === "delete") {
+      deleted.add(key);
+    }
+  }
+  return mergeRecords(records).map((record) => {
+    const key = rowKey(record);
+    if (record.op !== "create" || created(firsts.get(key) ?? record)) {
+      return record;
+    }
+    return deleted.has(key)
+      ? { ...record, before: record.before ?? {} }
+      : { ...record, mayHaveExisted: true };
+  });
 }

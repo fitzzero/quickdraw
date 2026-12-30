@@ -2,6 +2,7 @@
 // client for setup and assertions, a tracked client on the same database,
 // and helpers to run code in a unit of work and see what it flushed.
 
+import type { LossyLine } from "../../../test/prisma/lossyLine";
 import {
   createTestDatabase,
   type PrismaClient,
@@ -108,10 +109,11 @@ export interface Harness {
   close(): Promise<void>;
 }
 
-export async function createHarness(): Promise<Harness> {
-  const database = await createTestDatabase();
+/** With a `line`, the tracked client loses the answers the test picks (`test/prisma/lossyLine.ts`). */
+export async function createHarness(options: { readonly line?: LossyLine } = {}): Promise<Harness> {
+  const database = await createTestDatabase(options);
   const logger = captureLogger();
-  const db = trackPrisma(database.prisma, { interest: INTEREST, logger, development: true });
+  const db = trackPrisma(database.served, { interest: INTEREST, logger, development: true });
   const storage = storageOf(db);
   if (storage === undefined) {
     throw new Error("trackPrisma's client carries no storage adapter");

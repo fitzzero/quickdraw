@@ -17,12 +17,16 @@
 // | known (`ctx.touch`, array transactions)   |                               |                           |
 // | the create or delete of a row with        | every member's level on it    | `{ service, id }`         |
 // | memberships                               |                               |                           |
+// | the delete of a row nobody knows the id   | what the policy keeps of      | `{ service }`: any row    |
+// | of (`../uow/keys.ts`)                     | every row                     |                           |
 //
 // A create is reported because an id can come back: a deleted row's
 // subscribers stay in its room (they get its removal), and a row created
 // again with that id must authorize them again before its first frame. A new
 // id concerns no subscription, so its report costs a lookup in an index.
-// An update that sets none of the columns a policy reads changes nothing.
+// An update that sets none of the columns a policy reads changes nothing. A
+// policy that reads nothing but the row's id (`owner("id")`) still hangs on
+// whether there is such a row, so its creates and deletes count.
 // Evictions all happen before the first listener is told.
 //
 // With `cacheMs` on, the write evictor (`storage.onWrite`) evicts what the
@@ -38,7 +42,7 @@
 import type { Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
 import type { FlushSink } from "../uow/flushSink";
-import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { ANY_FIELD, hasId, type WriteRecord } from "../uow/types";
 import type { Binding } from "./bindings";
 import type { AccessCache, Namespace } from "./cache";
 import type { MembershipRead } from "./policy";
@@ -57,10 +61,40 @@ export interface AccessChange {
   readonly userId?: string;
 }
 
+/** The access change another node has sent, or `undefined` for anything else. */
+export function readAccessChange(value: unknown): AccessChange | undefined {
+  const { service, id, userId } = (value ?? {}) as Readonly<Record<string, unknown>>;
+  const isName = (part: unknown): part is string => typeof part === "string" && part.length > 0;
+  if (!isName(service)) {
+    return undefined;
+  }
+  return { service, ...(isName(id) ? { id } : {}), ...(isName(userId) ? { userId } : {}) };
+}
+
+/** A write that may take something from somebody, with the columns of its row that this hangs on. */
+export interface Taking {
+  readonly write: WriteRecord;
+  readonly columns: readonly string[];
+}
+
+/** What writes may have taken from somebody, as long as nobody knows whether they are stored (`taken.ts`). */
+export interface Taken {
+  /** Those that do, also when nobody can say from whom. The server looks for one of them. */
+  readonly writes: readonly Taking[];
+  /** What their flush would report. */
+  readonly changes: readonly AccessChange[];
+  /** The users who have less by them, as far as the writes themselves say. */
+  readonly users: ReadonlySet<string>;
+}
+
+/** Finds out what writes, merged per row, may have taken. */
+export type FindTaken = (writes: readonly WriteRecord[]) => Taken;
+
 /** Receives access changes; a promise it returns is awaited before the flush moves on. */
 export type AccessChangeListener = (change: AccessChange) => void | PromiseLike<void>;
 
-type Rule =
+/** What a write to a model means for a service's access. */
+export type Rule =
   | { readonly kind: "rows"; readonly binding: Binding }
   | { readonly kind: "anchor"; readonly binding: Binding; readonly ns: Namespace }
   | {
@@ -72,7 +106,8 @@ type Rule =
       readonly ns: Namespace;
     };
 
-function sets(write: WriteRecord, columns: readonly string[]): boolean {
+/** True when `write` may have changed one of `columns`: any but an update that sets none of them. */
+export function sets(write: WriteRecord, columns: readonly string[]): boolean {
   return (
     write.op !== "update" ||
     write.fields.includes(ANY_FIELD) ||
@@ -80,14 +115,15 @@ function sets(write: WriteRecord, columns: readonly string[]): boolean {
   );
 }
 
-function rulesByModel(bindings: ReadonlyMap<string, Binding>): Map<string, Rule[]> {
+/** The rules of the services' policies, by the model whose writes they are about. */
+export function rulesByModel(bindings: ReadonlyMap<string, Binding>): Map<string, Rule[]> {
   const rules = new Map<string, Rule[]>();
   const add = (model: string, rule: Rule): void => {
     const key = modelKey(model);
     rules.set(key, [...(rules.get(key) ?? []), rule]);
   };
   for (const binding of bindings.values()) {
-    if (binding.columns.length > 0) {
+    if (binding.policy.reads.columns.length > 0) {
       add(binding.model, { kind: "rows", binding });
     }
     for (const [read, ns] of binding.memberships) {
@@ -107,7 +143,7 @@ function stringIn(values: Values, key: string): string | undefined {
 }
 
 /** The (user, row) pair in `values`, taking a column `values` lacks from `fallback`. */
-function keyIn(
+export function keyIn(
   read: MembershipRead,
   values: Values,
   fallback: Values,
@@ -143,7 +179,7 @@ function membershipKeys(write: WriteRecord, read: MembershipRead): [string, stri
 }
 
 /** Collects the access changes of one flush, without duplicates. */
-class Changes {
+export class Changes {
   readonly #changes = new Map<string, AccessChange>();
 
   add(change: AccessChange): void {
@@ -164,26 +200,28 @@ class Changes {
  * makes. The write evictor passes no `changes`, so it builds no change (an
  * optional call evaluates no argument); a dispatcher without `cacheMs` has
  * no cache. One decision serves both halves, so the evictor drops exactly
- * what the flush drops for the write.
+ * what the flush drops for the write. Writes nobody knows the end of go
+ * through here too, before they are flushed (`taken.ts`).
  */
-function apply(
+export function apply(
   rule: Rule,
   write: WriteRecord,
   cache: AccessCache | undefined,
   changes: Changes | undefined,
 ): void {
   const service = rule.binding.service.name;
+  const row = hasId(write) ? { id: write.id } : {};
   if (rule.kind === "rows") {
     if (sets(write, rule.binding.columns)) {
-      cache?.evict(rule.binding.rows, "", write.id);
-      changes?.add({ service, id: write.id });
+      cache?.evict(rule.binding.rows, "", row.id);
+      changes?.add({ service, ...row });
     }
     return;
   }
   if (rule.kind === "anchor") {
     if (write.op !== "update") {
-      cache?.evict(rule.ns, undefined, write.id);
-      changes?.add({ service, id: write.id });
+      cache?.evict(rule.ns, undefined, row.id);
+      changes?.add({ service, ...row });
     }
     return;
   }

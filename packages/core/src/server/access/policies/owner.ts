@@ -21,5 +21,9 @@ export function owner<const Field extends string>(field: Field): AccessPolicy<Fi
       return levelsById(ids, (id) => (rows.get(id)?.[field] === principal.userId ? "Admin" : null));
     },
     accessWhere: (principal) => Promise.resolve({ [field]: principal.userId }),
+    names(values) {
+      const user = values[field];
+      return new Map(typeof user === "string" ? [[user, "Admin"]] : []);
+    },
   });
 }

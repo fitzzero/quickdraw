@@ -12,7 +12,7 @@ import type { AnyContract } from "../../contract/defineContract";
 import type { FlushSink } from "../uow/flushSink";
 import type { Principal } from "../types";
 import type { Binding } from "./bindings";
-import type { AccessChangeListener, Forgotten } from "./changes";
+import type { AccessChangeListener, FindTaken, Forgotten } from "./changes";
 import { meetsLevel, serviceGrant } from "./levels";
 import type { AccessFilter, RowLevels } from "./policy";
 import { anchorKey, startCall, type EngineState } from "./tools";
@@ -138,6 +138,12 @@ export interface PolicyEngine extends DispatcherAccess {
    * levels, so the re-resolution that follows reads afresh (`forgetAccess`).
    */
   forget(forgotten: Forgotten): void;
+  /**
+   * What writes whose answer got lost may have taken, and from whom
+   * (`taken.ts`). Whatever the cache has kept of that is dropped: a page that
+   * asks now must read afresh.
+   */
+  readonly doubt: FindTaken;
   /** `ctx.access` for one call's caller: `null` (anonymous) has no level on any row. */
   forCaller(principal: Principal | null): ContextAccess;
   /**

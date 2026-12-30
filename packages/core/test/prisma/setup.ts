@@ -10,6 +10,9 @@
 // `./testing/prisma` as apps get it, gives them the three methods
 // `@prisma/adapter-pg` has, with the same SQL.
 //
+// With a `line` (`lossyLine.ts`) the client that a test tracks goes by way of
+// it, and loses the answers the test picks; the test's own goes past it.
+//
 // `createPostgresTestDatabase` is the same schema on a real PostgreSQL, for
 // the tests gated on QD_PG_URL: a database of its own on that server,
 // migrated, and dropped again on `close()`.
@@ -21,6 +24,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { PrismaPGlite } from "pglite-prisma-adapter";
 import { readMigrationSql, resetDatabase, withSavepoints } from "../../src/testing/prisma";
 import { PrismaClient } from "./generated/client";
+import type { LossyLine } from "./lossyLine";
 
 export { PrismaClient } from "./generated/client";
 
@@ -30,6 +34,8 @@ const migrationsDir = resolve(dirname(fileURLToPath(import.meta.url)), "migratio
 export interface TestDatabase {
   /** An untracked client, for setup and assertions. */
   readonly prisma: PrismaClient;
+  /** The client to track: by way of the database's `line` when it has one, else `prisma`. */
+  readonly served: PrismaClient;
   readonly pglite: PGlite;
   /** Empties every table. */
   reset(): Promise<void>;
@@ -37,19 +43,27 @@ export interface TestDatabase {
 }
 
 /** Boots an in-memory PGlite database with the test schema's migrations applied. */
-export async function createTestDatabase(): Promise<TestDatabase> {
+export async function createTestDatabase(
+  options: { readonly line?: LossyLine } = {},
+): Promise<TestDatabase> {
+  const { line } = options;
   const pglite = new PGlite();
   await pglite.waitReady;
   for (const sql of readMigrationSql(migrationsDir)) {
     await pglite.exec(sql);
   }
-  const prisma = new PrismaClient({ adapter: withSavepoints(new PrismaPGlite(pglite)) });
+  const adapter = (): PrismaPGlite => withSavepoints(new PrismaPGlite(pglite));
+  const prisma = new PrismaClient({ adapter: adapter() });
+  const served =
+    line === undefined ? prisma : new PrismaClient({ adapter: line.through(adapter()) });
   return {
     prisma,
+    served,
     pglite,
     reset: () => resetDatabase(prisma),
     async close() {
-      await prisma.$disconnect();
+      line?.reset();
+      await Promise.all([...new Set([prisma, served])].map((client) => client.$disconnect()));
       await pglite.close();
     },
   };

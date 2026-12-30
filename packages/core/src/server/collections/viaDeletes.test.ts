@@ -3,7 +3,8 @@
 // outside its `where`; a removal nobody can name costs every scope of its
 // collection the resume, subscribed here or not; and a deleted entry whose
 // links were read costs a collection nobody here subscribes to only its
-// linked scopes' resumes.
+// linked scopes' resumes. And a row that is gone and that nobody knows the id
+// of (`../uow/keys.ts`): every list it may have been in is loaded again.
 //
 //            owner   access list    members
 //   P1       ada     di: Read       bo: Moderate, cy: Read
@@ -18,7 +19,7 @@ import { defineContract, via, type CollectionFrame } from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { as, seedBoard, type Board } from "../access/__tests__/board";
-import { projectContract, projectService, qd } from "../emit/__tests__/live";
+import { projectContract, projectService, qd, recordingStorage } from "../emit/__tests__/live";
 import { inherit, type AnyService } from "../index";
 import {
   colSub,
@@ -112,6 +113,37 @@ describe("a deleted via entry (COLL-3)", () => {
     expect(scopes.frames.map((frame: CollectionFrame) => frame.deltas)).toEqual([
       [{ t: "removed", id: open.id }],
     ]);
+  });
+});
+
+describe("a row that is gone, and that nobody knows the id of", () => {
+  it("has every open list loaded again that it may have been in, and is never read", async () => {
+    const bug = await labelOn("Bug", [board.t1]);
+    const { storage, reads } = recordingStorage(h.storage);
+    const app = await createTestApp({
+      services: [projectService, labelService, defineTaskService()],
+      db: h.db,
+      storage,
+    });
+    apps.push(app as unknown as TestApp);
+    const ada = await app.connect(as(board.ada));
+    const scopes = receiveScopes(ada);
+    await colSub(ada, "byLabel", bug);
+    await colSub(ada, "byProject", board.p1);
+    reads.length = 0;
+    await write(app, () =>
+      Promise.resolve(h.storage.unitOfWork.touch?.("task", ['?{"slug":1}'], { removed: true })),
+    );
+    await scopes.settle();
+    const heard = scopes.frames.map(({ c, scope, deltas }) => [c, scope, deltas]);
+    expect(heard).toHaveLength(2);
+    expect(heard).toEqual(
+      expect.arrayContaining([
+        ["byLabel", bug, [{ t: "reset" }]],
+        ["byProject", board.p1, [{ t: "reset" }]],
+      ]),
+    );
+    expect(JSON.stringify(reads)).not.toContain("?{");
   });
 });
 

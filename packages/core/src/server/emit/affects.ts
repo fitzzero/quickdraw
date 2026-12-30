@@ -9,7 +9,7 @@
 import type { Registry } from "../registry";
 import type { AffectsLink, AnyService } from "../service";
 import { modelKey, type StorageAdapter } from "../storage";
-import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { ANY_FIELD, hasId, type WriteRecord } from "../uow/types";
 
 /** What a flush did to one row of one service. */
 export interface Touch {
@@ -18,7 +18,10 @@ export interface Touch {
   readonly fields: readonly string[];
 }
 
-/** The rows a flush touched, by service, then by row id. */
+/**
+ * The rows a flush touched, by service, then by row id. A service that lost a
+ * row nobody knows the id of is in here, too, and that row isn't.
+ */
 export type TouchedRows = ReadonlyMap<AnyService, ReadonlyMap<string, Touch>>;
 
 /** How writes find services: by model, and through each `affects` link. */
@@ -113,7 +116,10 @@ export function touchedRows(writes: readonly WriteRecord[], routes: Routes): Tou
   const touched: Touched = new Map();
   for (const write of writes) {
     for (const service of routes.byModel.get(modelKey(write.model)) ?? []) {
-      rowsOf(touched, service).set(write.id, { op: write.op, fields: write.fields });
+      const rows = rowsOf(touched, service);
+      if (hasId(write)) {
+        rows.set(write.id, { op: write.op, fields: write.fields });
+      }
     }
   }
   for (const write of writes) {

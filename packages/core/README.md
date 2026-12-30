@@ -1039,7 +1039,8 @@ export const taskService = qd.defineService(task, {
   rooms anchored on that row and get `qd:revoked`; a changed level moves
   them to that level's room. In a cluster the change is broadcast to every
   node. Every socket's re-resolution settles before the flush's frames go
-  out, a failed one included.
+  out, a failed one included. It holds, too, when the database's answer to
+  that write gets lost ([Tracked writes](#tracked-writes)).
 - `server.dispatcher.access` gives the same answers to other code:
   `levelsFor(service, principal, ids)`, `accessWhere(service, principal, level)`
   (a `where` filter for `findMany`, or `"none"`) and `onAccessChanged(listener)`.
@@ -1136,6 +1137,17 @@ client; apply it last.
   row or changes who may see it reads first, are read outside the batch, and
   rows its earlier statements changed may be missed (a development warning names
   the model and operation).
+- When the database's answer to a write or a COMMIT gets lost, the app's code
+  hears an error, and nobody knows whether it's stored. What it has taken from
+  somebody stays taken all the same. The server looks for the row, and whoever is
+  out hears nothing that is written later. When the database says nothing for a
+  second, only the pages of the people concerned connect anew. What an app does by
+  hand after a commit doesn't run then. For those people their closed connection
+  makes up for it, and anything else that has to happen belongs in a `finally`.
+  An app with a driver of its own says once which errors leave a write open:
+  `trackPrisma(client, { isUnknownOutcome: (error) => ... })`.
+  [Whoever loses something by such a write](https://github.com/fitzzero/quickdraw/blob/main/docs/deploying.md#whoever-loses-something-by-such-a-write)
+  has how long somebody can still read what.
 - A transaction nested in an interactive one,
   `tx.$transaction(async (inner) => ...)`, runs as a savepoint of it
   (Prisma 7) and is tracked the same way: its writes join the transaction
@@ -1270,7 +1282,10 @@ export async function spreadOrdinals(projectId: string): Promise<void> {
   error, in every environment, for one it cannot track; a test app made
   with `strictWarnings` fails to start.
 - `createServer({ flushSink })` adds the app's own sinks (an audit log, say);
-  `createRecordingSink()` on `./testing` records what is flushed, for tests.
+  `createRecordingSink()` on `./testing` records what is flushed, for tests. In one
+  case nobody knows a deleted row's id: the delete named another unique key, and
+  the database's answer got lost. Then `id` is a name such as `?{"email":1}`, which
+  no row has. It holds the key's columns, and none of its values.
 
 ## Projections and entity subscriptions
 
@@ -3672,7 +3687,9 @@ before?, after }, ctx, db)` after each `adminCreate`, `adminUpdate` and
   unit of work of its own: the reply does not wait for it, its writes flush
   on their own, and a throw is logged, the write standing. Apply an edit to
   what runs in memory (a game's simulation) there, so an edit that rolled
-  back is never applied. Without a hook (these two or `prepare`, below) the
+  back is never applied. It doesn't run either when the database gave no answer
+  to the COMMIT, though the edit may be stored: the call fails with `TIMEOUT`
+  then. Without a hook (these two or `prepare`, below) the
   kit opens no transaction. Each handler `admin.handlers` returns resolves
   with its method's output type (`AdminOutputOf<C, M>`), so a wrapper reads
   the row and returns it with no cast.
@@ -4874,7 +4891,9 @@ expiresAt)`, with `expiresAt` a `Date` or epoch milliseconds: a JWT's
   (`recordSocketSession` on `./server` for an app's own `authenticate`), on
   every node behind a cluster adapter. `onRevoke(userId, sessionId | null)`
   tells the app when `logout` (the session's id) or `logout-all` (`null`)
-  revoked; wire it as above. A disconnected client does not reconnect on
+  revoked; wire it as above. It's told, too, when the session store failed,
+  and the request then fails: the sessions may be gone, and only the
+  database's answer got lost. A disconnected client does not reconnect on
   its own; its next connect is authenticated afresh. It forgets the user
   and everything quickdraw cached (`isKnown` false, `status`
   `"disconnected"`), and calls waiting to be sent when a reconnect is

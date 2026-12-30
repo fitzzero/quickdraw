@@ -140,6 +140,14 @@ export interface AccessPolicy<
   levelsFor(principal: Principal, ids: readonly string[], tools: PolicyTools): Promise<RowLevels>;
   /** A filter matching exactly the rows on which the principal has at least `level`. */
   accessWhere(principal: Principal, level: AccessLevel, tools: PolicyTools): Promise<AccessFilter>;
+  /**
+   * The users that a row itself names, each with the level they get from it.
+   * `values` are its columns, as far as anybody knows them. From the old and
+   * the new values of a write the server tells who lost something by it, when
+   * the database's answer got lost (`taken.ts`). Only a policy whose rows name
+   * their users has this (`owner`, `jsonAcl`, and `anyOf` with one of them).
+   */
+  names?(values: StorageRow): ReadonlyMap<string, RowLevel>;
   /** Type-only: the columns of the service's model this policy reads. Never set. */
   readonly "~columns"?: Columns;
   /** Type-only: the other models and columns this policy reads. Never set. */

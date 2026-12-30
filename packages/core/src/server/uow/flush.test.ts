@@ -268,6 +268,71 @@ describe("inRevisionOrder", () => {
     expect(records[0]?.runMs).toBeGreaterThanOrEqual(30);
     expect(records[0]?.waitMs).toBeLessThan(30);
   });
+
+  it("gives a turn to whatever asks for one: what that flushes leaves at once, and the others wait", async () => {
+    const events: string[] = [];
+    const ordered = inRevisionOrder({
+      flush: async ([write]) => {
+        events.push(`start ${write?.id}`);
+        await Promise.resolve();
+        events.push(`end ${write?.id}`);
+      },
+    });
+    const all = [
+      ordered.flush([update("before", "title")], info(1)),
+      ordered.inTurn(async () => {
+        events.push("the turn begins");
+        await ordered.flush([update("in it", "title")], info(3));
+        events.push("the turn ends");
+      }),
+      ordered.flush([update("after", "title")], info(2)),
+    ];
+    await Promise.all(all);
+    expect(events).toEqual([
+      ...["start before", "end before"],
+      ...["the turn begins", "start in it", "end in it", "the turn ends"],
+      ...["start after", "end after"],
+    ]);
+  });
+
+  it("goes on after a turn that failed", async () => {
+    const revs: number[] = [];
+    const ordered = inRevisionOrder({
+      flush: (_writes, { rev }) => {
+        revs.push(rev);
+        return Promise.resolve();
+      },
+    });
+    const turn = ordered.inTurn(() => Promise.reject(new Error("the turn broke")));
+    const after = ordered.flush([update("t1", "title")], info(1));
+    await expect(turn).rejects.toThrow("the turn broke");
+    await after;
+    expect(revs).toEqual([1]);
+  });
+
+  it("gives a flush a new revision when a later one has left before it", async () => {
+    const left: [string | undefined, number][] = [];
+    const ordered = inRevisionOrder({
+      flush: ([write], { rev }) => {
+        left.push([write?.id, rev]);
+        return Promise.resolve();
+      },
+    });
+    const [waits, waitsToo] = [nextRev(), nextRev()];
+    const turn = ordered.inTurn(async () => {
+      await ordered.flush([update("found", "title")], info(nextRev()));
+    });
+    await Promise.all([
+      turn,
+      ordered.flush([update("waited", "title")], info(waits)),
+      ordered.flush([update("waited too", "title")], info(waitsToo)),
+    ]);
+    expect(left.map(([id]) => id)).toEqual(["found", "waited", "waited too"]);
+    // A page drops what is older than what it has.
+    const revs = left.map(([, rev]) => rev);
+    expect(revs).toEqual([...revs].sort((a, b) => a - b));
+    expect(new Set(revs).size).toBe(3);
+  });
 });
 
 describe("combineSinks", () => {

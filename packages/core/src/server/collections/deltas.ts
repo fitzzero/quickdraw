@@ -75,7 +75,7 @@ export interface ScopePlan {
   readonly scope: string;
   readonly room: string;
   readonly deltas: Pending[];
-  /** Too many rows changed, or junction rows went unseen: one `reset` instead. */
+  /** Too many rows changed, or nobody can say which ones: one `reset` instead. */
   reset: boolean;
 }
 
@@ -119,7 +119,7 @@ export function planScopes(
       }
     }
   }
-  for (const scope of moves.resetAll ? subscribed : []) {
+  for (const scope of [...moves.resets, ...(moves.resetAll ? subscribed : [])]) {
     planOf(scope).reset = true;
   }
   for (const plan of plans.values()) {

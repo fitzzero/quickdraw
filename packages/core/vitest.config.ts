@@ -41,6 +41,7 @@ const CLUSTER_NODE_TESTS = [
   "src/server/realtime/*.test.ts",
   "src/server/collections/*.test.ts",
   "src/server/emit/revocation.test.ts",
+  "src/server/emit/lostWrites.test.ts",
 ];
 
 function clusterProject(

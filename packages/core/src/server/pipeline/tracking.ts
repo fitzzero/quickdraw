@@ -17,9 +17,12 @@ import { modelKey, storageOf, type StorageAdapter } from "../storage";
 import {
   combineSinks,
   createLateWatch,
+  createLostWrites,
+  flushWrites,
   inRevisionOrder,
   type FlushObserver,
   type FlushRevisions,
+  type LostWritesParts,
 } from "../uow/flush";
 import type { FlushSink } from "../uow/flushSink";
 import type { UnitOfWorkFactory } from "../uow/types";
@@ -49,7 +52,10 @@ export interface TrackingOptions {
 export interface Tracking {
   readonly storage: StorageAdapter | undefined;
   readonly unitOfWork: UnitOfWorkFactory;
-  /** The sinks, combined into one that runs flushes in revision order. */
+  /**
+   * The sinks, combined into one that runs flushes in revision order, and that
+   * looks for writes whose answer got lost (`../uow/lostWrites.ts`).
+   */
   readonly flushSink: FlushSink;
   /** Every call's `ctx.touch`. */
   readonly touch: BaseContext["touch"];
@@ -60,8 +66,13 @@ export interface Tracking {
    * (the admin kit's `onCommitted`). Rejects with what `fn` throws.
    */
   readonly runDetached: (fn: () => unknown) => Promise<unknown>;
-  /** Ends the log's timer about late live updates (`../uow/lateWatch.ts`): the server closed. */
-  readonly stopLateWatch: () => void;
+  /** Looks once more for the writes whose answer got lost: the server closes. */
+  readonly lastLook: () => Promise<void>;
+  /**
+   * Ends the timers, the log's about late live updates (`../uow/lateWatch.ts`)
+   * and those of the looks for lost writes: the server closed.
+   */
+  readonly stopTimers: () => void;
 }
 
 function sinksOf(option: TrackingOptions["flushSink"]): readonly FlushSink[] {
@@ -112,6 +123,9 @@ export function storageFor(options: TrackingOptions, db: unknown): StorageAdapte
   return options.storage ?? storageOf(db);
 }
 
+/** What the looks for lost writes need besides the database and the queue: who lost something, and how they're let go. */
+export type LostParts = Pick<LostWritesParts, "doubt" | "reconnect">;
+
 /**
  * Resolves the dispatcher's tracked-writes options. The framework's own
  * sinks go first on the sink list, in the order given (the live data's
@@ -121,7 +135,8 @@ export function storageFor(options: TrackingOptions, db: unknown): StorageAdapte
  * app's sinks after them read access afresh. `revisions` hand flushes the
  * cluster's shared revisions when the server is behind a counter, `observe`
  * is told of every flush once it ended, and live updates that leave more than
- * `slowMs` after their write are late.
+ * `slowMs` after their write are late. `lost` says who lost something by a
+ * write that got no answer.
  */
 export function resolveTracking(
   options: TrackingOptions,
@@ -133,6 +148,7 @@ export function resolveTracking(
     readonly revisions?: FlushRevisions;
     readonly observe?: FlushObserver;
     readonly slowMs: number;
+    readonly lost: LostParts;
   },
 ): Tracking {
   const storage = storageFor(options, db);
@@ -144,12 +160,23 @@ export function resolveTracking(
   };
   const own = framework.filter((sink): sink is FlushSink => sink !== undefined);
   const watch = createLateWatch(logger, parts.slowMs);
-  const flushSink = inRevisionOrder(
+  const ordered = inRevisionOrder(
     combineSinks([...own, ...sinksOf(options.flushSink)], logger),
     parts.revisions,
     parts.observe,
     watch,
   );
+  const looks =
+    storage === undefined
+      ? undefined
+      : createLostWrites({
+          ...parts.lost,
+          storage,
+          logger,
+          inTurn: ordered.inTurn,
+          flush: (writes, origin) => flushWrites(writes, { ...origin, sink: ordered }, logger),
+        });
+  const flushSink: FlushSink = Object.freeze({ ...ordered, lost: looks?.lost });
   const runDetached = async (fn: () => unknown): Promise<unknown> => {
     const unit = unitOfWork.begin({
       requestId: crypto.randomUUID(),
@@ -164,5 +191,16 @@ export function resolveTracking(
       await unit.flush();
     }
   };
-  return { storage, unitOfWork, flushSink, touch, runDetached, stopLateWatch: watch.stop };
+  return {
+    storage,
+    unitOfWork,
+    flushSink,
+    touch,
+    runDetached,
+    lastLook: () => looks?.lastLook() ?? Promise.resolve(),
+    stopTimers: () => {
+      watch.stop();
+      looks?.stop();
+    },
+  };
 }

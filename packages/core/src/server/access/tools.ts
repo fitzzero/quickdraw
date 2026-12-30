@@ -82,7 +82,8 @@ const NO_STORAGE = new Proxy(Object.freeze({}) as StorageAdapter, {
   get: (_target, key) => (key === "then" ? undefined : storageMissing()),
 });
 
-function roleLevel(read: MembershipRead, role: unknown): RowLevel {
+/** The level a stored role gives: `null` for one that maps to none. */
+export function roleLevel(read: MembershipRead, role: unknown): RowLevel {
   if (read.levels === undefined) {
     return isAccessLevel(role) ? role : null;
   }

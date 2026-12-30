@@ -76,6 +76,18 @@ export const projectService = qd.defineService(projectContract, {
           })
         ).count,
     },
+    takeOut: {
+      access: "authenticated",
+      handler: async ({ input, db }) =>
+        await db.$transaction(
+          async (tx) =>
+            (
+              await tx.projectMember.deleteMany({
+                where: { projectId: input.projectId, userId: input.userId },
+              })
+            ).count,
+        ),
+    },
     setGrants: {
       access: "authenticated",
       handler: async ({ input, db }) => {

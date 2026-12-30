@@ -12,7 +12,7 @@ import type { Hub } from "../emit/hub";
 import type { Registry } from "../registry";
 import type { AnyService } from "../service";
 import { modelKey, type StorageAdapter } from "../storage";
-import type { WriteRecord } from "../uow/types";
+import { hasId, type WriteRecord } from "../uow/types";
 import { createDeltaBuffer, type DeltaBuffer } from "./buffer";
 import type { ServiceCollection } from "./define";
 import type { FlushMoves } from "./moves";
@@ -160,20 +160,21 @@ export function bindCollections(
 /**
  * The scopes keyed by each row `writes` deleted that collections are
  * anchored on, with their collections: deleting a chat closes its messages'
- * scope (RFC 0003 section 7.2).
+ * scope (RFC 0003 section 7.2). `undefined` stands for the one of a row nobody
+ * knows the id of. The access sink has had them all checked again by then.
  */
 export function anchoredScopes(
   routes: CollectionRoutes,
   writes: readonly WriteRecord[],
-): (readonly [BoundCollection, string])[] {
-  const scopes: (readonly [BoundCollection, string])[] = [];
+): (readonly [BoundCollection, string | undefined])[] {
+  const scopes: (readonly [BoundCollection, string | undefined])[] = [];
   for (const write of writes) {
     const anchored = routes.byAnchorModel.get(modelKey(write.model));
     if (write.op !== "delete" || anchored === undefined) {
       continue;
     }
     for (const collection of anchored) {
-      scopes.push([collection, write.id]);
+      scopes.push([collection, hasId(write) ? write.id : undefined]);
     }
   }
   return scopes;

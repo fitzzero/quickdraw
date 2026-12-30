@@ -259,6 +259,24 @@ describe("the fixture app's budgets", () => {
     ]);
   });
 
+  it.skipIf(inCluster())("takes a member out, in a transaction", async () => {
+    const { app } = await start();
+    const board = e2e.board();
+    const { socket } = await app.connect(as(board.bo));
+    await emitWithAck(socket, "qd:sub", { s: "taskService", ids: [board.t1] });
+    await emitWithAck(socket, "qd:col:sub", { s: "taskService", c: "board", scope: board.p1 });
+    app.frames.clear();
+    // What it costs to look for a lost answer when none was lost: nothing.
+    await expectBudget(async () => {
+      await app.as(as(board.ada)).projectService.takeOut({ projectId: board.p1, userId: board.bo });
+      await app.frames.waitFor({ event: "qd:revoked", userId: board.bo });
+    }, step("take a member out, in a transaction"));
+    expect(app.frames({ event: "qd:revoked" }).map(({ userId }) => userId)).toEqual([
+      board.bo,
+      board.bo,
+    ]);
+  });
+
   it("lists a page of tasks with the read/write kit", async () => {
     const { app } = await start();
     const board = e2e.board();
