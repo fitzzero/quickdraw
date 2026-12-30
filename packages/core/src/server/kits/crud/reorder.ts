@@ -8,8 +8,10 @@
 //
 // A move reads its neighbors and writes from what it read, so it runs
 // SERIALIZABLE, as a sharing change does (`../transactions.ts`): two moves
-// into one gap at once would otherwise both take its midpoint. A conflict
-// the database reports is `CONFLICT`; the caller may try again.
+// into one gap at once would otherwise both take its midpoint. A move the
+// database fails for a concurrent write runs again, and is `CONFLICT` when it
+// fails three times. What the caller may write is read before the first try;
+// each further one reads it again, inside its own transaction.
 //
 // The moved row and the neighbors a move names need the method's row level
 // (one batched lookup): a neighbor below it is `NOT_FOUND`, as a missing
@@ -25,10 +27,11 @@
 // service-wide grant, as its lists show nothing.
 //
 // Statements: the lookup and the write filter's reads (none when the
-// caller's grant reaches every row), then, in one transaction: one read of
-// the row and its neighbors, one more to find the missing neighbor when only
-// one is given, and the write. When no gap is left, that transaction ends
-// without writing; the list's rows are counted, and a second transaction, given
+// caller's grant reaches every row; a further try makes both again), then, in
+// one transaction: one read of the row and its neighbors, one more to find
+// the missing neighbor when only one is given, and the write. When no gap is
+// left, that transaction ends without writing; the list's rows are counted,
+// and a second transaction, given
 // `RENUMBER_BASE_MS` plus `RENUMBER_MS_PER_ROW` for each row (a client's
 // default limit, Prisma's 5 s, would fail a long list every time), reads the
 // rows again, renumbers (one read, and one write per row whose ordinal
@@ -299,26 +302,27 @@ export function reorderHandler(spec: ReorderSpec, form: AccessForm): KitHandler 
   const handler = async ({ input, ctx, db }: KitHandlerArgs): Promise<Row> => {
     const call = crudCall(ctx, db);
     const asked = input as ReorderInput;
-    await checkNamed(call, [form, level], asked);
-    const move: Move = {
-      call,
-      spec,
-      move: asked,
-      writable: await rowsWhere(call, form, level, "write"),
-      select: projectionOf(call, "entity").select,
+    const { select } = projectionOf(call, "entity");
+    const allowed = async (): Promise<Move> => {
+      await checkNamed(call, [form, level], asked);
+      const writable = await rowsWhere(call, form, level, "write");
+      return { call, spec, move: asked, writable, select };
     };
-    const how = { owner: OWNER, conflict: CONFLICT };
-    const first = await inKitTransaction(db, async (tx) => await moveIn(tx, move, false), how);
+    const move = await allowed();
+    // A further try asks for the caller's rights again: they may be what the other write changed.
+    const attempt =
+      (mayRenumber: boolean) =>
+      async (tx: unknown, again: boolean): ReturnType<typeof moveIn> =>
+        await moveIn(tx, again ? await allowed() : move, mayRenumber);
+    const how = { owner: OWNER, conflict: CONFLICT, signal: ctx.signal };
+    const first = await inKitTransaction(db, attempt(false), how);
     if ("row" in first) {
       return first.row;
     }
     // No gap left: renumber, in a transaction given time for every row of the list.
     const rows = await call.table.count({ where: first.list });
     const timeoutMs = RENUMBER_BASE_MS + (rows + 1) * RENUMBER_MS_PER_ROW;
-    const moved = await inKitTransaction(db, async (tx) => await moveIn(tx, move, true), {
-      ...how,
-      timeoutMs,
-    });
+    const moved = await inKitTransaction(db, attempt(true), { ...how, timeoutMs });
     if (!("row" in moved)) {
       throw new QuickdrawError("INTERNAL", "A renumbering reorder wrote no row");
     }

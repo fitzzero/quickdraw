@@ -431,7 +431,11 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   `crud.handlers(task, { access: { get: { entry: "Read" }, ... }, prepare })`.
 - `search.contract({ entity, fields, item?, scope? })` with `search.handlers(task, { access })`.
 - `sharing.contract({ mode: "acl" | "members" })` with `sharing.handlers(project)`,
-  on a service whose policy has a `jsonAcl` or `members`.
+  on a service whose policy has a `jsonAcl` or `members`. Its `onChange` runs
+  inside the change's transaction, which the server begins again, up to three
+  tries, when another write was in the way: write with its `db` only, and never
+  send a mail, a push or a room event there, which could go out twice. Write a
+  row that a job sends from, or send once the kit's handler has returned.
 - `admin.contract({ entity })` with `admin.handlers(task)` (`{ service: "Admin" }` by default).
   Name what an admin may change with `editable: ["title", "status"]` (on
   `admin.contract` too, so the input schemas and MCP tools name only those):

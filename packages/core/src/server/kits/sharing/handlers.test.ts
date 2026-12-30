@@ -2,13 +2,14 @@
 // when they are defined (no model, no `jsonAcl` or `members` policy for a
 // mode the contract uses, more than one, another contract's handlers), the
 // options it refuses, the `onChange` hook inside the change's transaction,
-// and the SERIALIZABLE transaction whose write conflicts are `CONFLICT`.
+// and the SERIALIZABLE transaction, which begins again after a write
+// conflict and is `CONFLICT` after the third.
 
 import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "../../../../test/prisma/setup";
 import { consoleLogger, crud, defineContract } from "../../../index";
 import * as page from "../../../page";
-import { createTestApp, type TestApp } from "../../../testing/index";
+import { createTestApp, expectBudget, type TestApp } from "../../../testing/index";
 import { qd } from "../../access/__tests__/board";
 import { createContext } from "../../context";
 import {
@@ -393,10 +394,10 @@ describe("the transaction", () => {
     for (const conflict of [failedStatement, failedCommit]) {
       fail = conflict;
       for (const call of [
-        owner.unshare({ id: board.p1, userId: board.gus }),
-        owner.remove({ entryId: board.p1, userId: board.gus }),
+        () => owner.unshare({ id: board.p1, userId: board.gus }),
+        () => owner.remove({ entryId: board.p1, userId: board.gus }),
       ]) {
-        await expect(call).rejects.toMatchObject({
+        await expect(call()).rejects.toMatchObject({
           code: "CONFLICT",
           message: "Another change to this row's access ran at the same time; try again",
         });
@@ -409,7 +410,120 @@ describe("the transaction", () => {
     });
     // The reads need no transaction.
     expect(await owner.listShares({ id: board.p1 })).toHaveLength(2);
-    expect(options).toHaveLength(7);
+    // Two that went through, four conflicts of three tries each, and the lost connection's one.
+    expect(options).toHaveLength(2 + 4 * 3 + 1);
+
+    // Refused once, a change goes through by itself.
+    for (const conflict of [failedStatement, failedCommit]) {
+      const refusals = [conflict()];
+      fail = () => refusals.shift() as Error;
+      options.length = 0;
+      expect(
+        await owner.setLevel({ id: board.p1, userId: board.gus, level: "Admin" }),
+      ).toContainEqual({ userId: board.gus, level: "Admin" });
+      expect(options).toHaveLength(2);
+      await owner.setLevel({ id: board.p1, userId: board.gus, level: "Read" });
+    }
+  });
+
+  /** The harness's tracked client, whose first transaction runs to its end and is then refused. */
+  function refusedOnce(meanwhile: () => Promise<unknown> = async () => await Promise.resolve()) {
+    let refused = false;
+    return new Proxy(kit.harness().db, {
+      get(target, key) {
+        if (key !== "$transaction") {
+          return Reflect.get(target, key) as unknown;
+        }
+        return async (fn: (tx: unknown) => Promise<unknown>, given?: unknown) => {
+          if (refused) {
+            return await target.$transaction(fn as never, given as never);
+          }
+          refused = true;
+          await expect(
+            target.$transaction(
+              (async (tx: unknown) => {
+                await fn(tx);
+                throw failedCommit();
+              }) as never,
+              given as never,
+            ),
+          ).rejects.toThrow("TransactionWriteConflict");
+          await meanwhile();
+          throw failedCommit();
+        };
+      },
+    });
+  }
+
+  it("refuses the second try of a caller who lost their level after the first, and writes nothing", async () => {
+    const board = kit.board();
+    const { prisma } = kit.harness();
+    const seen: SharingChange[] = [];
+    const db = refusedOnce(() =>
+      prisma.projectMember.updateMany({
+        where: { projectId: board.p1, userId: board.fay },
+        data: { role: "Read" },
+      }),
+    );
+    const app = await createTestApp({
+      services: [defineProjectService({ onChange: (change) => void seen.push(change) })],
+      db,
+    });
+    kit.track(app as unknown as TestApp);
+    await expect(
+      app
+        .as(as(board.fay))
+        .projectService.share({ id: board.p1, userId: board.gus, level: "Read" }),
+    ).rejects.toMatchObject({
+      code: "FORBIDDEN",
+      message: expect.stringContaining("no longer have Admin"),
+    });
+    // The first try got as far as the hook; the second did not.
+    expect(seen).toHaveLength(1);
+    expect((await prisma.project.findUniqueOrThrow({ where: { id: board.p1 } })).acl).toEqual([
+      { userId: board.di, level: "Read" },
+    ]);
+  });
+
+  it("tells pages once of a row that onChange wrote in both tries", async () => {
+    const board = kit.board();
+    let ran = 0;
+    const onChange = async (_change: SharingChange, _ctx: unknown, db: unknown) => {
+      ran += 1;
+      const tx = db as PrismaClient;
+      await tx.project.update({ where: { id: board.p2 }, data: { name: `Try ${ran}` } });
+    };
+    const app = await createTestApp({
+      services: [defineProjectService({ onChange })],
+      db: refusedOnce(),
+    });
+    kit.track(app as unknown as TestApp);
+    const connection = await app.connect(as(board.ed));
+    expect(await subscribeProjects(connection, [board.p2])).toMatchObject({ r: [{ ok: true }] });
+    app.frames.clear();
+    await app
+      .as(as(board.ada))
+      .projectService.share({ id: board.p1, userId: board.gus, level: "Read" });
+    expect(ran).toBe(2);
+    await app.frames.waitFor({ socketId: connection.socket.id }, 2_000);
+    // A later write's frame comes after every frame of this one.
+    await kit.harness().db.project.update({ where: { id: board.p2 }, data: { name: "Later" } });
+    await app.frames.waitFor((frame) => JSON.stringify(frame.data).includes("Later"), 2_000);
+    const names = app.frames().map((frame) => /Try \d|Later/.exec(JSON.stringify(frame.data))?.[0]);
+    expect(names).toEqual(["Try 2", "Later"]);
+  });
+
+  it("costs what it did when nothing is in the way", async () => {
+    const { app } = await kit.start();
+    const board = kit.board();
+    const owner = app.as(as(board.ada)).projectService;
+    await expectBudget(
+      async () => await owner.share({ id: board.p1, userId: board.gus, level: "Read" }),
+      { name: "share a project" },
+    );
+    await expectBudget(async () => await owner.invite({ entryId: board.p1, userId: board.gus }), {
+      name: "invite a member",
+    });
   });
 
   it("reads the caller's level again inside the transaction, and refuses one lowered meanwhile", async () => {

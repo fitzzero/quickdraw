@@ -108,7 +108,7 @@ async function invite(
 ): Promise<Member> {
   const read = membershipTableOf(call.runtime.service);
   const given = checkRole(read, role);
-  return await inSerializable(call.db, async (tx) => {
+  return await inSerializable(call, async (tx) => {
     const own = await checkCaller(call, context.form, target.entryId);
     capGrant(own, levelOfRole(read, given), call.model);
     const table = tableOf(tx, read.model);
@@ -146,7 +146,7 @@ async function end(
   kind: "remove" | "leave",
 ): Promise<null> {
   const read = membershipTableOf(call.runtime.service);
-  return await inSerializable(call.db, async (tx) => {
+  return await inSerializable(call, async (tx) => {
     const own =
       kind === "remove" ? await checkCaller(call, context.form, target.entryId) : undefined;
     const table = tableOf(tx, read.model);
@@ -182,7 +182,7 @@ async function changeRole(
 ): Promise<Member> {
   const read = membershipTableOf(call.runtime.service);
   checkRole(read, role);
-  return await inSerializable(call.db, async (tx) => {
+  return await inSerializable(call, async (tx) => {
     const own = await checkCaller(call, context.form, target.entryId);
     capGrant(own, levelOfRole(read, role), call.model);
     const table = tableOf(tx, read.model);

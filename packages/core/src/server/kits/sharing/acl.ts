@@ -142,7 +142,7 @@ async function changeList(
   change: AclChange,
 ): Promise<ACE[]> {
   const columns = aclColumnsOf(call.runtime.service);
-  return await inSerializable(call.db, async (tx) => {
+  return await inSerializable(call, async (tx) => {
     const own = await checkCaller(call, context.form, change.id);
     capGrant(own, change.level, call.model);
     const table = tableOf(tx, call.model);

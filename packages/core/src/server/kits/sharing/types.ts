@@ -129,7 +129,13 @@ export type SharingHandlersOptions<C extends AnyContract, A, Db = unknown> = {
    * `"authenticated"`.
    */
   readonly access?: A & NoInfer<NotASharingMethod<C, A>>;
-  /** Runs after each change, inside its transaction: an audit row, a notification. */
+  /**
+   * Runs after each change, inside its transaction: an audit row, written with
+   * `db`. When another write was in the way, the transaction is rolled back and
+   * begins again, and this runs again with it, up to three times in all. What it
+   * writes with `db` is stored once; what it does elsewhere, such as sending a
+   * mail, can happen more than once, or for a change that isn't stored.
+   */
   readonly onChange?: SharingOnChange<Db>;
   /**
    * The kit's methods whose access form is their whole check on purpose:

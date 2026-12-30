@@ -2,12 +2,12 @@
 // against PGlite: a move takes the whole number halfway between its new
 // neighbors and writes one row; when no gap is left, the list is renumbered
 // in steps, in a second transaction given time for every row; both run
-// SERIALIZABLE, a conflict being `CONFLICT`; neighbors must be rows of the
-// same list.
+// SERIALIZABLE, begin again after a conflict and are `CONFLICT` after the
+// third; neighbors must be rows of the same list.
 
 import { describe, expect, it } from "vitest";
 import { crud as contractCrud, defineContract } from "../../../index";
-import { createTestApp, type TestApp } from "../../../testing/index";
+import { createTestApp, expectBudget, type TestApp } from "../../../testing/index";
 import { colSub, receiveScopes } from "../../collections/__tests__/fixture";
 import { projectContract, projectService, qd } from "../../emit/__tests__/live";
 import { crud, inherit, nextOrdinal, ORDINAL_STEP, resolver } from "../../index";
@@ -331,6 +331,63 @@ describe("reorder's transactions", () => {
       Object.assign(new Error("P2034"), { name: "PrismaClientKnownRequestError", code: "P2034" });
     await expect(bo.reorder({ id: a, beforeId: c, afterId: b })).rejects.toMatchObject({
       code: "CONFLICT",
+    });
+  });
+
+  it("begin again after a conflict, with the caller's rights read anew", async () => {
+    const board = kit.board();
+    const prisma = kit.harness().prisma;
+    let meanwhile: (() => Promise<unknown>) | undefined;
+    const db = new Proxy(kit.harness().db, {
+      get(target, key) {
+        if (key !== "$transaction") {
+          return Reflect.get(target, key) as unknown;
+        }
+        return async (fn: unknown, given?: unknown) => {
+          const other = meanwhile;
+          meanwhile = undefined;
+          if (other !== undefined) {
+            await other();
+            const error = new Error("P2034");
+            throw Object.assign(error, { name: "PrismaClientKnownRequestError", code: "P2034" });
+          }
+          return await target.$transaction(fn as never, given as never);
+        };
+      },
+    });
+    const app = await createTestApp({ services: [projectService, defineTaskService()], db });
+    kit.track(app as unknown as TestApp);
+    const [a = "", b = "", c = ""] = await addTasks(prisma, board.p1, [1024, 2048, 3072]);
+    const bo = app.as(as(board.bo)).taskService;
+    // Another move took the gap's middle: the second try goes between what is there now.
+    meanwhile = () => prisma.task.update({ where: { id: b }, data: { ordinal: 1536 } });
+    expect(await bo.reorder({ id: c, beforeId: a, afterId: b })).toMatchObject({ ordinal: 1280 });
+    // Bo is no longer a member who may write: the second try is refused.
+    meanwhile = () =>
+      prisma.projectMember.updateMany({
+        where: { projectId: board.p1, userId: board.bo },
+        data: { role: "Read" },
+      });
+    await expect(bo.reorder({ id: c, beforeId: b })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(await order(board.p1)).toEqual([
+      [board.t1, 0],
+      [a, 1024],
+      [c, 1280],
+      [b, 1536],
+    ]);
+  });
+
+  it("cost what they did when nothing is in the way", async () => {
+    const { app } = await kit.start();
+    const board = kit.board();
+    const [a = "", b = "", c = ""] = await addTasks(
+      kit.harness().prisma,
+      board.p1,
+      [1024, 2048, 3072],
+    );
+    const bo = app.as(as(board.bo)).taskService;
+    await expectBudget(async () => await bo.reorder({ id: c, beforeId: a, afterId: b }), {
+      name: "move a task",
     });
   });
 });

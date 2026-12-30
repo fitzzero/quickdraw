@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "budgets": {
+    "move a task": {
+      "statements": 13,
+      "bytes": 218,
+      "calls": [
+        {
+          "call": "taskService.reorder",
+          "statements": 7,
+          "bytes": 218
+        }
+      ]
+    }
+  }
+}

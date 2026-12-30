@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **A change of rights goes through by itself when another write was in its way.**
+  Somebody changes who may read a board while others draw there, and now and then
+  they read "try again". Nothing was wrong: two writes met in the database, and it
+  refused one of them. Now the server makes that change again by itself, up to three
+  tries in all, and says `CONFLICT` only after the third. This holds for every change
+  of the sharing kit (access lists and members) and for `reorder`. Each try reads the
+  rows and the caller's rights anew, so whoever lost their right meanwhile is refused.
+  **The sharing kit's `onChange` runs again with its change.** What it writes with its
+  `db` is stored once. A mail or a push that it sends could go out twice: write a row
+  that a job sends from, or send once the kit's handler has returned. An app that
+  tries again after a `CONFLICT` can go on doing so.
+  (note: none, only two writes that meet in the same moment show it)
+
 ## [5.6.0] - 2026-12-30
 
 ### Behavior changes
