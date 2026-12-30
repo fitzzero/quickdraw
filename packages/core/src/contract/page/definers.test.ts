@@ -1,0 +1,177 @@
+// What makes a contract in a page: it checks nothing and brings no schema, and what the client reads of the contract is
+// the same (`factsOf`).
+
+/// <reference types="vite/client" />
+import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import * as browser from "../../index.browser";
+import * as root from "../../index";
+import { factsOf, type ContractFacts } from "../facts";
+import { admin, crud, defineContract, mutation, query, search, sharing } from "./definers";
+
+const contractsIn = (files: Readonly<Record<string, unknown>>): [string, ContractFacts][] =>
+  Object.entries(files).flatMap(
+    ([file, module]) =>
+      Object.entries(module as Readonly<Record<string, unknown>>).flatMap(([name, value]) =>
+        typeof value === "object" && value !== null && "methods" in value && "events" in value
+          ? [
+              [
+                `${file.replaceAll(/^.*src\/|\.ts.*$/gu, "")} ${name}`,
+                value as ContractFacts,
+              ] as const,
+            ]
+          : [],
+      ) as [string, ContractFacts][],
+  );
+
+/** The contracts of the README's app, and those of the client's tests: whole, and as `forPages` cuts them. */
+const whole = contractsIn({
+  ...import.meta.glob("../../../test/readme/packages/shared/src/{contracts,kits,migration}/*.ts", {
+    eager: true,
+  }),
+  ...import.meta.glob("../../../test/fixtures/contracts.ts", { eager: true }),
+});
+const cut = new Map(
+  contractsIn({
+    ...import.meta.glob(
+      "../../../test/readme/packages/shared/src/{contracts,kits,migration}/*.ts",
+      {
+        eager: true,
+        query: "?page",
+      },
+    ),
+    ...import.meta.glob("../../../test/fixtures/contracts.ts", { eager: true, query: "?page" }),
+  }),
+);
+
+const row = z.object({ id: z.string(), title: z.string(), ordinal: z.number() });
+const card = row.omit({ ordinal: true });
+const real = { admin: root.admin, crud: root.crud, search: root.search, sharing: root.sharing };
+const pages = { admin, crud, search, sharing };
+type Kits = typeof pages;
+
+/** The facts of a contract with one kit's methods, made by the root entry's functions, and by a page's. */
+const both = (methods: (kits: Kits) => object): [unknown, unknown] => {
+  const def = {
+    entity: row,
+    projections: { card },
+    collections: { board: { scope: "title", item: "card", order: [["id", "asc"]] } },
+  };
+  return [
+    factsOf(
+      root.defineContract("rowService", {
+        ...def,
+        methods: methods(real as unknown as Kits),
+      } as never) as unknown as ContractFacts,
+    ),
+    factsOf(defineContract("rowService", { ...def, methods: methods(pages) })),
+  ];
+};
+
+describe("a contract in a page", () => {
+  it("has the same names as the root entry", () => {
+    expect(Object.keys(browser).sort()).toEqual(Object.keys(root).sort());
+    const others = Object.entries(root).filter(
+      ([name]) => !["defineContract", "query", "mutation", ...Object.keys(pages)].includes(name),
+    );
+    expect(Object.fromEntries(others)).toEqual(
+      expect.objectContaining(
+        Object.fromEntries(others.map(([name]) => [name, browser[name as keyof typeof browser]])),
+      ),
+    );
+  });
+
+  it("finds the contracts to compare", () => {
+    expect(whole.length).toBeGreaterThanOrEqual(18);
+    expect([...cut.keys()].sort()).toEqual(whole.map(([name]) => name).sort());
+  });
+
+  it.each(whole)("says the same as the whole contract, cut: %s", (name, contract) => {
+    const page = cut.get(name) as ContractFacts;
+    // It really is another one: nothing of the server's is left
+    expect(page).not.toHaveProperty("describe");
+    expect(Object.values(page.methods).filter((method) => "describe" in method)).toEqual([]);
+    expect(factsOf(page)).toEqual(factsOf(contract));
+  });
+
+  it.each<[string, (kits: Kits) => object]>([
+    ...root.CRUD_METHODS.map((name): [string, (kits: Kits) => object] => [
+      `crud ${name}`,
+      (kits) =>
+        kits.crud.contract({
+          entity: row,
+          get: name !== "getMany" && name === "get",
+          [name]: {
+            list: { item: card },
+            create: { input: card },
+            update: { input: card.partial() },
+            bulkUpdate: { input: card.partial() },
+            reorder: { column: "ordinal" },
+            get: { describe: "Reads one." },
+            getMany: true,
+            delete: true,
+            bulkDelete: true,
+          }[name],
+        }),
+    ]),
+    [
+      "crud without one, and with undefined",
+      (kits) => kits.crud.contract({ entity: row, get: true, list: undefined, delete: false }),
+    ],
+    ["sharing acl", (kits) => kits.sharing.contract({ mode: "acl" })],
+    ["sharing members", (kits) => kits.sharing.contract({ mode: "members", methods: undefined })],
+    [
+      "sharing acl by name",
+      (kits) => kits.sharing.contract({ mode: "acl", methods: [...root.SHARING_METHODS.acl] }),
+    ],
+    [
+      "sharing members by name",
+      (kits) =>
+        kits.sharing.contract({ mode: "members", methods: [...root.SHARING_METHODS.members] }),
+    ],
+    ["admin", (kits) => kits.admin.contract({ entity: row, expose: undefined })],
+    [
+      "some of admin",
+      (kits) => kits.admin.contract({ entity: row, expose: ["adminMeta", "adminDelete"] }),
+    ],
+    ["search", (kits) => kits.search.contract({ entity: row, fields: ["title"] })],
+    [
+      "search of the entity",
+      (kits) =>
+        kits.search.contract({ entity: row, item: row, fields: ["title"], minLength: undefined }),
+    ],
+    [
+      "search of a projection",
+      (kits) =>
+        kits.search.contract({
+          entity: row,
+          item: card,
+          scope: "board",
+          minLength: 4,
+          fields: ["title"],
+        }),
+    ],
+  ])("says the same as the whole contract, for each option of a kit: %s", (_what, methods) => {
+    const [ofRoot, ofPage] = both(methods);
+    expect(ofPage).toEqual(ofRoot);
+  });
+
+  it("takes an option that is undefined for one that is left out", () => {
+    const made = defineContract("rowService", {
+      entity: undefined,
+      collections: undefined,
+      methods: { one: query({ input: undefined, output: undefined, watch: undefined }) },
+    });
+    expect(made.collections).toEqual({});
+    expect(Object.keys(made.methods.one ?? {})).toEqual(["input", "output", "kind"]);
+  });
+
+  it("keeps an app's own schemas, and brings none for a kit", () => {
+    const { rename } = { rename: mutation({ input: row, output: "entity" }) };
+    expect(rename.input).toBe(row);
+    const { create } = crud.contract({ entity: row, create: { input: row } });
+    expect(() => create?.input["~standard"].validate({})).toThrow(
+      "Contract schemas are not sent to the browser",
+    );
+  });
+});

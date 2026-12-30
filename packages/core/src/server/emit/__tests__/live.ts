@@ -10,6 +10,7 @@
 
 import { z } from "zod";
 import { settleCluster } from "../../../../test/cluster/mode";
+import { projectContract } from "../../../../test/fixtures/contracts";
 import type { PrismaClient } from "../../../../test/prisma/setup";
 import {
   defineContract,
@@ -29,9 +30,9 @@ import {
 } from "../../index";
 import { findTask, projectMembers } from "../../access/__tests__/board";
 
-export const qd = initQuickdraw<{ db: PrismaClient; principal: Principal }>();
+export { projectContract };
 
-const projectRow = z.object({ id: z.string(), name: z.string() });
+export const qd = initQuickdraw<{ db: PrismaClient; principal: Principal }>();
 
 export const taskEntity = z.object({
   id: z.string(),
@@ -45,25 +46,6 @@ export const taskEntity = z.object({
 
 /** The entity's keys, in schema order: what a read of it selects. */
 export const TASK_KEYS = Object.keys(taskEntity.shape);
-
-export const projectContract = defineContract("projectService", {
-  entity: projectRow,
-  methods: {
-    rename: mutation({ input: z.object({ id: z.string(), name: z.string() }), output: "entity" }),
-    setRole: mutation({
-      input: z.object({ projectId: z.string(), userId: z.string(), role: z.string() }),
-      output: z.number(),
-    }),
-    removeMember: mutation({
-      input: z.object({ projectId: z.string(), userId: z.string() }),
-      output: z.number(),
-    }),
-    setGrants: mutation({
-      input: z.object({ userId: z.string(), grants: z.record(z.string(), z.string()) }),
-      output: z.null(),
-    }),
-  },
-});
 
 export const projectService = qd.defineService(projectContract, {
   model: "project",

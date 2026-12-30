@@ -5,7 +5,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import * as core from "../../src/client/core";
-import { e2eApp, taskContract } from "../fixtures/app";
+import { e2eApp } from "../fixtures/app";
+import { taskContract } from "../fixtures/forPages";
 import { liveStores } from "./live";
 
 const e2e = e2eApp();

@@ -11,7 +11,8 @@ import { createQuickdrawClient, overlaysOf, type CollectionEntry } from "../../s
 import { deferred } from "../../src/server/__tests__/fixtures";
 import { renderWithQuickdraw } from "../../src/testing/client";
 import { collectionKey } from "../../src/utils/index";
-import { as, e2eApp, projectContract, taskContract } from "../fixtures/app";
+import { as, e2eApp } from "../fixtures/app";
+import { projectContract, taskContract } from "../fixtures/forPages";
 
 const e2e = e2eApp();
 const qd = createQuickdrawClient({ task: taskContract, project: projectContract });

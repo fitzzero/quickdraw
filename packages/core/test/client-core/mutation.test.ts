@@ -14,7 +14,8 @@ import * as core from "../../src/client/core";
 import type { CollectionEntry } from "../../src/client/live/collectionLoads";
 // What a live store keeps, which ./client/core does not export.
 import { liveCacheOf, liveOverlaysOf } from "../../src/client/live/liveStore";
-import { as, e2eApp, taskContract, tick } from "../fixtures/app";
+import { as, e2eApp, tick } from "../fixtures/app";
+import { taskContract } from "../fixtures/forPages";
 import {
   breakLines,
   bringBack,

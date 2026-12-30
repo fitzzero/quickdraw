@@ -5,30 +5,17 @@
 
 import { waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 import { createQuickdrawClient } from "../../src/client/index";
-import { defineContract, via } from "../../src/index";
 import { qd as server } from "../../src/server/emit/__tests__/live";
 import { renderWithQuickdraw } from "../../src/testing/client";
 import { inCluster } from "../cluster/mode";
-import { as, e2eApp, projectContract, taskContract } from "../fixtures/app";
+import { as, e2eApp } from "../fixtures/app";
+import { myProjectsContract as wholeProjects } from "../fixtures/contracts";
+import { myProjectsContract, projectContract, taskContract } from "../fixtures/forPages";
 
 const e2e = e2eApp();
 
-/** Each user's projects, through the membership table: a chat app's list of the user's chats. */
-const myProjectsContract = defineContract("myProjectsService", {
-  entity: z.object({ id: z.string(), name: z.string() }),
-  methods: {},
-  collections: {
-    mine: {
-      scope: via({ model: "projectMember", entry: "projectId", scope: "userId" }),
-      item: "entity",
-      order: [["id", "asc"]],
-    },
-  },
-});
-
-const myProjectsService = server.defineService(myProjectsContract, {
+const myProjectsService = server.defineService(wholeProjects, {
   model: "project",
   collections: { mine: { scopeAccess: "self" } },
   methods: {},
