@@ -13,6 +13,10 @@
 // (`FlushRecord`) tells that wait from the flush's own time, and the log says
 // when live updates come late for it (`lateWatch.ts`).
 //
+// Something else can take a place in that queue: a look for a write whose
+// answer got lost (`inTurn`, `lostWrites.ts`). What was written after it waits
+// behind it, and what it finds leaves in its turn.
+//
 // The app's `onFlush` hears of every flush, and may write to the database
 // itself. What it writes flushes in its turn like any other write, and is
 // known for its own (`inObserver`), or it would hear of that flush too, write
@@ -20,9 +24,10 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Logger } from "../../contract/logger";
+import type { Revision } from "../../protocol/envelope";
 import { describeError, type FlushRecord } from "../pipeline/metrics";
 import { nextRev } from "../rev";
-import { noFlushSink, type FlushInfo, type FlushSink } from "./flushSink";
+import { noFlushSink, type FlushInfo, type FlushOrigin, type FlushSink } from "./flushSink";
 import type { LateWatch } from "./lateWatch";
 import { mergeRecords } from "./records";
 import type { UnitOfWorkScope, WriteRecord } from "./types";
@@ -52,6 +57,12 @@ function logFailure(
   });
 }
 
+/** Where the writes of a unit come from, as its sink hears it: the call's warnings stay with the unit. */
+export function originOf(scope: UnitOfWorkScope): FlushOrigin {
+  const { sink: _sink, warnings: _warnings, detached: _detached, ...origin } = scope;
+  return origin;
+}
+
 /**
  * Merges `records`, takes one revision and hands the batch to `scope.sink`.
  * With nothing recorded, or nothing left once merged (rows the unit created
@@ -67,11 +78,9 @@ export async function flushWrites(
   if (writes.length === 0) {
     return;
   }
-  // The call's warnings stay with the unit: sinks see where the writes came from.
-  const { sink, warnings: _warnings, detached: _detached, ...origin } = scope;
-  const info: FlushInfo = { ...origin, rev: nextRev() };
+  const info: FlushInfo = { ...originOf(scope), rev: nextRev() };
   try {
-    await sink.flush(writes, info);
+    await scope.sink.flush(writes, info);
   } catch (error) {
     logFailure(
       logger,
@@ -146,6 +155,16 @@ export function outsideObserver<T>(fn: () => T): T {
   return observers.run(false, fn);
 }
 
+/** A dispatcher's sink, whose flushes leave one after another: {@link inRevisionOrder}. */
+export interface OrderedSink extends FlushSink {
+  /**
+   * Runs `fn` once everything that arrived before it has left, and holds up
+   * what arrives after it until `fn` has ended. What `fn` flushes itself
+   * leaves at once.
+   */
+  inTurn(fn: () => Promise<void>): Promise<void>;
+}
+
 /**
  * A sink that runs the flushes it receives one at a time, in the order they
  * arrive, which is revision order: `flushWrites` takes a flush's revision
@@ -160,6 +179,11 @@ export function outsideObserver<T>(fn: () => T): T {
  * once its turn comes and the answer is in: still in arrival order, which
  * the revisions keep increasing.
  *
+ * A flush that leaves before others that arrived first (one started from
+ * inside a run, or in its turn by `inTurn`) took its revision after theirs.
+ * They take a new one when they leave, or a page that has the row from the
+ * first would drop what they say of it as older.
+ *
  * `observe` is told how long each flush waited for its turn and how long it
  * then took, the wait for a shared revision included: the flushes behind it
  * wait for that too. One started inside another waited for nothing. It is
@@ -173,9 +197,20 @@ export function inRevisionOrder(
   revisions?: FlushRevisions,
   observe?: FlushObserver,
   watch?: LateWatch,
-): FlushSink {
+): OrderedSink {
   const running = new AsyncLocalStorage<boolean>();
   let last: Promise<void> = Promise.resolve();
+  /** The highest revision that has left. */
+  let left = 0;
+  const leavingAs = (rev: Revision): Revision => {
+    left = rev > left ? rev : nextRev();
+    return left;
+  };
+  const queue = (fn: () => Promise<void>): Promise<void> => {
+    const run = last.then(() => running.run(true, fn));
+    last = run.catch(() => undefined);
+    return run;
+  };
   const tell = (record: FlushRecord): void => {
     const own = inObserver();
     running.run(false, () => observers.run(true, () => observe?.(record, own)));
@@ -184,7 +219,7 @@ export function inRevisionOrder(
     flush(writes: readonly WriteRecord[], info: FlushInfo): Promise<void> {
       const arrivedAt = performance.now();
       const shared = revisions?.forFlush();
-      const flushFrom = async (startedAt: number, queue?: LateWatch): Promise<void> => {
+      const flushFrom = async (startedAt: number, late?: LateWatch): Promise<void> => {
         const flush = {
           requestId: info.requestId,
           service: info.service,
@@ -192,23 +227,23 @@ export function inRevisionOrder(
           rows: writes.length,
           waitMs: startedAt - arrivedAt,
         };
-        queue?.started(flush);
+        late?.started(flush);
         try {
-          await sink.flush(writes, shared === undefined ? info : { ...info, rev: await shared() });
+          const rev = leavingAs(shared === undefined ? info.rev : await shared());
+          await sink.flush(writes, { ...info, rev });
         } finally {
           const record = { ...flush, runMs: performance.now() - startedAt };
           tell(record);
-          queue?.ended(record);
+          late?.ended(record);
         }
       };
       if (running.getStore() === true) {
         return flushFrom(arrivedAt);
       }
       watch?.arrived();
-      const run = last.then(() => running.run(true, () => flushFrom(performance.now(), watch)));
-      last = run.catch(() => undefined);
-      return run;
+      return queue(() => flushFrom(performance.now(), watch));
     },
+    inTurn: queue,
   });
 }
 
