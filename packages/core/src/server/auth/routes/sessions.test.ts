@@ -32,6 +32,17 @@ describe("createMemorySessionStore", () => {
     store.create("d", { provider: "mock", expiresAt: later });
     expect(store.size).toBe(2);
   });
+
+  it("deletes what is over at a time, and says how many", () => {
+    const store = createMemorySessionStore();
+    const at = (time: number): Date => new Date(Date.now() + time);
+    store.create("a", { provider: "mock", expiresAt: at(1000) });
+    store.create("a", { provider: "mock", expiresAt: at(2000) });
+    store.create("b", { provider: "mock", expiresAt: at(60_000) });
+    expect(store.deleteExpired(at(0))).toBe(0);
+    expect(store.deleteExpired(at(3000))).toBe(2);
+    expect(store.size).toBe(1);
+  });
 });
 
 describe("issueSession and liveSession", () => {

@@ -48,6 +48,13 @@ await app.frames.waitFor({ event: "qd:e", userId: bo.userId });
 await app.close();
 ```
 
+- An app that `defineApp` made is tested as it is:
+  `testServer(app, { database })`, from the same door, is `createTestApp` with its
+  services, grants and `server` options, strict, and without its limits.
+  `database` is what `testDatabase` gives. For a test over HTTP, or in a browser,
+  `await app.build({ database })` gives the whole server with the app's `routes`,
+  and the test listens itself (`server.httpServer.listen(0)`). Never put a server
+  together by hand for a test.
 - `createTestApp` takes `createServer`'s options plus `strictWarnings`. A
   socket acts as the principal it connects as, the rate limiter is off, and
   the server listens on a free port of 127.0.0.1 (`app.url`).

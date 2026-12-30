@@ -168,12 +168,13 @@ export const labelService = qd.defineService(labelContract, {
 
 ## 4. Register it (`apps/api/src/services/index.ts`)
 
-Add the service to the `services` list there. The server
-(`apps/api/src/index.ts`, `qd.createServer({ services })`), the MCP server,
-the tests and the benchmark all take their services from that list, so the
-new one reaches every root at once; never add it to one root by hand. If
-the MCP registry must not offer some of its methods to agents, exclude them
-there.
+Add the service to the `services` list there. The app
+(`apps/api/src/app.ts`, `defineApp(qd, { services })`) takes its services from
+that list, and the server, the MCP server and the tests are all that app, so the
+new one reaches every root at once; never add it to one root by hand. If agents
+must not get some of its methods, name them in the app's `mcp: { exclude }`. (An
+app that still puts its server together by hand has `qd.createServer({ services })`
+in `apps/api/src/index.ts`, and an MCP registry with an `exclude` of its own.)
 
 ## 5. Use it from the web app
 

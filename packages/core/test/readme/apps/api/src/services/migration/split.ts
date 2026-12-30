@@ -7,7 +7,7 @@ import type { MethodImplementation } from "@fitzzero/quickdraw-core/server";
 import type { contracts } from "@project/shared";
 import { projectContract } from "@project/shared";
 import { taskContract } from "../../../../../packages/shared/src/migration/contracts";
-import type { db } from "../../db";
+import type { db } from "@project/db";
 import { type AppPrincipal, qd } from "../../quickdraw";
 
 type AppTypes = { db: typeof db; principal: AppPrincipal; contracts: typeof contracts };

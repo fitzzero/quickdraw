@@ -8,6 +8,32 @@ places of that change in an app, or makes the edit.
 
 ### Server
 
+- **One file says what a server is: its name, its data, its services and how one
+  signs in.** `defineApp(qd, { name, database, services, signIn })` from the new
+  `@fitzzero/quickdraw-core/server/app` gives an app, and `await app.start()` runs
+  it. What every app had by hand comes with the package: files with settings, every
+  setting checked and everything wrong said at once, headers, CORS, limits, the
+  sign-in's routes, `/health`, the answer for errors, traces, sessions that are
+  over, a port that opens once every service has started, and an end in the right
+  order. What only one app has stands beside that: `routes`, `problems`,
+  `allowedOrigins`, `server`, `mcp`, `logger`. `app.build({ database })` is the same
+  server without the process, for tests. An app of its own `index.ts` goes on as it
+  is; one that moves needs no `helmet`, `cors`, `cookie-parser`, `dotenv` or
+  `winston` any more. The README's "An app in one file" has all of it, and
+  `docs/deploying.md` the settings in one table.
+- **`await startMcp(() => import("./app.js"))`** serves the same app to an agent. It
+  takes stdout from everybody before the app is loaded, so an app may write what it
+  likes. `mcp` in `defineApp` says what an agent doesn't get, and which tools the app
+  adds.
+- **`createServerLogger()`** writes JSON lines with Google's `severity` in production
+  and readable ones elsewhere. An error among an entry's fields becomes its name,
+  text, code and stack, where `winston` writes `{}`. `quickdraw-stats` reads both.
+- **`validateRequest(schema, req.body, res)` and `rawBodyOf(req)`,** for an app's own
+  routes: the first answers 400 with what is wrong with each field, the second has
+  the bytes that a webhook has signed.
+- **A session store may delete what is over:** `deleteExpired(now)`, which an app of
+  `defineApp`'s calls as it starts and once an hour. `createMemorySessionStore()` has
+  it.
 - **The line to PostgreSQL comes with the package.**
   `openDatabase((options) => new PrismaClient(options))` from the new
   `@fitzzero/quickdraw-core/prisma/postgres` gives `db` (tracked), `prisma`
@@ -23,6 +49,9 @@ places of that change in an app, or makes the edit.
 
 ### Testing
 
+- **`testServer(app, { database })`** on `./testing` runs an app that `defineApp` made
+  over a test's own database: `createTestApp` with the app's services, grants and
+  `server` options, strict about development warnings.
 - **A test database in one call.** `testDatabase` on `./testing/prisma` takes the
   same function and the migrations' folder, and gives `db`, `prisma`, `setup` for
   vitest's `globalSetup` and `eachTest` for the set-up file. Each worker has a

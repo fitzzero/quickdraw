@@ -1,7 +1,7 @@
 // The README's example of extending `ctx` through `initQuickdraw({ context })`.
 
 import { initQuickdraw, type Principal } from "@fitzzero/quickdraw-core/server";
-import type { db } from "../../db";
+import type { db } from "@project/db";
 
 // #region context
 interface AppContext {

@@ -1,6 +1,6 @@
 // The README's tracked-writes examples: writes outside a method call.
 
-import { db } from "../db";
+import { db } from "@project/db";
 import { qd } from "../quickdraw";
 
 // #region run

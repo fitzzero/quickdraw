@@ -1,7 +1,7 @@
 import { socketAuth } from "@fitzzero/quickdraw-core/server/auth";
 import express, { type Express } from "express";
 import { jwtSecret, sessions } from "../../auth";
-import { db } from "../../db";
+import { db } from "@project/db";
 import { qd, type AppPrincipal } from "../../quickdraw";
 import { healthService } from "./health";
 import { taskService } from "./task";

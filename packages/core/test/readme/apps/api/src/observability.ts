@@ -1,8 +1,8 @@
 // The README's observability example.
 
-import { app } from "./index";
-import { db } from "./db";
+import { db } from "@project/db";
 import { qd } from "./quickdraw";
+import { app } from "./server";
 import { projectService } from "./services/project";
 import { taskService } from "./services/task";
 

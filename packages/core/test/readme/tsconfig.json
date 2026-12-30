@@ -8,6 +8,7 @@
       "@fitzzero/quickdraw-core/prisma": ["../../src/prisma/index.ts"],
       "@fitzzero/quickdraw-core/prisma/postgres": ["../../src/prisma/postgres/index.ts"],
       "@fitzzero/quickdraw-core/server": ["../../src/server/index.ts"],
+      "@fitzzero/quickdraw-core/server/app": ["../../src/server/app/index.ts"],
       "@fitzzero/quickdraw-core/server/auth": ["../../src/server/auth/index.ts"],
       "@fitzzero/quickdraw-core/server/express": ["../../src/server/express/index.ts"],
       "@fitzzero/quickdraw-core/server/mcp": ["../../src/server/mcp/index.ts"],
