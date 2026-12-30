@@ -4,18 +4,12 @@
 import type { Express } from "express";
 import type { Logger } from "../../contract/logger";
 import type { AllowedOrigin } from "../auth/routes/origins";
-import type { ServerOnlyOptions } from "../createServer";
-import type { PipelineOptions } from "../pipeline/settings";
 import type { Service } from "../service";
 import type { DbOf, PrincipalOf, QuickdrawTypes } from "../types";
 import type { AppDatabase, DatabaseOf, Running } from "./app";
+import type { McpDefinition } from "./mcpDefinition";
+import type { AppServerOptions } from "./serverOptions";
 import type { SignIn } from "./signIn";
-
-/** What an app may say of `createServer`'s options: all that `defineApp` doesn't fill in by itself. */
-export type AppServerOptions<T extends QuickdrawTypes = QuickdrawTypes> = Omit<
-  PipelineOptions & ServerOnlyOptions<PrincipalOf<T>>,
-  "app" | "httpServer" | "auth" | "cors" | "logger" | "tracing" | "handleSignals"
->;
 
 /**
  * A function of the database. It takes one that is written for more than a
@@ -78,6 +72,8 @@ export interface AppDefinition<
    * stays as it is.
    */
   readonly server?: AppServerOptions<T>;
+  /** What an agent gets of it, through `startMcp`. Without this, a tool for each method. */
+  readonly mcp?: McpDefinition<PrincipalOf<T>, S, DatabaseOf<D>>;
   /** Default: `createServerLogger()`. */
   readonly logger?: Logger;
 }

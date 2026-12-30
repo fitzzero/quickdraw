@@ -1,0 +1,158 @@
+// `startMcp` as an MCP client runs it: a process of its own with stdin and
+// stdout, whose app writes to stdout while it is loaded
+// (`__tests__/shelfApp.ts`).
+
+import { spawn } from "node:child_process";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it, vi } from "vitest";
+import { MCP_PROTOCOL_VERSION } from "../mcp";
+
+const PACKAGE = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
+const CHILD = resolve(PACKAGE, "src/server/app/__tests__/mcpChild.ts");
+
+/** `node --import tsx` compiles the server's sources: seconds, on a busy machine more. */
+const TIMEOUT_MS = 45_000;
+
+interface Reply {
+  readonly id: number;
+  readonly result: Readonly<Record<string, unknown>>;
+}
+
+/** An agent's client: the app's process, with `env` for all its settings. */
+function client(env: Record<string, string>) {
+  const child = spawn(process.execPath, ["--import", "tsx", CHILD], {
+    cwd: PACKAGE,
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin", NODE_ENV: "test", ...env },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (text: string) => {
+    stdout += text;
+  });
+  child.stderr.setEncoding("utf8").on("data", (text: string) => {
+    stderr += text;
+  });
+  const ended = new Promise<number | null>((done) => {
+    child.on("close", done);
+  });
+  let id = 0;
+  const lines = (): string[] => stdout.split("\n").filter((line) => line !== "");
+  const wait = <T>(check: () => T): Promise<T> =>
+    vi.waitFor(check, { timeout: TIMEOUT_MS, interval: 10 });
+  /** Asks, and gives the answer's place, for whoever closes stdin before it comes. */
+  const send = (method: string, params?: unknown): number => {
+    id += 1;
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return id;
+  };
+  const answer = (to: number): Promise<Reply["result"]> =>
+    wait(() => {
+      const replies = lines().map((line) => JSON.parse(line) as Reply);
+      const found = replies.find((reply) => reply.id === to);
+      expect(found).toBeDefined();
+      return found?.result ?? {};
+    });
+  return {
+    send,
+    answer,
+    ask: (method: string, params?: unknown) => answer(send(method, params)),
+    /** Calls a tool: its text, or its error's. */
+    async call(name: string, args: unknown = {}): Promise<unknown> {
+      const { content } = await answer(send("tools/call", { name, arguments: args }));
+      return JSON.parse((content as { text: string }[])[0]?.text ?? "") as unknown;
+    },
+    says: (text: string) => wait(() => expect(stderr).toContain(text)),
+    lines,
+    stderr: () => stderr,
+    end: () => child.stdin.end(),
+    ended,
+  };
+}
+
+describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
+  it("serves an agent of the person it acts for, and writes nothing but the protocol", async () => {
+    const agent = client({ MCP_USER_ID: "ada", BUILD_VERSION: "f00ba4" });
+    const { serverInfo, protocolVersion } = await agent.ask("initialize", {});
+    expect(serverInfo).toEqual({ name: "acme-shelf", version: "f00ba4" });
+    expect(protocolVersion).toBe(MCP_PROTOCOL_VERSION);
+
+    // Neither what the app leaves out, nor what isn't there
+    const { tools } = await agent.ask("tools/list");
+    expect((tools as { name: string }[]).map(({ name }) => name)).toEqual([
+      "shelfService_count",
+      "shelfService_reader",
+      "shelfService_lend",
+      "wait_for_book",
+      "sign_out",
+    ]);
+    expect(await agent.call("shelfService_reader")).toEqual({
+      userId: "ada",
+      kind: "agent",
+      serviceAccess: { shelfService: "Read" },
+    });
+    expect(await agent.call("shelfService_lend")).toMatchObject({ code: "FORBIDDEN" });
+    expect(await agent.call("sign_out")).toBe("development-secret-DO-NOT-USE-IN-PRODUCTION".length);
+
+    // A tool that waits hears of the end, and still answers
+    const waiting = agent.send("tools/call", {
+      name: "wait_for_book",
+      arguments: { title: "Emma" },
+    });
+    await agent.says("waiting for Emma");
+    agent.end();
+    expect(await agent.answer(waiting)).toEqual({
+      content: [{ type: "text", text: "nobody waits for Emma any more, on 3 of shelf" }],
+    });
+    expect(await agent.ended).toBe(0);
+    // Each line is an answer, or this would have thrown on the way
+    expect(agent.lines()).toHaveLength(6);
+    expect(agent.stderr()).toContain("the shelf's module loads\nand writes by hand\n");
+    // Services don't start here
+    expect(agent.stderr()).not.toContain("the shelf is up");
+  });
+
+  it("acts for nobody without MCP_USER_ID", async () => {
+    const agent = client({ LOG_LEVEL: "info" });
+    expect(await agent.call("shelfService_count")).toBe(3);
+    expect(await agent.call("shelfService_reader")).toMatchObject({ code: "UNAUTHENTICATED" });
+    agent.end();
+    expect(await agent.ended).toBe(0);
+    expect(agent.stderr()).toContain("the database is closed");
+  });
+
+  it("answers whoever has asked all and closed stdin before it was up", async () => {
+    const agent = client({ MCP_USER_ID: "bo" });
+    const asked = [
+      agent.send("tools/call", { name: "shelfService_count" }),
+      agent.send("tools/call", { name: "shelfService_reader" }),
+    ];
+    agent.end();
+    expect(await agent.ended).toBe(0);
+    const [count, reader] = await Promise.all(asked.map((id) => agent.answer(id)));
+    expect(count).toEqual({ content: [{ type: "text", text: "3" }] });
+    expect(JSON.stringify(reader)).toContain("tillService");
+  });
+
+  it("refuses by what is wrong, on stderr alone", async () => {
+    const agent = client({
+      NODE_ENV: "production",
+      SERVICE_DEFAULT_ACCESS: "shelfService:Admin",
+      DB_QUERY_TIMEOUT_MS: "20s",
+      // The server's own concern, and not one of an agent
+      SHELVES: "many",
+    });
+    expect(await agent.ended).toBe(1);
+    expect(agent.lines()).toEqual([]);
+    const messages = agent
+      .stderr()
+      .split("\n")
+      .filter((line) => line.startsWith("{"))
+      .map((line) => (JSON.parse(line) as { message: string }).message);
+    expect(messages).toEqual([
+      "SERVICE_DEFAULT_ACCESS gives every signed-in user shelfService:Admin: outside development and test the highest default is Read — refusing to start",
+      'DB_QUERY_TIMEOUT_MS is no number: "20s" — refusing to start',
+    ]);
+  });
+});

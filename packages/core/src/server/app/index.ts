@@ -2,8 +2,11 @@
 // entry that imports Express itself, so nothing else in core imports it.
 
 export { defineApp } from "./defineApp";
+export { startMcp } from "./mcp";
 export type { App, AppDatabase, BuildOptions, BuiltApp, Running } from "./app";
-export type { AppDefinition, AppServerOptions } from "./definition";
+export type { AppDefinition } from "./definition";
+export type { McpDefinition, McpRunning } from "./mcpDefinition";
+export type { AppServerOptions } from "./serverOptions";
 export type { SignIn } from "./signIn";
 export { createServerLogger } from "./logger";
 

@@ -6,12 +6,11 @@
 
 import { errorText, type Logger } from "../../contract/logger";
 import { originAllowlist } from "../auth/routes/origins";
-import { createCallLimiter } from "../express/rateLimit";
 import type { ServerTracing } from "../observability/tracing";
 import type { AnyDefined, AppDatabase, BuiltApp } from "./app";
-import type { AppServerOptions } from "./definition";
 import { createExpress, errorHandler, type IsAllowed } from "./express";
 import { Refusal } from "./problems";
+import { serverOptionsOf } from "./serverOptions";
 import {
   addressProblems,
   allowedOriginsFromEnv,
@@ -27,35 +26,6 @@ export interface AppParts {
   readonly signIn: SignIn;
   readonly logger: Logger;
   readonly tracing?: ServerTracing | undefined;
-}
-
-/** One budget for a person on all their pages, and none for an agent. */
-function rateLimitOf(given: AppServerOptions["rateLimit"]): AppServerOptions["rateLimit"] {
-  return (
-    given !== false && {
-      ...given,
-      keyBy: given?.keyBy ?? (given?.keyGenerator === undefined ? "principal" : undefined),
-      exemptKinds: given?.exemptKinds ?? ["agent"],
-    }
-  );
-}
-
-/**
- * `createServer`'s options: what the app says, and for whatever it leaves out
- * what suits most.
- */
-function serverOptionsOf(given: AppServerOptions = {}): AppServerOptions {
-  const { http, callStats } = given;
-  const stats = typeof callStats === "object" ? callStats : {};
-  return {
-    ...given,
-    rateLimit: rateLimitOf(given.rateLimit),
-    // The sockets' limit doesn't see a call over HTTP
-    http: http !== false && { ...http, rateLimit: http?.rateLimit ?? createCallLimiter() },
-    // For `quickdraw-stats`. A method beyond `top` has no line of its own
-    callStats: callStats !== false && { ...stats, top: stats.top ?? 200 },
-    stallWatchdog: given.stallWatchdog ?? true,
-  };
 }
 
 /** How many proxies to believe. Throws with everything that is wrong with the settings a server is built by. */

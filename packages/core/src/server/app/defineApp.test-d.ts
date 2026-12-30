@@ -2,6 +2,7 @@
 // app of its own services, over the database a test has to hand in.
 
 import { describe, expectTypeOf, it } from "vitest";
+import { z } from "zod";
 import * as generated from "../../../test/prisma/generated/client";
 import { testDatabase } from "../../testing/prisma";
 import { openDatabase } from "../../prisma/postgres";
@@ -9,7 +10,7 @@ import type { Tracked } from "../../prisma";
 import { db, qd, task, taskDefaults, type AppPrincipal, type FakeDb } from "../__tests__/fixtures";
 import { createMemorySessionStore } from "../auth";
 import { initQuickdraw, type Principal } from "../index";
-import { defineApp, type App, type SignIn } from "./index";
+import { defineApp, startMcp, type App, type SignIn } from "./index";
 
 const services = [qd.defineService(task, { methods: taskDefaults })] as const;
 const database = { db, close: () => Promise.resolve() };
@@ -45,8 +46,8 @@ describe("defineApp", () => {
             expectTypeOf(profile.email).toEqualTypeOf<string | null>();
             return profile.providerAccountId;
           },
-          loadPrincipal: (userId, session) => {
-            expectTypeOf(session.expiresAt).toEqualTypeOf<Date>();
+          loadPrincipal: (userId) => {
+            expectTypeOf(userId).toEqualTypeOf<string>();
             return { userId, kind: "user" };
           },
         };
@@ -64,6 +65,34 @@ describe("defineApp", () => {
         },
       },
     });
+  });
+
+  it("knows an agent's tools by the services and by their schemas", () => {
+    defineApp(qd, {
+      ...app,
+      mcp: {
+        without: ["taskService"],
+        exclude: ["taskService.rename"],
+        tools: ({ tool, database: given, dispatcher }) => [
+          tool({
+            name: "find_task",
+            description: "Finds a task.",
+            inputSchema: z.object({ title: z.string() }),
+            handler: ({ arguments: { title }, principal }) => {
+              expectTypeOf(title).toEqualTypeOf<string>();
+              expectTypeOf(principal).toEqualTypeOf<AppPrincipal | null>();
+              expectTypeOf(given).toEqualTypeOf<typeof database>();
+              return dispatcher.caller(principal).taskService.get({ id: title });
+            },
+          }),
+        ],
+        loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "agent" }),
+      },
+    });
+    // @ts-expect-error -- no such service
+    defineApp(qd, { ...app, mcp: { without: ["taksService"] } });
+    // @ts-expect-error -- no such method
+    defineApp(qd, { ...app, mcp: { exclude: ["taskService.purge"] } });
   });
 
   it("refuses a service of another app", () => {
@@ -108,6 +137,16 @@ describe("defineApp", () => {
     expectTypeOf<SignIn<{ principal: Member }>["loadPrincipal"]>().not.toEqualTypeOf<
       SignIn["loadPrincipal"]
     >();
+  });
+});
+
+describe("startMcp", () => {
+  it("takes the module that has the app", () => {
+    void startMcp(() => Promise.resolve({ app: defineApp(qd, app) }));
+    // @ts-expect-error -- the app itself was loaded already, and may have written something
+    void startMcp(defineApp(qd, app));
+    // @ts-expect-error -- a module without one
+    void startMcp(() => Promise.resolve({ server: defineApp(qd, app) }));
   });
 });
 

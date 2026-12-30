@@ -1,14 +1,15 @@
 // What an app does to its own process, and nobody else in quickdraw may do:
-// read the files with settings, take a port, hear that it has to stop, and
-// end. `start` and `startMcp` do it, and `build` never does.
+// read the files with settings, take a port or stdout, hear that it has to
+// stop, and end. `start` and `startMcp` do it, and `build` never does.
 
 import { once } from "node:events";
 import type { Server } from "node:http";
+import { Writable } from "node:stream";
 import { errorText, type Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
 import { Refusal } from "./problems";
 
-/** How long the end waits for the last lines of the log to leave. */
+/** How long the end waits for the last lines to leave. */
 const FLUSH_MS = 1_000;
 
 /**
@@ -57,9 +58,12 @@ export async function listen(server: Server, port: number): Promise<number> {
   return typeof address === "object" ? (address?.port ?? port) : port;
 }
 
-/** Ends the process once the log is out: a pipe that is full takes the rest in the background. */
-export async function exit(code: number): Promise<never> {
-  const written = [process.stdout, process.stderr].map(
+/**
+ * Ends the process once the log is out, and what was written to `others`: a
+ * pipe that is full takes the rest in the background.
+ */
+export async function exit(code: number, ...others: readonly Writable[]): Promise<never> {
+  const written = [process.stdout, process.stderr, ...others].map(
     (stream) =>
       new Promise((resolve) => {
         stream.write("", resolve);
@@ -105,4 +109,22 @@ export async function endAll(
     }
   }
   return isClean;
+}
+
+/**
+ * Takes stdout from everybody: what they write goes to stderr from now on.
+ * The stream it gives back leads to where stdout did.
+ */
+export function takeStdout(): Writable {
+  const { stdout, stderr } = process;
+  const write = stdout.write.bind(stdout) as (text: string, done: () => void) => unknown;
+  stdout.write = stderr.write.bind(stderr) as typeof stdout.write;
+  // A client that is gone fails the stream below too, and that's where the session hears of it
+  stdout.on("error", () => undefined);
+  return new Writable({
+    decodeStrings: false,
+    write: (text: string, _encoding, done) => {
+      write(text, done);
+    },
+  });
 }

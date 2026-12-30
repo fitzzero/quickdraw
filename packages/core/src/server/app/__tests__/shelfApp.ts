@@ -4,7 +4,7 @@
 // test reads there what came after what.
 
 import { z } from "zod";
-import { defineContract, query } from "../../../index";
+import { defineContract, mutation, query } from "../../../index";
 import { createMemorySessionStore } from "../../auth";
 import { initQuickdraw } from "../../index";
 import { tick } from "../../__tests__/fixtures";
@@ -12,14 +12,38 @@ import { createServerLogger, defineApp, type SignIn } from "../index";
 
 const logger = createServerLogger();
 
+// oxlint-disable-next-line no-console -- an app's modules may write what they like as they load
+console.log("the shelf's module loads");
+process.stdout.write("and writes by hand\n");
+
+const nothing = z.object({});
+
 const shelf = defineContract("shelfService", {
-  methods: { count: query({ input: z.object({}), output: z.number() }) },
+  methods: {
+    count: query({ input: nothing, output: z.number() }),
+    reader: query({ input: nothing, output: z.unknown() }),
+    burn: mutation({ input: nothing, output: z.literal(true) }),
+    lend: mutation({ input: nothing, output: z.literal(true) }),
+  },
+});
+const till = defineContract("tillService", {
+  methods: { open: mutation({ input: nothing, output: z.literal(true) }) },
 });
 
 const qd = initQuickdraw<{ db: { readonly label: string } }>();
 
+const tillService = qd.defineService(till, {
+  methods: { open: { access: "authenticated", handler: () => true } },
+});
+
 const shelfService = qd.defineService(shelf, {
-  methods: { count: { access: "public", handler: () => 3 } },
+  methods: {
+    count: { access: "public", handler: () => 3 },
+    reader: { access: "authenticated", handler: ({ ctx }) => ctx.principal },
+    burn: { access: "authenticated", handler: () => true },
+    // Only a person does
+    lend: { access: "authenticated", kinds: ["user"], handler: () => true },
+  },
   onStart: async () => {
     if (process.env.SHELF_START === "fails") {
       throw new Error("the shelf is broken");
@@ -56,7 +80,7 @@ const signIn = (): SignIn => {
       },
     },
     onLogin: (profile) => profile.providerAccountId,
-    grants: () => ({}),
+    grants: (userId) => ({ [userId === "ada" ? "shelfService" : "tillService"]: "Read" }),
     demoUsers: () => Promise.resolve([{ id: "ada", email: "ada@example.com", name: "Ada" }]),
   };
 };
@@ -75,12 +99,41 @@ export const app = defineApp(qd, {
     problem: (env = process.env) =>
       env.DB_QUERY_TIMEOUT_MS === "20s" ? 'DB_QUERY_TIMEOUT_MS is no number: "20s"' : null,
   },
-  services: [shelfService],
+  services: [shelfService, tillService],
   signIn,
   envFiles: [
     new URL(process.env.FIRST_FILE ?? "file:///none"),
     new URL(process.env.SECOND_FILE ?? "file:///none"),
   ],
   problems: [(env) => (env.SHELVES === "many" ? "SHELVES must be a number" : null)],
+  mcp: {
+    without: ["tillService"],
+    exclude: ["shelfService.burn"],
+    tools: ({ dispatcher, database, ends, keys, tool }) => [
+      tool({
+        name: "wait_for_book",
+        description: "Waits until somebody brings a book back.",
+        access: "public",
+        inputSchema: z.object({ title: z.string() }),
+        handler: async ({ arguments: { title } }) => {
+          logger.warn(`waiting for ${title}`);
+          await new Promise((resolve) => {
+            ends.addEventListener("abort", resolve);
+          });
+          const count = await dispatcher.caller(null).shelfService.count({});
+          return `nobody waits for ${title} any more, on ${count} of ${database.db.label}`;
+        },
+      }),
+      {
+        name: "sign_out",
+        description: "Ends every session.",
+        inputSchema: z.object({}),
+        handler: async ({ principal }) => {
+          await keys.sessions.revokeAll(principal?.userId ?? "");
+          return keys.jwtSecret.length;
+        },
+      },
+    ],
+  },
   logger,
 });

@@ -18,7 +18,6 @@ import {
   type MockOAuthUser,
   type OAuthSignInProvider,
   type OptionalClientOptions,
-  type PrincipalLoader,
   type SessionKeys,
   type SessionStore,
 } from "../auth";
@@ -76,15 +75,18 @@ interface SignedIn {
   readonly kind: "user";
 }
 
+/** Who somebody is once signed in, or `null` to refuse them. */
+type PrincipalOfUser<P extends Principal> = (userId: string) => MaybePromise<P | null>;
+
 /** `loadPrincipal`, which an app has to give when its principal is more than {@link SignedIn}. */
 type LoadPrincipal<P extends Principal> = SignedIn extends P
   ? {
       /** Who somebody is once signed in, or `null` to refuse them. Default: `{ userId, kind: "user" }`. */
-      readonly loadPrincipal?: PrincipalLoader<P>;
+      readonly loadPrincipal?: PrincipalOfUser<P>;
     }
   : {
       /** Who somebody is once signed in, or `null` to refuse them. */
-      readonly loadPrincipal: PrincipalLoader<P>;
+      readonly loadPrincipal: PrincipalOfUser<P>;
     };
 
 /**
@@ -196,7 +198,9 @@ export function openSignIn(
         ...keys,
         allowedOrigins,
         ...(byIdAlone && devCredentials !== undefined && { devCredentials }),
-        ...(loadPrincipal !== undefined && { loadPrincipal }),
+        ...(loadPrincipal !== undefined && {
+          loadPrincipal: (userId: string) => loadPrincipal(userId),
+        }),
       }),
       loadServiceAccess: signIn.grants,
       serviceAccessSource: grantsSourceOf(signIn),
