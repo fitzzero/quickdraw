@@ -101,7 +101,7 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsup",
+    "build": "tsup && cp scripts/page.d.ts dist/page.d.ts",
     "dev": "tsup --watch",
     "typecheck": "tsgo --noEmit && tsgo --noEmit -p test/readme",
     "lint": "oxlint -c ../../.oxlintrc.json src test",

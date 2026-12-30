@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "tsup";
 
 // One entry per export in package.json. `splitting` puts code that several
@@ -39,7 +39,7 @@ const named = {
 
 /**
  * Entries whose declarations nobody has to make: the root's file for a page has those of `index`, `./page` takes its own
- * from there too (`PAGE_TYPES`), and nobody can import the bins (`bin` in package.json).
+ * from there too (`scripts/page.d.ts`, which `bun run build` copies), and nobody can import the bins (`bin` in package.json).
  */
 const untyped = {
   "index.browser": "src/index.browser.ts",
@@ -56,12 +56,6 @@ const parts = [
   ...readFileSync("src/client/core.ts", "utf8").matchAll(/ from "\.\/(?<name>.+)";/gu),
 ].map(({ groups }) => `client/${groups?.name}`);
 
-/** Only `forPages` writes an import of `./page`, and into JavaScript. These are for whoever looks at the package. */
-const PAGE_TYPES = `export { admin, crud, defineContract, listOf, mutation, nullable, query, search, sharing, via } from "./index.js";
-export declare const notHere: unknown;
-export declare const refuse: unknown;
-`;
-
 export default defineConfig({
   entry: {
     ...Object.fromEntries(parts.map((name) => [name, `src/${name}.ts`])),
@@ -74,7 +68,4 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   splitting: true,
-  onSuccess: async () => {
-    writeFileSync("dist/page.d.ts", PAGE_TYPES);
-  },
 });
