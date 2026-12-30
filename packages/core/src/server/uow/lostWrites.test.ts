@@ -930,6 +930,8 @@ describe("a write that takes nothing from anybody", () => {
       ["another number", 2, 3],
       ["another long number", 9007199254740992n, 9007199254740993n],
       ["another text", "2", "2.0"],
+      ["false for true", false, true],
+      ["true for false", true, false],
       ["something", null, "x"],
     ])("aren't there when the row holds something else: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));

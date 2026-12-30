@@ -268,7 +268,8 @@ function isGiven(now: unknown, value: unknown): boolean | undefined {
   if (isDeepStrictEqual(now, value)) {
     return true;
   }
-  if (now === null || now === undefined || value === null) {
+  // `true` and `false` have one spelling, and no column keeps less of them.
+  if (now === null || now === undefined || value === null || typeof now === "boolean") {
     return false;
   }
   if (typeof now === "string" && typeof value === "string") {
