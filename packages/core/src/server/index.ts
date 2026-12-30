@@ -72,11 +72,15 @@ export type {
   ContextAccess,
   ContextRooms,
   ContextServices,
+  DisconnectUserHandler,
   HandlerArgs,
   HandlerContext,
   RunContext,
   RunOptions,
+  ServiceStart,
+  ServiceStop,
   TouchOptions,
+  UserDisconnect,
 } from "./context";
 
 // Presence, streams, channels and typed room events (RFC 0003 section 12.5):

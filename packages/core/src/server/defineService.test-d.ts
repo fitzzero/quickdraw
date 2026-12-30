@@ -25,7 +25,9 @@ import {
   type PrincipalKindOf,
   type QuickdrawTypes,
   type RowLevels,
+  type RunContext,
   type Service,
+  type UserDisconnect,
 } from "./index";
 
 const taskSchema = z.object({
@@ -885,5 +887,59 @@ describe("a method's claims", () => {
         },
       },
     });
+  });
+});
+
+describe("onStart and onDisconnectUser", () => {
+  const methods = {
+    get: {
+      access: "authenticated",
+      handler: ({ input }: { input: { id: string } }) => ({ id: input.id, name: "" }),
+    },
+  } as const;
+
+  test("a start gets the app's database and a run context, and may give back its end", () => {
+    qd.defineService(project, {
+      methods,
+      onStart: ({ db, ctx }) => {
+        expectTypeOf(db).toEqualTypeOf<Db>();
+        expectTypeOf(ctx).toEqualTypeOf<RunContext>();
+        return () => undefined;
+      },
+    });
+    qd.defineService(project, { methods, onStart: () => undefined });
+    qd.defineService(project, {
+      methods,
+      onStart: async () => {
+        await Promise.resolve();
+        return async () => {
+          await Promise.resolve();
+        };
+      },
+    });
+    qd.defineService(project, {
+      methods,
+      // @ts-expect-error -- it gives back a function, or nothing
+      onStart: () => ({ close: () => undefined }),
+    });
+  });
+
+  test("a disconnect says whose pages ended, and which", () => {
+    qd.defineService(project, {
+      methods,
+      onDisconnectUser: (gone, ctx) => {
+        expectTypeOf(gone).toEqualTypeOf<UserDisconnect>();
+        expectTypeOf(gone.sessionId).toEqualTypeOf<string | undefined>();
+        expectTypeOf(ctx).toEqualTypeOf<RunContext>();
+      },
+    });
+    expectTypeOf(qd.disconnectUser("u1", { sessionId: "s1", reason: "left" })).toBeNumber();
+  });
+
+  test("a server says when its services have started", () => {
+    const service = qd.defineService(project, { methods });
+    expectTypeOf<ReturnType<typeof qd.createServer<[typeof service]>>["ready"]>().toEqualTypeOf<
+      Promise<void>
+    >();
   });
 });

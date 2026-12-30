@@ -41,6 +41,7 @@ import {
 } from "../../src/server/emit/__tests__/live";
 import { z } from "zod";
 import { defineContract } from "../../src/contract/defineContract";
+import { query } from "../../src/contract/methods";
 import {
   initQuickdraw,
   setupRedisAdapter,
@@ -291,6 +292,32 @@ describe("the other node", () => {
     expect(app.server.access.disconnectUser(board.bo, { reason: "logout everywhere" })).toBe(1);
     expect(await gone).toEqual(["io server disconnect", "io server disconnect"]);
     expect(other.socket.connected).toBe(true);
+  });
+
+  it("starts a service on every node, and tells it there of a user who is thrown out", async () => {
+    const starts = vi.fn(() => undefined);
+    const heard: unknown[] = [];
+    const nodeQd = initQuickdraw<{ principal: Principal }>();
+    const service = nodeQd.defineService(
+      defineContract("heldService", {
+        methods: { ping: query({ input: z.undefined(), output: z.string() }) },
+      }),
+      {
+        methods: { ping: { access: "public", handler: () => "pong" } },
+        onStart: starts,
+        onDisconnectUser: (gone) => {
+          heard.push(gone);
+        },
+      },
+    );
+    const app = await createTestApp({ services: [service], db: h.db });
+    apps.push(app as unknown as TestApp);
+    expect(starts).toHaveBeenCalledTimes(2);
+    // Nobody has a page: both nodes hear of it all the same.
+    const gone = { userId: board.bo, sessionId: "s1", reason: "logout everywhere" };
+    const { userId, ...options } = gone;
+    expect(app.server.access.disconnectUser(userId, options)).toBe(0);
+    await vi.waitFor(() => expect(heard).toEqual([gone, gone]));
   });
 
   it("removes a row touched as removed from the scopes subscribed on both nodes", async () => {

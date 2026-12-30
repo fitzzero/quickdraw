@@ -8,7 +8,7 @@ import type { StandardSchemaV1 } from "../contract/standardSchema";
 import type { Version } from "../protocol/envelope";
 import type { AccessForm, AnyAccessPolicy, ClaimsCheck, WatchAccess } from "./access/types";
 import type { ServiceCollection } from "./collections/define";
-import type { AnyContext, ContextExtender } from "./context";
+import type { AnyContext, ContextExtender, DisconnectUserHandler, ServiceStart } from "./context";
 import type { ProjectedOutput, Projection } from "./emit/projection";
 import type {
   HostLeaveHandler,
@@ -177,6 +177,10 @@ export interface Service<
   readonly onRoomLeave: RoomLeaveHandler | undefined;
   /** The service's own `onHostLeave`: `createServer` runs it, beside the server's own, when a room's host leaves. */
   readonly onHostLeave?: HostLeaveHandler | undefined;
+  /** The service's own `onStart`: `createServer` runs it once, and `close()` what it gives back. A dispatcher never does. */
+  readonly onStart?: ServiceStart | undefined;
+  /** The service's own `onDisconnectUser`: `createServer` runs it whenever a user's sockets are ended, on every node. */
+  readonly onDisconnectUser?: DisconnectUserHandler | undefined;
   /** Type-only: the app types the service was defined with. Never set. */
   readonly "~types"?: T;
 }

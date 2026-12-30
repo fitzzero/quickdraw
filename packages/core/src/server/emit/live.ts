@@ -26,7 +26,7 @@ import { createPeerLinks, type PeerLinks } from "../realtime/peers";
 import { createTopics } from "../topics";
 import { createEntitySinks } from "./entitySink";
 import { entitySubscriptions } from "./extension";
-import { createHub, drain, type AdapterProbe, type Hub, type HubOptions } from "./hub";
+import { createHub, drain, track, type AdapterProbe, type Hub, type HubOptions } from "./hub";
 import { createRevocation, listenForChanges } from "./revocation";
 import { createVersionSource } from "./versions";
 
@@ -98,6 +98,8 @@ export interface Live {
   resetCollection(contract: AnyContract, collection: string, scope: string): void;
   /** Resolves once the work the live data started for sockets' events has settled: a server's `close()`. */
   drain(): Promise<void>;
+  /** Makes `drain` wait for `work` too: what a service does once a user was disconnected. */
+  track(work: Promise<unknown>): void;
   /** The sockets in a room of the attached server, for the kits (`KitRuntime.occupancy`). */
   readonly occupancy: Realtime["occupancy"];
 }
@@ -167,6 +169,9 @@ export function createLive(
     },
     occupancy: realtime.occupancy,
     drain: () => drain(hub),
+    track: (work: Promise<unknown>) => {
+      track(hub, work);
+    },
   });
 }
 

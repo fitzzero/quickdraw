@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Server
+
+- **A service opens and closes what it holds in memory by itself.** `onStart` in
+  `defineService` runs once in each server, also in each `createTestApp`, before
+  anybody can reach it, and may give back a function that ends what it opened.
+  `server.close()` calls that first, while the pages are still connected, and
+  waits for it within `shutdownTimeoutMs`. So a board, a game or a timer is no
+  longer opened and stored by hand wherever a server starts. `createDispatcher`
+  never runs it.
+- **`await server.ready`** before `listen`: every service has started, or it says
+  which one couldn't. Until then sockets and HTTP calls wait. Without an
+  `onStart` it is done at once.
+- **`qd.disconnectUser(userId, { sessionId?, reason? })`** ends a user's open
+  pages from any service, as `server.access.disconnectUser` does. Each service
+  hears of both in its own `onDisconnectUser`, on every server behind a Valkey.
+- **A request that hangs no longer holds `server.close()`** when it came in just as
+  `shutdownTimeoutMs` was up: the server stops listening at that moment.
+
 ## [5.5.0] - 2026-12-30
 
 ### Behavior changes

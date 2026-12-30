@@ -75,6 +75,9 @@ await app.close();
   query's `where` (`{ event: "qd:presence", where: ({ data }) => ... }`).
 - The app's dispatcher becomes current for the services' `qd`, so
   `qd.run`, `qd.stream(...).push` and `qd.presence` reach it.
+- Each app runs the services' `onStart` before `createTestApp` resolves, and
+  `app.close()` ends what they opened: a test opens and stores nothing by hand.
+  A service that cannot start rejects `createTestApp`, which names it.
 - `db` is the tracked client over a test database, made exactly as in
   production (`trackPrisma(new PrismaClient({ adapter }))`). The
   `./testing/prisma` helpers give each worker a database:
