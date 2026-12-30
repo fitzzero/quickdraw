@@ -69,6 +69,26 @@ and keeps it with "Retry" when the server refuses it. Code that already owns
 a TanStack `QueryClient` keeps `liveDataOf(connection, queryClient)` from
 `./client`, still without React; one connection takes one or the other.
 
+### Pages that only load what they use
+
+An app with more than one page loads on each page the functions of
+`./client/core` that this page uses, and none that only another page uses.
+With Vite, webpack and Next.js there is nothing to write. With esbuild, one
+line in the build does it:
+
+```ts
+import { forPages } from "@fitzzero/quickdraw-core/bundler";
+
+await build({ entryPoints, splitting: true, plugins: [forPages.esbuild()] });
+```
+
+Without that line the app works too, and each page loads what all pages
+together use. An app with one page has nothing to write. The plugin reads the
+names in each `import { ... }` from `./client` or `./client/core`. An
+`import * as` takes all of the entry, so that page is larger. Code for
+showing a change before the server answers comes with `mutationOf`: a page
+that only shows data doesn't load it.
+
 A React server component calls over HTTP instead, with
 `createServerCaller(contracts, { url, headers })` from
 `@fitzzero/quickdraw-core/utils`. The README's "Server components and other
