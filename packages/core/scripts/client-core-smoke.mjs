@@ -15,9 +15,9 @@
 // the `createServerCaller` it re-exports from `./utils`; then, through a live
 // store (`liveStoreOf`), the stream's seed (`holdStream`), a held query
 // (`holdQuery`), what comes back from a room for a message (`holdJoin`,
-// `channelOf` and `onEvent`), and a mutation (`mutationOf`). Its connection
-// closed, the script must end by itself: the edit the mutation showed at once
-// would wait 10 s for the server's own copy.
+// `channelOf` and `onEvent`), a mutation (`mutationOf`), and an input that
+// saves (`editsOf`). Its connection closed, the script must end by itself: the
+// edit the mutation showed at once would wait 10 s for the server's own copy.
 
 import "./refuse-react.mjs";
 import assert from "node:assert/strict";
@@ -151,6 +151,19 @@ try {
       id: "n1",
       title: "Renamed",
     });
+    const edits = core.editsOf(live, { contract: notes, method: "rename" });
+    const title = () => edits.current().of({ id: "n1", title: "Renamed" }).text("title");
+    await new Promise((resolve) => {
+      const stop = edits.subscribe(({ is }) => {
+        if (is === "saved") {
+          stop();
+          resolve();
+        }
+      });
+      title().onType("Typed");
+      assert.equal(title().value, "Typed");
+      title().onEnter();
+    });
   } finally {
     connection.close();
   }
@@ -164,5 +177,5 @@ process.once("exit", () => {
   assert.ok(performance.now() - closedAt < 5000, "the script ran on after its connection closed");
 });
 console.log(
-  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, and holds its stream, a query and a room and sends a mutation in a live store, with React and TanStack Query refused`,
+  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, holds its stream, a query and a room, sends a mutation and saves an input in a live store, with React and TanStack Query refused`,
 );

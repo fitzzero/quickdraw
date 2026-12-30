@@ -2,7 +2,7 @@
 //
 //   node packages/core/scripts/page-size.mjs
 //
-// It bundles nine small pages with esbuild, as an app would: eight of one app, each with other functions of
+// It bundles ten small pages with esbuild, as an app would: nine of one app, each with other functions of
 // `./client/core`, and the React client. It adds up what each page loads before it runs, compressed with gzip, and fails
 // when one is over its limit. Then it adds all contracts of the README's app to a page, which have every kit: once as
 // `forPages` cuts them, and once in an app that does nothing about them, without zod. A limit is a little above what the page needs today: whoever goes over it looks at what came
@@ -25,6 +25,7 @@ const PAGES = {
   list: [["holdCollection", "callData"], 39_500],
   feed: [["holdStream", "callData"], 38_000],
   writes: [["holdCollection", "mutationOf"], 43_500],
+  form: [["holdEntity", "editsOf"], 49_000],
   asks: [["holdQuery"], 41_000],
   room: [["holdJoin", "channelOf", "onEvent", "holdPresence"], 39_500],
   host: [["defineHost", "hostOf", "onHostChange", "createPeerLink"], 46_000],
@@ -35,8 +36,13 @@ const REACT = [["createQuickdrawClient", "QuickdrawProvider"], 50_000];
 const CONTRACTS = "test/readme/packages/shared/src";
 const CUT = 2_200;
 const WHOLE = 3_500;
-/** Words that only stand in the code of one function: no other page may load it. */
-const ONLY = { patchEntity: "writes", RTCPeerConnection: "host", "holdQuery:": "asks" };
+/** Words that only stand in the code of some functions, and the pages that use those: no other page may load it. */
+const ONLY = {
+  patchEntity: ["writes", "form"],
+  "Not a number": ["form"],
+  RTCPeerConnection: ["host"],
+  "holdQuery:": ["asks"],
+};
 
 const gzipped = (contents) => gzipSync(contents, { level: 9 }).length;
 
@@ -132,10 +138,10 @@ for (const { name, bytes, text } of made) {
   if (bytes > limit) {
     problems.push(`${name} is ${bytes - limit} bytes over its limit`);
   }
-  for (const [word, page] of name === "react" ? [] : Object.entries(ONLY)) {
-    if (text.includes(word) !== (page === name)) {
+  for (const [word, pages] of name === "react" ? [] : Object.entries(ONLY)) {
+    if (text.includes(word) !== pages.includes(name)) {
       problems.push(
-        `${name} ${page === name ? "has no" : "has"} "${word}", which only ${page} uses`,
+        `${name} ${pages.includes(name) ? "has no" : "has"} "${word}", which only ${pages.join(" and ")} uses`,
       );
     }
   }
