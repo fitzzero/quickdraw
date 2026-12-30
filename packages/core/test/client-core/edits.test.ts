@@ -24,6 +24,16 @@ type Thing = EntityOf<typeof thingContract>;
 const steps = <T>(all: readonly T[]): T[] =>
   all.filter((one, at) => at === 0 || one !== all[at - 1]);
 
+/** Waits until `edits` says `stands`. It gives up before the test does, so a failure says what it was. */
+async function untilIs(
+  edits: { current(): { readonly is: core.Stands } },
+  stands: core.Stands,
+): Promise<void> {
+  await vi.waitFor(() => {
+    expect(edits.current().is).toBe(stands);
+  }, 4000);
+}
+
 /** T1 as the server has it. */
 async function stored(id = e2e.board().t1) {
   return await e2e.prisma().task.findUnique({ where: { id } });
@@ -71,11 +81,7 @@ async function titlePage(app: App, userId: string, live = lives.as(app, userId))
       title().onType?.(text);
       title().onEnter?.();
     },
-    is: async (stands: core.Stands): Promise<void> => {
-      await vi.waitFor(() => {
-        expect(edits.current().is).toBe(stands);
-      }, 5000);
-    },
+    is: (stands: core.Stands) => untilIs(edits, stands),
     leave: (): void => {
       leave();
       row.release();
@@ -103,11 +109,7 @@ async function thingPage<T>(live: core.LiveStore, edits: core.LiveEdits<T>, id =
     /** What one field of the row was, step by step. */
     saw: <K extends keyof Thing>(field: K) => steps(seen.map((row) => row[field])),
     leave,
-    is: async (stands: core.Stands): Promise<void> => {
-      await vi.waitFor(() => {
-        expect(edits.current().is).toBe(stands);
-      }, 5000);
-    },
+    is: (stands: core.Stands) => untilIs(edits, stands),
   };
 }
 
@@ -338,7 +340,8 @@ describe("without a line", () => {
   });
 
   it("a switch that waits longer for its hello than a call may stays as it was pressed, and goes then", async () => {
-    const { app, live, calls } = await startThings({ timeoutMs: 200 });
+    // As long as the answer may take, too, once the call goes
+    const { app, live, calls } = await startThings({ timeoutMs: 1000 });
     const edits = core.editsOf(live, { contract: thingContract, method: "update" });
     const page = await thingPage(live, edits);
     const letIn = holdHellos(live.connection.socket);

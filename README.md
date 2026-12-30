@@ -2412,7 +2412,8 @@ export function showTask(live: LiveStore, id: string, form: HTMLElement) {
     const [typed, chosen] = [its().text("title"), its().choice("status")];
     // setting a value moves the caret, so only another one is set
     if (title.value !== typed.value) title.value = typed.value;
-    title.disabled = typed.onType === null; // the row isn't there yet
+    // nobody can use them while the row isn't there yet
+    title.disabled = typed.onType === null;
     status.value = chosen.value ?? "";
     status.disabled = chosen.onChoose === null;
     // the server's sentence, or "saving", "saved" or "waiting"
@@ -2430,7 +2431,8 @@ export function showTask(live: LiveStore, id: string, form: HTMLElement) {
   // called at once with each letter, so the title never goes back to an older one
   const stop = edits.subscribe(draw);
   return () => {
-    stop(); // sends what is typed and not saved yet
+    // sends what is typed and not saved yet
+    stop();
     row.release();
   };
 }
