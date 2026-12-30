@@ -1247,15 +1247,74 @@ describe("a write that takes nothing from anybody", () => {
       other?.known();
     });
 
-    it("leaves it open whether a deleted row is gone", async () => {
-      const { store, events, log, known } = lost(task(byRole, { op: "delete" }));
-      store.put("task", { id: "u1", role: "Read" });
-      store.put("task", { id: "u2", role: "Read" });
+    const isSameWord = (held: unknown, wanted: unknown): boolean =>
+      String(held).toLowerCase() === String(wanted).toLowerCase();
+
+    it.each([
+      ["alone", 1],
+      ["among others", 2],
+    ])("nor is it one for the row that is spelled the same: %s", async (_name, count) => {
+      const { store, events, lose, known } = lost(rename);
+      const other = count === 1 ? undefined : lose(renamed);
+      store.isSame = isSameWord;
+      store.put("task", { id: "u1", role: "Read", title: "New" });
+      store.put("task", { id: "u2", role: "READ", title: "New" });
       await pass(3_000);
-      expect(events).toEqual(['0s told: delete ?{"role":1}']);
-      // It isn't taken for stored: that would have been the end of it.
-      expect(log().at(-1)?.message).not.toContain("Nothing is in doubt any more");
+      expect(events).toEqual([]);
       known();
+      other?.known();
+    });
+
+    it("is one for that row when upper and lower case count", async () => {
+      const { store, events, lose } = lost(rename);
+      lose(task(nameOfKey({ role: "READ" }) ?? "", {}, { values: { title: "New" } }));
+      store.put("task", { id: "u1", role: "Read", title: "New" });
+      store.put("task", { id: "u2", role: "READ", title: "New" });
+      await pass(MINUTE);
+      expect(events).toEqual(["0s told: update u1", "0s told: update u2"]);
+    });
+
+    describe("leaves it open whether a deleted row is gone", () => {
+      const gone = 'told: delete ?{"role":1}';
+      const over = "Nothing is in doubt any more";
+
+      it.each([
+        ["two are spelled the same", ["Read", "Read"], isSameWord],
+        ["two are spelled in two ways", ["Read", "READ"], isSameWord],
+        [
+          "one only looks the same to the database",
+          ["Réad"],
+          (held: unknown, wanted: unknown) => isSameWord(String(held).replace("é", "e"), wanted),
+        ],
+      ] as const)("and tells it twice: %s", async (_name, roles, isSame) => {
+        const { store, events, log } = lost(task(byRole, { op: "delete" }));
+        store.isSame = isSame;
+        for (const [index, role] of roles.entries()) {
+          store.put("task", { id: `u${index}`, role });
+        }
+        await pass(29_000);
+        expect(events).toEqual([`0s ${gone}`]);
+        // It isn't taken for stored: that would have been the end of it.
+        expect(log().filter(({ message }) => message.includes(over))).toEqual([]);
+        await pass(10 * MINUTE);
+        expect(events).toEqual([`0s ${gone}`, `30s ${gone}`]);
+        const ends = log().filter(({ message }) => message.includes(over));
+        expect(ends.map(({ message }) => message)).toEqual([expect.stringContaining("found 0")]);
+        expect(vi.getTimerCount()).toBe(0);
+      });
+
+      it("until none is there any more", async () => {
+        const { store, events, log } = lost(task(byRole, { op: "delete" }));
+        store.put("task", { id: "u1", role: "Read" });
+        store.put("task", { id: "u2", role: "Read" });
+        await pass(10_000);
+        store.remove("task", "u1");
+        store.remove("task", "u2");
+        await pass(10 * MINUTE);
+        expect(events).toEqual([`0s ${gone}`, `30s ${gone}`]);
+        expect(log().at(-1)?.message).toContain("found 1 stored");
+        expect(vi.getTimerCount()).toBe(0);
+      });
     });
   });
 
