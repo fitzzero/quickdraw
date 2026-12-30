@@ -14,7 +14,7 @@ import { createDevWarnings, type DevWarning } from "../devWarnings";
 import { modelKey } from "../storage";
 import type { MaybePromise, Principal, ServiceGrants } from "../types";
 import type { FlushSink } from "../uow/flushSink";
-import { ANY_FIELD } from "../uow/types";
+import { ANY_FIELD, hasId } from "../uow/types";
 import type { HttpCredentialSource } from "./body";
 
 export type { HttpCredentialSource, ServiceGrants };
@@ -368,7 +368,8 @@ export function createGrantsSink<P extends Principal>(
   return Object.freeze({
     async flush(writes): Promise<void> {
       const users = new Set<string>();
-      for (const write of writes) {
+      // Without an id nobody knows whose they were.
+      for (const write of writes.filter(hasId)) {
         const sets = write.fields.includes(source.column) || write.fields.includes(ANY_FIELD);
         if (modelKey(write.model) === model && (write.op !== "update" || sets)) {
           users.add(write.id);

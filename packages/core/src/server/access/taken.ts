@@ -24,8 +24,8 @@
 // leaves them reading, so what isn't known counts as less.
 
 import { modelKey } from "../storage";
-import { isNew, keyInName, rowKey } from "../uow/records";
-import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { isNew, rowKey } from "../uow/records";
+import { ANY_FIELD, hasId, type WriteRecord } from "../uow/types";
 import type { Binding } from "./bindings";
 import type { AccessCache } from "./cache";
 import {
@@ -154,12 +154,13 @@ function createLossById(
   bindings: ReadonlyMap<string, Binding>,
   source: GrantsSource | undefined,
 ): (write: WriteRecord) => Loss[] {
-  return ({ model, id, op, fields }) => {
-    const key = modelKey(model);
-    // A delete by another key: nobody knows whose row it was.
-    if (keyInName(id) !== undefined) {
+  return (write) => {
+    // Nobody knows whose row it was.
+    if (!hasId(write)) {
       return [];
     }
+    const { model, id, op, fields } = write;
+    const key = modelKey(model);
     const losses: Loss[] = [];
     if (source !== undefined && modelKey(source.model) === key) {
       const { column } = source;

@@ -24,6 +24,9 @@
 // second still counts when it comes. Nobody but the people named connects anew:
 // a thousand pages at once would hit a database that has just come back.
 //
+// When the row can't be read at all, no look will ever say more, so nobody looks
+// again. The people named connect anew once, and the log has an error.
+//
 // The log says when nobody knows about a write, and when that's over: two lines
 // for an outage, however many writes it has lost.
 
@@ -95,18 +98,23 @@ interface Lost extends InDoubt {
 /** How a doubt ends: a look found the write, its answer came after all, or nobody knows to this day. */
 type End = "stored" | "answered" | "unknown";
 
+/** What has made a write, for the log. */
+function writerIn({ service, method }: FlushOrigin): string {
+  return service === undefined ? "a write outside any call" : `${service}.${method}`;
+}
+
 /** The two lines in the log: nobody knows about a write, and that is over. */
 function createReport(logger: Logger) {
   const category = "quickdraw.writes";
   let ends: End[] = [];
   let lost = 0;
   return {
-    begins({ service, method, requestId }: FlushOrigin): void {
+    begins(origin: FlushOrigin): void {
+      const { service, method, requestId } = origin;
       lost += 1;
       if (lost === 1) {
-        const writer = service === undefined ? "a write outside any call" : `${service}.${method}`;
         logger.warn(
-          `The database gave no answer to ${writer}, which may take something from somebody. ` +
+          `The database gave no answer to ${writerIn(origin)}, which may take something from somebody. ` +
             "The server looks whether it's stored, and logs when that is known of every such write " +
             '(docs/deploying.md, "When the database goes silent")',
           { category, service, method, requestId },
@@ -173,19 +181,30 @@ function createDoubts(parts: LostWritesParts) {
       report.ended(how, open.size);
     }
   };
+  /** Nobody has answered: the people named don't wait for it. Once is enough, until somebody does. */
+  const silent = (lost: Lost): void => {
+    if (open.has(lost) && !lost.isLetGo) {
+      lost.isLetGo = true;
+      letGo(parts, lost);
+    }
+  };
+  /** No look will ever say more. The people named ask once what they may read. */
+  const giveUp = (lost: Lost, error: unknown): void => {
+    const { service, method, requestId } = lost.origin;
+    parts.logger.error(
+      `Nobody can find out whether ${writerIn(lost.origin)} is stored, because its row can't be read`,
+      { category: "quickdraw.writes", service, method, requestId, error: errorText(error) },
+    );
+    silent(lost);
+    end(lost, "unknown");
+  };
   return {
     open,
     end,
+    silent,
     add(lost: Lost): void {
       open.add(lost);
       report.begins(lost.origin);
-    },
-    /** Nobody has answered: the people named don't wait for it. Once is enough, until somebody does. */
-    silent(lost: Lost): void {
-      if (open.has(lost) && !lost.isLetGo) {
-        lost.isLetGo = true;
-        letGo(parts, lost);
-      }
     },
     /**
      * Takes in what a look has found, and gives back what there is to tell, in
@@ -196,8 +215,11 @@ function createDoubts(parts: LostWritesParts) {
       const now = performance.now();
       const telling: (() => Promise<void>)[] = [];
       for (const lost of open) {
-        const { finding, values, news } = found.get(lost) ?? {};
-        if (finding === undefined) {
+        const { finding, values, news, error } = found.get(lost) ?? {};
+        if (finding === "unreadable") {
+          giveUp(lost, error);
+        }
+        if (finding === undefined || finding === "unreadable") {
           continue;
         }
         clearTimeout(lost.timer);

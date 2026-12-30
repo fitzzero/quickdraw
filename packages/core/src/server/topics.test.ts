@@ -200,6 +200,25 @@ describe("qd:changed", () => {
     expect(inTopic(app, "service")).toBe(1);
   });
 
+  it("is sent for a row that is gone when nobody knows its id: to whoever may have had it", async () => {
+    const { app } = await start({ watchAccess: "authenticated" });
+    const { connection, scopes } = await connect(app, as(board.ada));
+    await watch(connection, `board:${board.p1}`);
+    await watch(connection, "service");
+    const lose = async (model: string): Promise<string[]> => {
+      scopes.clear();
+      await write(app, () =>
+        Promise.resolve(h.storage.unitOfWork.touch?.(model, ['?{"slug":1}'], { removed: true })),
+      );
+      await scopes.settle();
+      return scopes.changed.map(({ topic }) => topic).sort();
+    };
+    expect(await lose("task")).toEqual([`board:${board.p1}`, "service"]);
+    // A project takes its tasks with it. Which board that was, only its watches know.
+    expect(await lose("project")).toEqual(["service"]);
+    expect(inTopic(app, `board:${board.p1}`)).toBe(1);
+  });
+
   it("stops after qd:unwatch, and a topic watched twice is left at once", async () => {
     const { app } = await start();
     const { connection, scopes } = await connect(app, as(board.ada));

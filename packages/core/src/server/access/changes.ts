@@ -17,6 +17,8 @@
 // | known (`ctx.touch`, array transactions)   |                               |                           |
 // | the create or delete of a row with        | every member's level on it    | `{ service, id }`         |
 // | memberships                               |                               |                           |
+// | the delete of a row nobody knows the id   | what the policy keeps of      | `{ service }`: any row    |
+// | of (`../uow/keys.ts`)                     | every row                     |                           |
 //
 // A create is reported because an id can come back: a deleted row's
 // subscribers stay in its room (they get its removal), and a row created
@@ -38,7 +40,7 @@
 import type { Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
 import type { FlushSink } from "../uow/flushSink";
-import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { ANY_FIELD, hasId, type WriteRecord } from "../uow/types";
 import type { Binding } from "./bindings";
 import type { AccessCache, Namespace } from "./cache";
 import type { MembershipRead } from "./policy";
@@ -206,17 +208,18 @@ export function apply(
   changes: Changes | undefined,
 ): void {
   const service = rule.binding.service.name;
+  const row = hasId(write) ? { id: write.id } : {};
   if (rule.kind === "rows") {
     if (sets(write, rule.binding.columns)) {
-      cache?.evict(rule.binding.rows, "", write.id);
-      changes?.add({ service, id: write.id });
+      cache?.evict(rule.binding.rows, "", row.id);
+      changes?.add({ service, ...row });
     }
     return;
   }
   if (rule.kind === "anchor") {
     if (write.op !== "update") {
-      cache?.evict(rule.ns, undefined, write.id);
-      changes?.add({ service, id: write.id });
+      cache?.evict(rule.ns, undefined, row.id);
+      changes?.add({ service, ...row });
     }
     return;
   }

@@ -410,6 +410,23 @@ describe("affects", () => {
     });
   });
 
+  it("counts a row nobody knows the id of for its service and for what it points at, and never as a row", () => {
+    const linked = defineLoosely(task, {
+      model: "task",
+      affects: [{ service: task, id: "parentTaskId" }],
+      methods,
+    });
+    const registry = createRegistry([linked]);
+    const routes = routesOf(registry, undefined);
+    const id = '?{"slug":1}';
+    const gone = { model: "task", id, op: "delete", fields: [] } as const;
+    const touched = touchedRows([gone], routes);
+    expect([...touched.keys()]).toEqual([linked]);
+    expect(touched.get(linked)?.size).toBe(0);
+    const pointing = touchedRows([{ ...gone, before: { parentTaskId: "p1" } }], routes);
+    expect([...(pointing.get(linked)?.keys() ?? [])]).toEqual(["p1"]);
+  });
+
   it("refuses a link to a service the dispatcher does not serve", () => {
     const other = defineContract("otherService", { entity: taskSchema, methods: {} });
     const linked = defineLoosely(task, {

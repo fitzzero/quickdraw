@@ -15,9 +15,9 @@ import { createHarness, type Harness } from "../../prisma/__tests__/harness";
 import { QuickdrawError } from "../../protocol/errors";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { as, findTask, seedBoard, type Board } from "../access/__tests__/board";
-import { inherit, type ServiceGrants } from "../index";
+import { inherit, owner, type ServiceGrants } from "../index";
 import { peeredCluster } from "../transports/__tests__/harness";
-import { projectContract, projectService, qd } from "./__tests__/live";
+import { projectContract, projectService, qd, recordingStorage } from "./__tests__/live";
 
 const line = new LossyLine();
 let h: Harness;
@@ -77,6 +77,34 @@ const taskService = qd.defineService(taskContract, {
       },
     },
   },
+});
+
+/** Who is in a project. The other key of such a row holds the project, so it says which list the row is in. */
+const memberContract = defineContract("memberService", {
+  entity: z.object({ id: z.string(), projectId: z.string(), userId: z.string() }),
+  methods: {},
+  collections: { team: { scope: "projectId", item: "entity", order } },
+});
+
+const memberService = qd.defineService(memberContract, {
+  model: "projectMember",
+  access: inherit({ from: projectContract, via: "projectId" }),
+  collections: { team: { anchor: projectContract } },
+  methods: {},
+});
+
+/** Guests: `name` holds the id of whoever has invited them. An email doesn't say whose list a guest is in. */
+const guestContract = defineContract("guestService", {
+  entity: z.object({ id: z.string(), name: z.string() }),
+  methods: {},
+  collections: { mine: { scope: "name", item: "entity", order } },
+});
+
+const guestService = qd.defineService(guestContract, {
+  model: "user",
+  access: owner("name"),
+  collections: { mine: { scopeAccess: "self" } },
+  methods: {},
 });
 
 type List = keyof (typeof taskContract)["collections"] & string;
@@ -166,8 +194,8 @@ async function heldBack<T>(call: () => Promise<T>): Promise<T> {
   return await answer;
 }
 
-/** A page as a browser has it, with P1's tasks: it comes back by itself when its connection is lost. */
-function browse(app: { readonly url: string }, userId: string) {
+/** A page of `userId` as a browser has it, not open yet. */
+function visit(app: { readonly url: string }, userId: string): client.QuickdrawConnection {
   const connection = client.createQuickdrawConnection({
     url: app.url,
     auth: { principal: as(userId) },
@@ -175,6 +203,12 @@ function browse(app: { readonly url: string }, userId: string) {
     socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
   });
   connections.push(connection);
+  return connection;
+}
+
+/** A page with P1's tasks: it comes back by itself when its connection is lost. */
+function browse(app: { readonly url: string }, userId: string) {
+  const connection = visit(app, userId);
   const sockets = new Set<string | undefined>();
   connection.subscribe(() => {
     if (connection.getState().status === "connected") {
@@ -467,5 +501,159 @@ describe("on another server", () => {
     expect(bosPage.socket.connected).toBe(true);
     say({ users: [board.bo] });
     await eventually(() => expect(bosPage.socket.connected).toBe(false));
+  });
+});
+
+describe("a row that is deleted by another key, so nobody knows its id", () => {
+  const email = "guest@example.com";
+  const deleteGuest = (db: PrismaClient) => db.user.delete({ where: { email } });
+  const deleteBo = (db: PrismaClient) =>
+    db.projectMember.delete({
+      where: { projectId_userId: { projectId: board.p1, userId: board.bo } },
+    });
+
+  /** The server with these lists, what it has read, and whose grants it has asked for. */
+  async function startLists(adapter?: ReturnType<typeof peeredCluster>["adapter"]) {
+    const asked: string[] = [];
+    const { storage, reads } = recordingStorage(h.storage);
+    const app = await createTestApp({
+      services: [projectService, memberService, guestService],
+      db: h.db,
+      storage,
+      ...(adapter === undefined ? {} : { socket: { adapter } }),
+      auth: {
+        loadServiceAccess: (userId) => {
+          asked.push(userId);
+          return {};
+        },
+        serviceAccessSource: { model: "user", column: "serviceAccess" },
+      },
+    });
+    apps.push(app as unknown as TestApp);
+    const lose = async (write: (db: PrismaClient) => Promise<unknown>): Promise<void> => {
+      line.next("write", stored());
+      await expect(app.server.dispatcher.run(async () => await write(h.db))).rejects.toMatchObject({
+        code: "TIMEOUT",
+      });
+    };
+    return { app, reads, asked, lose };
+  }
+
+  type App = Awaited<ReturnType<typeof startLists>>["app"];
+
+  /** Whoever is in P1, as the page of `userId` shows it. */
+  function team(app: App, userId: string) {
+    const connection = visit(app, userId);
+    const list = client.holdCollection(
+      client.liveStoreOf(connection),
+      { contract: memberContract, collection: "team", scope: board.p1 },
+      () => undefined,
+    );
+    connection.open();
+    return () => list.current().items.map((row) => row.userId);
+  }
+
+  /** The guests of `userId`, as their page shows them: `undefined` until it knows. */
+  function guests(app: App, userId: string) {
+    const connection = visit(app, userId);
+    const list = client.holdCollection(
+      client.liveStoreOf(connection),
+      { contract: guestContract, collection: "mine", scope: userId },
+      () => undefined,
+    );
+    connection.open();
+    return () => (list.current().isLoading ? undefined : list.current().items.map(({ id }) => id));
+  }
+
+  /** What the lists of `userId` heard. */
+  const deltas = (app: App, userId: string): unknown[] =>
+    app
+      .frames({ event: "qd:c", userId })
+      .flatMap(({ data }) => (data as { readonly deltas: readonly unknown[] }).deltas);
+
+  it("the list that the key names is loaded again, and nobody sees the key", async () => {
+    const { app, lose } = await startLists();
+    const people = team(app, board.cy);
+    await eventually(() => expect(people().sort()).toEqual([board.bo, board.cy].sort()));
+    app.frames.clear();
+    await lose(deleteBo);
+    await app.frames.waitFor({ event: "qd:c", userId: board.cy });
+    expect(JSON.stringify(app.frames())).not.toContain("?{");
+    expect(deltas(app, board.cy)).toEqual([{ t: "reset" }]);
+    await eventually(() => expect(people()).toEqual([board.cy]));
+  });
+
+  it("every open list of these rows is loaded again when the key doesn't say which one it was in", async () => {
+    const guest = await h.prisma.user.create({ data: { email, name: board.ada } });
+    const { app, asked, lose } = await startLists();
+    const [adas, eds] = [guests(app, board.ada), guests(app, board.ed)];
+    await eventually(() => {
+      expect(adas()).toEqual([guest.id]);
+      expect(eds()).toEqual([]);
+    });
+    app.frames.clear();
+    await lose(deleteGuest);
+    // Ed has nothing to do with it, and doesn't get to know whose account is gone.
+    await app.frames.waitFor({ event: "qd:c", userId: board.ed });
+    expect(JSON.stringify(app.frames())).not.toContain(email);
+    for (const userId of [board.ada, board.ed]) {
+      const said = deltas(app, userId).map((delta) => JSON.stringify(delta));
+      expect(new Set(said)).toEqual(new Set(['{"t":"reset"}']));
+    }
+    await eventually(() => expect(adas()).toEqual([]));
+    // Nor is the app asked for the grants of a user who doesn't exist.
+    expect(asked.filter((userId) => userId.includes(email))).toEqual([]);
+  });
+
+  it("a page that shows the row itself loses it, and another row stays", async () => {
+    const rows = await h.prisma.projectMember.findMany({ where: { projectId: board.p1 } });
+    const { app, lose } = await startLists();
+    const page = await app.connect(as(board.ada));
+    const ids = rows.map(({ id }) => id);
+    expect(await emitWithAck(page.socket, "qd:sub", { s: "memberService", ids })).toMatchObject({
+      ok: true,
+      r: [{ ok: true }, { ok: true }],
+    });
+    await lose(deleteBo);
+    await app.frames.waitFor({ event: "qd:revoked", userId: board.ada });
+    expect(app.frames({ event: "qd:revoked" }).map(({ data }) => data)).toEqual([
+      {
+        kind: "entity",
+        reason: "access",
+        s: "memberService",
+        id: rows.find(({ userId }) => userId === board.bo)?.id,
+      },
+    ]);
+  });
+
+  it("another server has its lists loaded again, too, and doesn't get to see the key", async () => {
+    await h.prisma.user.create({ data: { email, name: board.ada } });
+    const cluster = peeredCluster();
+    const writer = await startLists(cluster.adapter);
+    const holder = await startLists(cluster.adapter);
+    cluster.servers.push(writer.app.server.io, holder.app.server.io);
+    const { adapter } = writer.app.server.io.sockets;
+    const [toServers, toRooms] = [
+      vi.spyOn(adapter, "serverSideEmit"),
+      vi.spyOn(adapter, "broadcast"),
+    ];
+    const adas = guests(holder.app, board.ada);
+    await eventually(() => expect(adas()).toHaveLength(1));
+    await writer.lose(deleteGuest);
+    await writer.lose(deleteBo);
+    await holder.app.frames.waitFor({ event: "qd:c", userId: board.ada });
+    // An adapter sends the names of the rooms, too, which are in a set.
+    const said = JSON.stringify(
+      [toServers.mock.calls, toRooms.mock.calls],
+      (_key, value: unknown) => (value instanceof Set ? [...value] : value),
+    );
+    expect(said).toContain("quickdraw:access-changed");
+    expect(said).toContain("quickdraw:collection-unnamed");
+    expect(said).not.toContain(email);
+    expect(said).not.toContain("?{");
+    expect(JSON.stringify(holder.app.frames())).not.toContain(email);
+    await eventually(() => expect(adas()).toEqual([]));
+    // No row has such a name, and a table of UUIDs would refuse to look for it.
+    expect(JSON.stringify([writer.reads, holder.reads])).not.toContain("?{");
   });
 });

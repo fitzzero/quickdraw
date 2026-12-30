@@ -26,8 +26,8 @@
 import { rowKey } from "./keys";
 import { ANY_FIELD, type WriteRecord } from "./types";
 
-// Whoever reads merged records asks these of their ids, from here within its import budget.
-export { keyInName, rowKey } from "./keys";
+// Whoever reads merged records tells their rows apart by it, from here within its import budget.
+export { rowKey } from "./keys";
 
 type Values = Readonly<Record<string, unknown>>;
 

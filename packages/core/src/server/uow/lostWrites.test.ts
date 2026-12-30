@@ -78,8 +78,15 @@ class Store {
     }
   }
 
+  /** What this database refuses to read, as Prisma does it: with an error, or with nothing for a read that is fine. */
+  refuses: (model: string, args: FindManyArgs) => Error | undefined = () => undefined;
+
   readonly findMany = async (model: string, args: FindManyArgs = {}): Promise<StorageRow[]> => {
     this.reads.push(`${this.seconds()} ${model}`);
+    const refusal = this.refuses(model, args);
+    if (refusal !== undefined) {
+      throw refusal;
+    }
     if (this.mood === "down") {
       throw new Error("Can't reach database server");
     }
@@ -94,6 +101,12 @@ class Store {
       .map((row) => Object.fromEntries(columns.map((column) => [column, row[column]])));
   };
 }
+
+/** What Prisma says of a read that doesn't fit the schema. */
+const unfit = (text: string): Error =>
+  Object.assign(new Error(`Invalid \`findMany()\` invocation:\n\n${text}`), {
+    name: "PrismaClientValidationError",
+  });
 
 /** Everybody whom the old values name has less, and any write may have taken something. */
 const doubt: FindTaken = (writes) => ({
@@ -157,6 +170,12 @@ function start(name: FindTaken = doubt, leaves: () => void = () => undefined) {
       });
       return end;
     },
+    /** The next live update to leave fails. */
+    fail: (): void => {
+      until = Promise.reject(new Error("the adapter is closed"));
+      until.catch(() => undefined);
+    },
+    entries: logger.entries,
     /** The log without what is only for debugging. */
     log: () =>
       logger.entries
@@ -593,17 +612,57 @@ describe("what a row says", () => {
     lost?.known();
   });
 
+  it("is told without the values of that key, which are nobody's business", async () => {
+    const { events, lose, fail, entries } = start();
+    const byEmail = (email: string): WriteRecord => ({
+      model: "guest",
+      id: nameOfKey({ email }) ?? "",
+      op: "delete",
+      fields: [],
+    });
+    lose(
+      out("m1", "ben"),
+      byEmail("cyd@example.com"),
+      byEmail("dan@example.com"),
+      byEmail("cyd@example.com"),
+    );
+    await pass(0);
+    // Two rows stay two.
+    expect(events).toEqual([
+      '0s told: delete m1, delete ?{"email":1}, delete ?{"email":2}',
+      "0s reconnects: ben",
+    ]);
+    fail();
+    lose(byEmail("cyd@example.com"));
+    await pass(0);
+    const failure = entries.find(({ message }) => message.startsWith("Flushing writes failed"));
+    expect(failure?.meta).toMatchObject({ rows: ['delete guest ?{"email":1}'] });
+    expect(JSON.stringify(entries)).not.toContain("example.com");
+  });
+
+  it("is found by that key alone in a table that has no id", async () => {
+    const { store, events, lose, log } = start();
+    store.refuses = (_model, args) =>
+      JSON.stringify(args).includes('"id"')
+        ? unfit("Unknown field `id` for select statement on model `Member`.")
+        : undefined;
+    const key = { chatId: "chat-1", userId: "ben" };
+    store.rows.set("member", [{ ...key, role: "writer" }]);
+    lose(member(nameOfKey(key) ?? "", { op: "delete", before: key }));
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.rows.set("member", []);
+    await pass(MINUTE);
+    expect(events).toEqual(['4s told: delete ?{"chatId":1,"userId":1}', "4s reconnects: ben"]);
+    expect(log().at(-1)?.message).toContain("Nothing is in doubt any more. Of 1 write");
+  });
+
   it("is found in a table that numbers its rows", async () => {
     const { store, events, lose } = start();
-    const { findMany } = store;
-    Object.assign(store, {
-      findMany: async (model: string, args: FindManyArgs = {}) => {
-        if (JSON.stringify(args.where).includes('"in":["')) {
-          throw new Error("Argument `in`: Invalid value provided. Expected ListIntFieldRefInput");
-        }
-        return await findMany(model, args);
-      },
-    });
+    store.refuses = (_model, args) =>
+      JSON.stringify(args.where).includes('"in":["')
+        ? unfit("Argument `in`: Invalid value provided. Expected ListIntFieldRefInput")
+        : undefined;
     store.put("member", { ...ben, id: 7 });
     lose(out("7", "ben"));
     lose(out("8", "cyd"));
@@ -612,6 +671,54 @@ describe("what a row says", () => {
     store.remove("member", 7);
     await pass(1_000);
     expect(events.slice(2)).toEqual(["4s told: delete 7", "4s reconnects: ben"]);
+  });
+});
+
+describe("a row that can't be read, whatever the database is up to", () => {
+  /** Prisma's name for a value that the column can't hold: here an id that isn't a UUID. */
+  const notAnId = Object.assign(new Error("Invalid input value"), {
+    name: "PrismaClientKnownRequestError",
+    code: "P2007",
+  });
+
+  it.each([
+    ["the read doesn't fit the schema", unfit("Unknown field `rank` for select statement")],
+    ["the column can't hold the value", notAnId],
+  ])("isn't looked for again: %s", async (_name, refusal) => {
+    const { store, events, lose, message, log } = start();
+    store.refuses = () => refusal;
+    lose(out("m1", "ben"));
+    message("hello");
+    await pass(10 * MINUTE);
+    expect(store.reads).toEqual(["0s member"]);
+    // Nobody will ever know, so the page of whoever is named asks once what it may read.
+    expect(events).toEqual(["0s reconnects: ben", "0s told: create hello"]);
+    expect(log().slice(1)).toEqual([
+      {
+        level: "error",
+        message: expect.stringContaining(
+          "Nobody can find out whether chatService.takeOut is stored, because its row can't be read",
+        ),
+      },
+      { level: "info", message: expect.stringContaining("Nothing is in doubt any more") },
+    ]);
+  });
+
+  it("doesn't keep the server from finding another one in the same table", async () => {
+    const { store, events, lose } = start();
+    store.refuses = (_model, args) =>
+      JSON.stringify(args.where).includes("nonsense") ? notAnId : undefined;
+    store.put("member", { ...ben, id: "m2" });
+    lose(out("m1", "ben"));
+    lose(out("nonsense", "cyd"));
+    lose(out("m2", "dan"));
+    await pass(1_000);
+    expect(events).toEqual(["0s reconnects: cyd", "0s told: delete m1", "0s reconnects: ben"]);
+    store.remove("member", "m2");
+    await pass(MINUTE);
+    expect(events.slice(3)).toEqual(["2s told: delete m2", "2s reconnects: dan"]);
+    // All of them at once, each by itself, and then the one that is left.
+    expect(store.reads).toHaveLength(5);
   });
 });
 

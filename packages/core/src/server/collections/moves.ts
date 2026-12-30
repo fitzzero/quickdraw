@@ -59,6 +59,12 @@
 // scopes nobody can name: every scope of the collection subscribed on this
 // process gets `removed`, which no resume buffer keeps (`send.ts`).
 //
+// A row nobody knows the id of (a delete named it by another key, and the
+// database's answer got lost: `../uow/keys.ts`) has no move at all, since no
+// `removed` could say which row it was. The scope that its key names gets a
+// `reset`. When the key names none, every scope does, or some page would go on
+// showing the row.
+//
 // A `via` entry's scopes before the flush are known whatever wrote the
 // entry: its links now, without the ones this flush's junction writes made,
 // with the ones they removed. So an entry created or touched (an `upsert`
@@ -81,7 +87,7 @@
 
 import { frameKind, type FrameKind } from "../emit/frames";
 import { modelKey, type StorageAdapter, type StorageRow } from "../storage";
-import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { ANY_FIELD, hasId, type WriteRecord } from "../uow/types";
 import type { BoundCollection } from "./bind";
 import { linkQualifies, linkWhere, type ViaCollectionScope } from "./define";
 import { indexColumns } from "./index";
@@ -111,9 +117,17 @@ export interface Moves {
   readonly moves: readonly Move[];
   /** Rows read with the item's select, by id; deltas take their items from them. */
   readonly rows: ReadonlyMap<string, StorageRow>;
-  /** Junction rows were removed without values: every scope subscribed here gets `reset`. */
+  /** Scopes that lost a row nobody knows the id of: each gets `reset`. */
+  readonly resets: readonly string[];
+  /**
+   * Junction rows were removed without values, or nobody knows either which
+   * scope lost such a row: every scope subscribed here gets `reset`.
+   */
   readonly resetAll: boolean;
 }
+
+/** What reading the moves of known rows finds. */
+type Found = Omit<Moves, "resets">;
 
 const WHOLE: FrameKind = Object.freeze({ t: "u" });
 
@@ -233,7 +247,7 @@ export async function columnMoves(
   collection: BoundCollection,
   writes: readonly WriteRecord[],
   refresh: readonly string[],
-): Promise<Moves> {
+): Promise<Found> {
   const own = writes.filter((write) => modelKey(write.model) === collection.model);
   const known = own.map((write) => columnMove(collection, write, undefined));
   const unresolved = own.filter((_, index) => known[index] === undefined).map(({ id }) => id);
@@ -534,6 +548,37 @@ function viaMove(
 }
 
 /**
+ * The moves of `collection` in the flush of `writes`, and the scopes that lost a
+ * row nobody knows the id of: its key may hold the scope column, and never the
+ * scopes of a `via` entry.
+ */
+async function findMoves(
+  storage: StorageAdapter,
+  collection: BoundCollection,
+  writes: readonly WriteRecord[],
+  refresh: readonly string[],
+  current: boolean,
+): Promise<Moves> {
+  const { model, scope } = collection;
+  const isKnown = (write: WriteRecord): boolean => hasId(write) || modelKey(write.model) !== model;
+  const known = writes.filter(isKnown);
+  const found = await (scope.kind === "column"
+    ? columnMoves(storage, collection, known, refresh)
+    : viaMoves(storage, collection, known, refresh, current));
+  if (known.length === writes.length) {
+    return { ...found, resets: [] };
+  }
+  const left = writes
+    .filter((write) => !isKnown(write))
+    .map(({ before }) => (scope.kind === "column" ? before?.[scope.column] : undefined));
+  return {
+    ...found,
+    resets: left.filter((value) => typeof value === "string"),
+    resetAll: found.resetAll || left.includes(undefined),
+  };
+}
+
+/**
  * One flush's moves per collection. The collection sink and the topic sink
  * (`../topics.ts`) both need them, and the rows a flush's moves read are read
  * once: the moves are kept by the flush's batch of writes, which every sink
@@ -562,10 +607,7 @@ export function movesOf(
   }
   let moves = flush.get(collection);
   if (moves === undefined) {
-    moves =
-      collection.scope.kind === "column"
-        ? columnMoves(storage, collection, writes, refresh)
-        : viaMoves(storage, collection, writes, refresh, current);
+    moves = findMoves(storage, collection, writes, refresh, current);
     flush.set(collection, moves);
   }
   return moves;
@@ -583,7 +625,7 @@ export async function viaMoves(
   writes: readonly WriteRecord[],
   refresh: readonly string[],
   current = false,
-): Promise<Moves> {
+): Promise<Found> {
   const via = collection.scope as Via;
   const entries = new Map(
     writes.filter((write) => modelKey(write.model) === collection.model).map((w) => [w.id, w]),

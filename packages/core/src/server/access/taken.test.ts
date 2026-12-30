@@ -391,6 +391,20 @@ describe("the columns that a look reads", () => {
 });
 
 describe("a change of which nobody can say whom it concerns", () => {
+  it("may be about any row when one is deleted by another key, so its flush checks them all", () => {
+    const id = nameOfKey({ slug: "general" });
+    expect(taken(row("chat", { id, op: "delete" }))).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "chatService" }],
+    });
+    expect(taken(row("message", { id, op: "delete" }))).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "messageService" }],
+    });
+  });
+
   it.each([
     [
       "a column that inherit reads",
@@ -452,5 +466,25 @@ describe("what the server has kept of it", () => {
     expect(cache.get(levels, "ben", "chat-1")).toBeUndefined();
     expect(cache.get(levels, "cyd", "chat-1")).toBeDefined();
     expect(cache.get(levels, "dan", "chat-1")).toBeDefined();
+  });
+
+  it("is dropped for every row when nobody knows which one is gone", () => {
+    const cache = createAccessCache({ ttlMs: 60_000 });
+    const chats = bindings.get("chatService");
+    const games = bindings.get("gameService");
+    const [levels] = [...(chats?.memberships.values() ?? [])];
+    if (chats === undefined || games === undefined || levels === undefined) {
+      throw new Error("both services have a policy, and the chats have a membership table");
+    }
+    cache.set(levels, "ben", "chat-1", "Moderate");
+    cache.set(chats.rows, "", "chat-2", { ownerId: "cyd" });
+    cache.set(games.rows, "", "game-1", { hostId: "ben" });
+    createFindTaken(
+      bindings,
+      cache,
+    )([row("chat", { id: nameOfKey({ slug: "general" }), op: "delete" })]);
+    expect(cache.get(levels, "ben", "chat-1")).toBeUndefined();
+    expect(cache.get(chats.rows, "", "chat-2")).toBeUndefined();
+    expect(cache.get(games.rows, "", "game-1")).toBeDefined();
   });
 });

@@ -17,11 +17,17 @@
 //
 // A flush tells of a deleted row without looking. So before it, one more read
 // for each table leaves out the deleted rows that are still there.
+//
+// A read that fails is one without an answer, and the next one may get it. But
+// some can't work, whatever the database is up to: there's no such column, or it
+// can't hold such a value. Nobody will ever know about that write then. In one
+// read for a whole table it would keep the others from being found, so they are
+// read again, each alone.
 
 import { isDeepStrictEqual } from "node:util";
 import type { FindTaken, Taken, Taking } from "../access/changes";
 import { modelKey, type StorageAdapter, type StorageRow } from "../storage";
-import { keyInName, nameOfKey, rowKey } from "./keys";
+import { hasId, keyInName, nameOfKey, rowKey, withoutKeys } from "./keys";
 import { mergeInDoubt } from "./records";
 import type { WriteRecord } from "./types";
 
@@ -48,12 +54,14 @@ interface Told {
 
 /** What a look has found out about a call's writes. */
 export interface Found extends Told {
-  readonly finding: "stored" | "not yet" | "unclear";
+  readonly finding: "stored" | "not yet" | "unclear" | "unreadable";
   /**
    * Those of the writes to flush, when there is something to tell: they are
    * stored, or the speaker is unclear and holds something new.
    */
   readonly news: readonly WriteRecord[] | undefined;
+  /** Why no look will ever read the speaker, when it's unreadable. */
+  readonly error?: unknown;
 }
 
 /** The columns a change gave another value, as far as the old and the new one are known. */
@@ -127,9 +135,22 @@ function numberOf(id: string): number | bigint {
 }
 
 /**
+ * Prisma's codes for a read that can't work: the column can't hold such a value
+ * (`P2007`, `P2020`, `P2023`), or there's no such table (`P2021`) or column
+ * (`P2022`). What it finds out by itself is a `PrismaClientValidationError`.
+ */
+const UNREADABLE: ReadonlySet<unknown> = new Set(["P2007", "P2020", "P2021", "P2022", "P2023"]);
+
+/** True when the same read would fail again. After any other error the next one may be answered. */
+function isUnreadable(error: unknown): boolean {
+  const { name, code } = (error ?? {}) as { readonly name?: unknown; readonly code?: unknown };
+  return name === "PrismaClientValidationError" || UNREADABLE.has(code);
+}
+
+/**
  * Reads rows of one table, whatever their number in one statement. Each is
  * found by its id, or by the key a delete has named it with (`keys.ts`), and
- * goes by that in the answer.
+ * goes by that in the answer. A table without an id is read by keys alone.
  */
 async function readRows(
   storage: Reads,
@@ -137,17 +158,18 @@ async function readRows(
 ): Promise<ReadonlyMap<string, StorageRow>> {
   const names = [...new Set(asked.map(({ write }) => write.id))];
   const keys = names.map(keyInName).filter((key) => key !== undefined);
-  const ids = names.filter((name) => keyInName(name) === undefined);
+  const ids = names.filter((id) => hasId({ id }));
   const columns = asked.flatMap((one) => [...one.columns, ...changed(one.write)]);
   const read = async (byId: readonly unknown[]): Promise<StorageRow[]> => {
     const wanted = [...(byId.length === 0 ? [] : [{ id: { in: byId } }]), ...keys];
     return await storage.findMany(asked[0]?.write.model ?? "", {
       where: wanted.length === 1 ? wanted[0] : { OR: wanted },
       select: Object.fromEntries(
-        ["id", ...columns, ...keys.flatMap((key) => Object.keys(key))].map((column) => [
-          column,
-          true,
-        ]),
+        [
+          ...(byId.length === 0 ? [] : ["id"]),
+          ...columns,
+          ...keys.flatMap((key) => Object.keys(key)),
+        ].map((column) => [column, true]),
       ),
     });
   };
@@ -161,7 +183,9 @@ async function readRows(
     }
     rows = await read(ids.map(numberOf));
   }
-  const found = new Map(rows.map((row) => [String(row.id), row]));
+  const found = new Map(
+    rows.filter((row) => row.id !== undefined).map((row) => [String(row.id), row]),
+  );
   // Most often there is one kind of key, however many rows go by it.
   for (const kind of new Set(keys.map((key) => JSON.stringify(Object.keys(key))))) {
     const parts = JSON.parse(kind) as string[];
@@ -216,10 +240,32 @@ async function findInTable<D extends InDoubt>(
   );
   return new Map(
     said.map(({ one, finding, values, tells }) => {
-      const news = tells ? one.writes.filter((write) => !left.has(rowKey(write))) : undefined;
+      const news = tells
+        ? withoutKeys(one.writes.filter((write) => !left.has(rowKey(write))))
+        : undefined;
       return [one, { finding, values, news }];
     }),
   );
+}
+
+/** Looks for the same writes, and finds those that can be read when some can't. */
+async function findReadable<D extends InDoubt>(
+  storage: Reads,
+  all: readonly D[],
+): Promise<ReadonlyMap<D, Found>> {
+  try {
+    return await findInTable(storage, all);
+  } catch (error) {
+    if (!isUnreadable(error)) {
+      throw error;
+    }
+    if (all.length === 1) {
+      const nothing = { finding: "unreadable", values: undefined, news: undefined, error } as const;
+      return new Map(all.map((one) => [one, nothing]));
+    }
+    const each = await Promise.all(all.map(async (one) => await findReadable(storage, [one])));
+    return new Map(each.flatMap((found) => [...found]));
+  }
 }
 
 /**
@@ -232,6 +278,6 @@ export function find<D extends InDoubt>(
   all: readonly D[],
 ): Promise<ReadonlyMap<D, Found>>[] {
   return byTable(all, ({ speaker }) => speaker.write).map(
-    async (some) => await findInTable(storage, some),
+    async (some) => await findReadable(storage, some),
   );
 }
