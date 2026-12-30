@@ -40,15 +40,9 @@ import {
   type JsonSchema,
   type KitSchema,
 } from "./schemas";
+import { ADMIN_DEFAULT_PAGE_SIZE, ADMIN_MAX_PAGE_SIZE, ADMIN_MAX_PAGE } from "./constants";
 
-/** `adminList`'s page size when the caller gives none: 4.1's. */
-export const ADMIN_DEFAULT_PAGE_SIZE = 20;
-
-/** The largest page `adminList` returns: a larger `pageSize` is clamped to it. */
-export const ADMIN_MAX_PAGE_SIZE = 100;
-
-/** The highest page number `adminList` takes: past it the offset alone is a slow scan. */
-export const ADMIN_MAX_PAGE = 1_000_000;
+export { ADMIN_DEFAULT_PAGE_SIZE, ADMIN_MAX_PAGE_SIZE, ADMIN_MAX_PAGE } from "./constants";
 
 /** What an `adminList` call passes: a page, and a filter and a sort over the declared fields. */
 export type AdminListInput<Row, Filter extends string, Sort extends string> = {

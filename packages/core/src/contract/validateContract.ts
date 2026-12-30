@@ -31,7 +31,7 @@ const RESERVED_NAMES: ReadonlySet<string> = new Set([
   "then",
 ]);
 
-const DEFINITION_KEYS: ReadonlySet<string> = new Set([
+export const DEFINITION_KEYS: ReadonlySet<string> = new Set([
   "describe",
   "entity",
   "projections",
@@ -43,9 +43,18 @@ const DEFINITION_KEYS: ReadonlySet<string> = new Set([
   "events",
 ]);
 
-const METHOD_KEYS: ReadonlySet<string> = new Set(["kind", "input", "output", "watch", "describe"]);
+export const METHOD_KEYS: ReadonlySet<string> = new Set([
+  "kind",
+  "input",
+  "output",
+  "watch",
+  "describe",
+]);
 
-const COLLECTION_KEYS: ReadonlySet<string> = new Set([
+/** What a kit writes onto its methods for the client (`kits/marks.ts`): no option of an app's. */
+const MARKS: ReadonlySet<string> = new Set(["~admin", "~search"]);
+
+export const COLLECTION_KEYS: ReadonlySet<string> = new Set([
   "describe",
   "scope",
   "item",
@@ -230,7 +239,8 @@ function checkMethod(name: string, method: unknown, scope: MethodScope, fail: Fa
   if (!isRecord(method) || (method.kind !== "query" && method.kind !== "mutation")) {
     fail(`method "${name}" must be declared with query(...) or mutation(...)`);
   }
-  checkKeys(method, METHOD_KEYS, `method "${name}"`, fail);
+  const options = Object.fromEntries(Object.entries(method).filter(([key]) => !MARKS.has(key)));
+  checkKeys(options, METHOD_KEYS, `method "${name}"`, fail);
   if (!isStandardSchema(method.input)) {
     fail(`method "${name}": input must be a Standard Schema`);
   }

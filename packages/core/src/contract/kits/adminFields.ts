@@ -26,6 +26,9 @@
 
 import { hasJsonSchema, type StandardSchemaV1 } from "../standardSchema";
 import { isRecord, nested } from "./schemas";
+import { ADMIN_NEVER_WRITABLE } from "./constants";
+
+export { ADMIN_FIELD_TYPES, ADMIN_NEVER_WRITABLE } from "./constants";
 
 /** Supported field types for admin UI generation. */
 export type AdminFieldType =
@@ -36,17 +39,6 @@ export type AdminFieldType =
   | "enum"
   | "json"
   | "relation";
-
-/** Every admin field type. */
-export const ADMIN_FIELD_TYPES: readonly AdminFieldType[] = Object.freeze([
-  "string",
-  "number",
-  "boolean",
-  "date",
-  "enum",
-  "json",
-  "relation",
-]);
 
 /** Configuration for a single field in the admin UI: derived from the entity schema, with overrides. */
 export interface AdminFieldConfig {
@@ -116,19 +108,6 @@ export interface AdminEntityField {
   /** The values of an `enum` field. */
   readonly enumValues: readonly string[] | undefined;
 }
-
-/**
- * Fields no admin call writes, whatever the service configures: the row's key
- * and its timestamps, which the database sets (4.1's non-editable fields,
- * 4.1 `src/server/utils/zodToAdminFields.ts:7`).
- */
-export const ADMIN_NEVER_WRITABLE: readonly string[] = Object.freeze([
-  "id",
-  "createdAt",
-  "updatedAt",
-  "created_at",
-  "updated_at",
-]);
 
 /** The JSON Schema target fields are read from: the MCP bridge's. */
 const TARGET = "draft-07";

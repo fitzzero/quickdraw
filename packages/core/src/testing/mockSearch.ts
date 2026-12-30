@@ -9,9 +9,8 @@ import { methodKey } from "../client/keys";
 import { searchCall, searchTargetOf, type SearchTarget } from "../client/live/searchResults";
 import type { UseSearchOptions, UseSearchResult } from "../client/live/searchTypes";
 import type { MethodTarget } from "../client/members";
-import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts, MethodFacts } from "../contract/facts";
 import type { SearchPage } from "../contract/kits/searchSchemas";
-import type { MethodDef } from "../contract/methods";
 import type { QuickdrawError } from "../protocol/errors";
 
 /** Answers one call of the stubbed method. */
@@ -54,8 +53,8 @@ export function mockSearchMember(
   queryClient: QueryClient,
   invoke: Invoke,
   target: MethodTarget,
-  definition: MethodDef,
-  contract: AnyContract,
+  definition: MethodFacts,
+  contract: ContractFacts,
 ): Readonly<Record<string, unknown>> {
   const search = searchTargetOf(target, definition, contract);
   if (search === undefined) {

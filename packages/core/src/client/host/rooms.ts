@@ -9,7 +9,7 @@
 // React-free.
 
 import { reservedRoomPrefix, socketIdShaped } from "../../contract/names";
-import type { ChannelDef, StreamDef } from "../../contract/realtime";
+import type { ChannelFacts, StreamFacts } from "../../contract/facts";
 
 /** `value`, when it can name an app room. */
 function appRoom(value: unknown): string | undefined {
@@ -36,7 +36,7 @@ function computed(room: unknown, value: unknown): string | undefined {
  * `rooms` (the rooms whose host is known) that starts with it.
  */
 export function channelRoomOf(
-  def: ChannelDef,
+  def: ChannelFacts,
   payload: unknown,
   rooms: Iterable<string>,
 ): string | undefined {
@@ -58,7 +58,7 @@ export function channelRoomOf(
 }
 
 /** The room whose host serves a host-served stream's feed of `scope`. */
-export function streamRoomOf(def: StreamDef, scope: string): string | undefined {
+export function streamRoomOf(def: StreamFacts, scope: string): string | undefined {
   const access = typeof def.access === "object" ? def.access : undefined;
   const room = access?.room;
   return typeof room === "function" ? computed(room, scope) : undefined;

@@ -20,7 +20,8 @@
 //
 // Pure functions, React-free.
 
-import type { CollectionDef, OrderBy, Viewer, ViewPredicate } from "../../contract/collections";
+import type { OrderBy, Viewer, ViewPredicate } from "../../contract/collections";
+import type { CollectionFacts } from "../../contract/facts";
 import {
   hasOrderValues,
   indexRowFromItem,
@@ -42,7 +43,7 @@ const NO_MEMBERS: RowPredicate = () => false;
  * client's types refuse such a name; a caller without them gets no rows).
  */
 export function viewPredicate(
-  def: Pick<CollectionDef, "views">,
+  def: Pick<CollectionFacts, "views">,
   name: string | undefined,
 ): RowPredicate | undefined {
   if (name === undefined) {

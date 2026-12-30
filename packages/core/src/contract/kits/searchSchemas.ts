@@ -19,18 +19,14 @@ import {
   type JsonSchema,
   type KitSchema,
 } from "./schemas";
+import { SEARCH_DEFAULT_LIMIT, SEARCH_MAX_LIMIT, SEARCH_MAX_QUERY_LENGTH } from "./constants";
 
-/** `search`'s page size when the caller gives none. */
-export const SEARCH_DEFAULT_LIMIT = 20;
-
-/** The largest page `search` returns: a larger `limit` is clamped to it. */
-export const SEARCH_MAX_LIMIT = 100;
-
-/** How long a query must be, once trimmed, unless the contract says otherwise. */
-export const SEARCH_DEFAULT_MIN_LENGTH = 2;
-
-/** The longest query `search` accepts, in characters. */
-export const SEARCH_MAX_QUERY_LENGTH = 256;
+export {
+  SEARCH_DEFAULT_LIMIT,
+  SEARCH_MAX_LIMIT,
+  SEARCH_DEFAULT_MIN_LENGTH,
+  SEARCH_MAX_QUERY_LENGTH,
+} from "./constants";
 
 /** The longest scope value `search` accepts, as for subscriptions (RFC 0003 section 8.2). */
 const MAX_SCOPE_LENGTH = 256;

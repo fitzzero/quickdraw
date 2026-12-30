@@ -7,7 +7,7 @@
 //
 // Pure functions, React-free, and TanStack-free.
 
-import type { CollectionDef } from "../../contract/collections";
+import type { CollectionFacts } from "../../contract/facts";
 import type { OverlayView } from "../optimistic";
 import type { RefusedItem } from "../refused";
 import type { CollectionEntry } from "./collectionLoads";
@@ -35,7 +35,7 @@ const NO_ROWS: ShownRows = Object.freeze({
 /** The scope whose rows are shown, through which view, and to whom. */
 export interface ShownScope {
   readonly collection: string;
-  readonly def: CollectionDef;
+  readonly def: CollectionFacts;
   readonly scope: string;
   readonly predicate: RowPredicate | undefined;
   readonly userId: string | null;

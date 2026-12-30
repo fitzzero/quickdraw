@@ -25,7 +25,7 @@ export interface RealtimeScope {
   readonly reserved: ReadonlySet<string>;
 }
 
-const STREAM_KEYS: ReadonlySet<string> = new Set([
+export const STREAM_KEYS: ReadonlySet<string> = new Set([
   "item",
   "scope",
   "seed",
@@ -34,7 +34,7 @@ const STREAM_KEYS: ReadonlySet<string> = new Set([
   "serve",
   "describe",
 ]);
-const CHANNEL_KEYS: ReadonlySet<string> = new Set([
+export const CHANNEL_KEYS: ReadonlySet<string> = new Set([
   "payload",
   "ratePerSecond",
   "burst",
@@ -42,7 +42,7 @@ const CHANNEL_KEYS: ReadonlySet<string> = new Set([
   "serve",
   "describe",
 ]);
-const EVENT_KEYS: ReadonlySet<string> = new Set(["payload", "describe"]);
+export const EVENT_KEYS: ReadonlySet<string> = new Set(["payload", "describe"]);
 
 /** The longest app room name `ctx.rooms.join` takes, so the longest prefix one can start with. */
 const MAX_ROOM_LENGTH = 256;

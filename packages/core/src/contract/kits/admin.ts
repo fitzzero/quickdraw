@@ -65,9 +65,12 @@ import {
   type AdminUpdateQuery,
   type AdminWritable,
 } from "./adminSchemas";
+import { ADMIN_METHODS } from "./constants";
 import type { ScalarFieldOf } from "./crud";
 import { idInput, nullOutput, type IdInput } from "./crudSchemas";
 import type { KitSchema } from "./schemas";
+
+export { ADMIN_METHODS } from "./constants";
 
 /** The methods the admin kit can add. */
 export type AdminMethodName =
@@ -80,19 +83,7 @@ export type AdminMethodName =
   | "adminSubscribers"
   | "adminReemit";
 
-/** Every method of the admin kit, in the order `expose` defaults to. */
-export const ADMIN_METHODS: readonly AdminMethodName[] = Object.freeze([
-  "adminList",
-  "adminGet",
-  "adminCreate",
-  "adminUpdate",
-  "adminDelete",
-  "adminMeta",
-  "adminSubscribers",
-  "adminReemit",
-]);
-
-/** Type-only: marks a method the admin kit made, and which one. Never set. */
+/** Marks a method the admin kit made, and which one: the client reads it (`marks.ts`). */
 export interface AdminTag<Kind extends AdminMethodName> {
   readonly "~admin"?: Kind;
 }
@@ -207,7 +198,7 @@ type ExposedIn<O> = O extends { readonly expose: readonly (infer Name extends Ad
 /** The entries `admin.contract(options)` returns: one per method it adds. */
 export type AdminMethods<O> = { readonly [Name in ExposedIn<O>]: AdminDefOf<O, Name> };
 
-/** What the server half and the client need to know about a method the admin kit made. */
+/** What the server half needs to know about a method the admin kit made. */
 export interface AdminSpec {
   readonly method: AdminMethodName;
   /** The entity schema the kit was made for: the contract's own, which the server half checks. */
@@ -424,7 +415,10 @@ function contract<const O extends AdminContractOptions>(
   const methods: Record<string, MethodDef> = {};
   for (const name of names) {
     const own = described[name];
-    const def = build(name, base, writable, typeof own === "string" ? own : DESCRIBE[name]);
+    const def = Object.freeze({
+      ...build(name, base, writable, typeof own === "string" ? own : DESCRIBE[name]),
+      "~admin": name,
+    });
     SPECS.set(def, Object.freeze({ ...base, method: name }));
     methods[name] = def;
   }

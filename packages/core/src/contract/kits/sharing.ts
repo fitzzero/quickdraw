@@ -53,6 +53,9 @@ import {
   type ShareInput,
   type UnshareInput,
 } from "./sharingSchemas";
+import { SHARING_METHODS } from "./constants";
+
+export { SHARING_METHODS } from "./constants";
 
 /** How a service's rows are shared: a JSON access list (`jsonAcl`) or a membership table (`members`). */
 export type SharingMode = "acl" | "members";
@@ -74,28 +77,6 @@ export type SharingMethodName = AclMethodName | MembersMethodName;
 
 /** The methods that find their user by name or email: opt-in, since they need `resolveUser`. */
 export type SharingByNameMethod = "shareByName" | "inviteByName";
-
-/** Every method of each mode: those of RFC 0003 section 12.3, then the by-name one. */
-export const SHARING_METHODS: {
-  readonly acl: readonly AclMethodName[];
-  readonly members: readonly MembersMethodName[];
-} = Object.freeze({
-  acl: Object.freeze<AclMethodName[]>([
-    "share",
-    "unshare",
-    "setLevel",
-    "listShares",
-    "shareByName",
-  ]),
-  members: Object.freeze<MembersMethodName[]>([
-    "invite",
-    "remove",
-    "leave",
-    "setRole",
-    "listMembers",
-    "inviteByName",
-  ]),
-});
 
 /** Type-only: marks a method the sharing kit made, and which one. Never set. */
 export interface SharingTag<Kind extends SharingMethodName> {

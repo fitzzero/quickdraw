@@ -5,7 +5,7 @@
 // when it is dropped is `channel.ts`, which a script's `channelOf` uses too.
 
 import { useCallback, useMemo } from "react";
-import type { ChannelDef } from "../../contract/realtime";
+import type { ChannelFacts } from "../../contract/facts";
 import { useConnectionState, useQuickdrawContext } from "../context";
 import { sendMessage, takesMessages } from "./channel";
 
@@ -26,7 +26,7 @@ export interface UseChannelResult<Payload> {
 export function useChannel<Payload>(
   service: string,
   channel: string,
-  def?: ChannelDef,
+  def?: ChannelFacts,
 ): UseChannelResult<Payload> {
   const { connection } = useQuickdrawContext(`${service}.${channel}.useChannel`);
   const state = useConnectionState(connection);

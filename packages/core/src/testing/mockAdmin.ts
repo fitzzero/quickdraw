@@ -16,7 +16,7 @@ import {
   type UseAdminMeta,
 } from "../client/admin";
 import { methodKey } from "../client/keys";
-import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts } from "../contract/facts";
 import type { MockStore } from "./mockLive";
 import { sessionIn, useSessionScope } from "./mockScope";
 
@@ -29,7 +29,7 @@ function statesOf(results: UseQueryResult<unknown>[]): AdminMetaState[] {
 
 /** The mock client's `admin` member of a contract's service, on the mock's cache, with its session's grants. */
 export function mockAdminNamespace(
-  contract: AnyContract,
+  contract: ContractFacts,
   methods: Readonly<Record<string, object>>,
   queryClient: QueryClient,
   store: MockStore,

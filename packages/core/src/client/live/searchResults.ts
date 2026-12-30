@@ -12,10 +12,9 @@
 // optimistic mutations are laid over every result, as over a collection's
 // items.
 
-import type { AnyContract } from "../../contract/defineContract";
-import { searchSpecOf, type SearchSpec } from "../../contract/kits/search";
+import type { ContractFacts, MethodFacts } from "../../contract/facts";
+import { searchMarkOf, type SearchMark } from "../../contract/kits/marks";
 import type { SearchPage } from "../../contract/kits/searchSchemas";
-import type { MethodDef } from "../../contract/methods";
 import type { MethodTarget } from "../members";
 import type { OverlayView } from "../optimistic";
 import type { CollectionState } from "./collectionState";
@@ -36,7 +35,7 @@ export interface SearchCall {
 }
 
 /** The projection a search's results are: `"entity"`, a projection's name, or `undefined` for none of the contract's. */
-function itemName(contract: AnyContract, spec: SearchSpec): string | undefined {
+function itemName(contract: ContractFacts, spec: SearchMark): string | undefined {
   if (spec.item === undefined || spec.item === contract.entity) {
     return "entity";
   }
@@ -44,7 +43,7 @@ function itemName(contract: AnyContract, spec: SearchSpec): string | undefined {
 }
 
 /** The collection a search's results are items of: its scope collection, when its item is the search's. */
-function liveCollection(contract: AnyContract, spec: SearchSpec): string | undefined {
+function liveCollection(contract: ContractFacts, spec: SearchMark): string | undefined {
   const { scope } = spec;
   if (scope === undefined || !Object.hasOwn(contract.collections, scope)) {
     return undefined;
@@ -55,10 +54,10 @@ function liveCollection(contract: AnyContract, spec: SearchSpec): string | undef
 /** The search `target` runs, when the search kit made its method; `undefined` for any other. */
 export function searchTargetOf(
   target: MethodTarget,
-  definition: MethodDef,
-  contract: AnyContract,
+  definition: MethodFacts,
+  contract: ContractFacts,
 ): SearchTarget | undefined {
-  const spec = searchSpecOf(definition);
+  const spec = searchMarkOf(definition);
   if (spec === undefined || target.kind !== "query") {
     return undefined;
   }

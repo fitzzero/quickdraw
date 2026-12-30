@@ -36,7 +36,8 @@
 // React-free, and TanStack-free: the cache whose scopes it reads is a
 // `QueryClient`'s or a live store's (`ReadScope`).
 
-import { matchesFilter, type CollectionDef } from "../contract/collections";
+import { matchesFilter } from "../contract/collections";
+import type { CollectionFacts } from "../contract/facts";
 import type { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
 import { collectionKey, type CollectionQueryKey } from "./keys";
@@ -240,7 +241,7 @@ export function newItem(owner: string, item: unknown): AddedRow {
 
 /** The scope of each collection of entity rows that `row` belongs to, by its scope column and `where`. */
 export function entityScopes(
-  collections: Readonly<Record<string, CollectionDef>>,
+  collections: Readonly<Record<string, CollectionFacts>>,
   row: AddedRow,
 ): [collection: string, scope: string][] {
   return Object.entries(collections).flatMap(([name, def]): [string, string][] => {
