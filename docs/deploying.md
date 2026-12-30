@@ -466,14 +466,15 @@ that something is stored, and it never was. `openDatabase` from
 its limit, and new connections work as soon as the database does, without a
 restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
 
-| What happened                                    | What the app's code gets                                    | `isUnknownOutcome(error)` |
-| ------------------------------------------------ | ----------------------------------------------------------- | ------------------------- |
-| No answer within the limit, to a write or COMMIT | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
-| No answer within the limit, to a read            | the same                                                    | `false`                   |
-| The line broke while a write or a COMMIT waited  | the same                                                    | `true`                    |
-| The line broke while a read waited               | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
-| There was no connection, so nothing was sent     | an error, often `No connection to the database: …`          | `false`                   |
-| The database said no                             | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
+| What happened                                      | What the app's code gets                                    | `isUnknownOutcome(error)` |
+| -------------------------------------------------- | ----------------------------------------------------------- | ------------------------- |
+| No answer within the limit, to a write or COMMIT   | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
+| No answer within the limit, to a read              | the same                                                    | `false`                   |
+| The line broke while a write or a COMMIT waited    | the same                                                    | `true`                    |
+| The line broke while a read waited                 | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
+| The line broke in a transaction, before its COMMIT | Prisma's error, and nothing is stored                       | `false`                   |
+| There was no connection, so nothing was sent       | an error, often `No connection to the database: …`          | `false`                   |
+| The database said no                               | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
 
 The `cause` of a `TIMEOUT` is the error it came from: Prisma's, which names the
 call, or after a COMMIT what `pg` said. The log always has what `pg` said.
@@ -482,15 +483,17 @@ call, or after a COMMIT what `pg` said. The log always has what `pg` said.
 `@fitzzero/quickdraw-core/prisma` tells, also when the app has put an error of its
 own around it (`cause`). With `TIMEOUT` alone nobody can tell: a read says that
 too, and so does a call that only ran too long. It's `false` for a write in a
-transaction that never got to its COMMIT, since that one isn't stored. Of a
-`db.$transaction([...])` nobody can tell how far it got. So with a write in it,
-it's `true` whichever of its statements got no answer, and `false` when it only
-reads.
+transaction that never got to its COMMIT, since that one isn't stored. When the
+line breaks there, the app gets Prisma's error, as after a read. It's `false`, too,
+for the COMMIT of a transaction that wrote nothing. Of a `db.$transaction([...])`
+nobody can always tell how far it got. So with a write in it, it's `true` whichever
+of its statements says `TIMEOUT`, and `false` when it only reads.
 
 A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
-breaks: write `/* writes */ SELECT ...` there. On another driver than
-`openDatabase`'s no raw `SELECT` counts as a write.
+breaks, nor does the COMMIT of a transaction with nothing but that: write
+`/* writes */ SELECT ...` there. On another driver than `openDatabase`'s that
+helps only in a `db.$transaction(async (tx) => ...)`.
 
 ### A write that got no answer
 
@@ -526,10 +529,13 @@ Otherwise it's the first of these that there is:
   all of its fields sets the title to what it was. So when the write also changed
   JSON, a long text, a counter or another row, pages get the row as it is, and
   again when the counter changes, or else once more after 30 seconds. It's certain
-  when the server has read another value in one of these columns before.
+  when the server has read another value in one of these columns before. A column
+  that keeps less than it's given proves nothing when it held the same before: one
+  for a day, after another hour of that day.
 - **Nobody can find** a create without an id of its own that is in no
   transaction, an `updateMany` in none that sets no column which a list or an
-  access policy hangs on (unless its `where` names the ids), raw SQL, and a table
+  access policy hangs on (unless its `where` names the ids), an `update` in none
+  that sets the very key it finds its row by to `null`, raw SQL, and a table
   without an `id`. Those who have the list open see such a write when something
   else changes that row, or when they load the page anew.
 - **It costs nothing as long as the database answers.** A write that takes longer

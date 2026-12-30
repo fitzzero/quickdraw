@@ -23,6 +23,13 @@ describe("mergeRecords", () => {
     ]);
   });
 
+  it("knows a row by its model however that is spelled, as whoever looks for it does", () => {
+    const writes = [task("update", ["title"]), { ...task("update", ["status"]), model: "Task" }];
+    const merged = [task("update", ["title", "status"])];
+    expect(mergeRecords(writes)).toEqual(merged);
+    expect(mergeInDoubt(writes)).toEqual(merged);
+  });
+
   it("unions the fields of ten updates to one row", () => {
     const updates = Array.from({ length: 10 }, (_, index) =>
       task("update", [index % 2 === 0 ? "title" : "status", `field${index % 3}`]),

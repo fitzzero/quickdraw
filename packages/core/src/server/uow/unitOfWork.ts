@@ -132,10 +132,12 @@ export interface TrackedTransaction {
    * `commit` or `rollback`.
    */
   sent(): Sent;
+  /** A statement that writes is sent in it. An array-form one hears of its own by {@link WriteTracker.send}. */
+  tries(): void;
   /**
-   * True for an array-form transaction with a statement that writes
-   * ({@link WriteTracker.send}), also when nobody knows of what row. One that
-   * only reads stores nothing, whatever becomes of its COMMIT.
+   * True once a statement that writes was sent in it, or in a savepoint that
+   * joined it, also when nobody knows of what row, and after a `ctx.touch`. One
+   * that only reads stores nothing, whatever becomes of its COMMIT.
    */
   hasTried(): boolean;
   /** The transaction committed: its writes join the enclosing buffer. */
@@ -504,6 +506,7 @@ function openFrame(
     open: true,
   };
   let committed = false;
+  let hasWritten = false;
   const transaction: TrackedTransaction = {
     setClient: (tx) => {
       frame.tx = tx;
@@ -520,9 +523,20 @@ function openFrame(
       }
     },
     // A savepoint: its writes join this transaction's when it commits.
-    nest: () => openFrame(state, "interactive", (writes) => transaction.record(writes)),
+    nest: () => {
+      const inner = openFrame(state, "interactive", (writes) => {
+        if (inner.hasTried()) {
+          transaction.tries();
+        }
+        transaction.record(writes);
+      });
+      return inner;
+    },
     sent,
-    hasTried,
+    tries: () => {
+      hasWritten = true;
+    },
+    hasTried: () => hasWritten || hasTried() || (frame.buffer ?? []).length > 0,
     commit: () => {
       frame.open = false;
       committed = true;

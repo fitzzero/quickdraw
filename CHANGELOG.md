@@ -26,11 +26,17 @@ places of that change in an app, or makes the edit.
   was true for every `TIMEOUT`. Now it's true for a write or a COMMIT that got no
   answer, whatever the driver calls it, also when the app has put an error of its own
   around it. It's false for a read, for a call that only ran too long, and for a
-  `db.$transaction(async (tx) => ...)` that never got to its COMMIT. Of a
+  `db.$transaction(async (tx) => ...)` that never got to its COMMIT or wrote nothing. Of a
   `db.$transaction([...])` nobody can tell how far it got, so it's true with a write
   in it, and false when it only reads. The function of that name for pages stays
   as it is.
   (note: none, an app hears it only from a database that stops answering)
+- **A transaction whose line to the database breaks before its COMMIT fails with
+  Prisma's error, and no longer with `TIMEOUT`.** So does one that only read, when its
+  COMMIT finds the line broken. Nothing of either is stored, so a page needn't look, and
+  asks a read once more. That is for a database opened with `openDatabase`. One that
+  got no answer within the limit says `TIMEOUT` as before.
+  (note: none, an app hears it only from a database whose line breaks)
 - **What a write takes from somebody stays taken, also when the database's answer
   gets lost.** Somebody is taken out of a chat, the database stores it, and the line
   breaks before its answer arrives. Until now nobody checked that person's access

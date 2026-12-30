@@ -250,6 +250,34 @@ describe.skipIf(server === "")("a database that goes silent (QD_PG_URL)", () => 
   );
 
   it.each(["closed", "reset"] as const)(
+    "transactions that only read, whose COMMIT finds the line %s, store nothing",
+    async (how) => {
+      const tracked = trackPrisma(db);
+      const reads: readonly (() => Promise<unknown>)[] = [
+        () => db.$transaction([db.user.count(), db.user.findMany()]),
+        () => tracked.$transaction([tracked.user.count(), tracked.user.findMany()]),
+        () => tracked.$transaction(async (tx) => await tx.user.count()),
+      ];
+      for (const read of reads) {
+        line.loseAnswerTo("COMMIT", how);
+        const { error } = await timed(read());
+        expect(error).toBeInstanceOf(Error);
+        expect(codeOf(error)).not.toBe("TIMEOUT");
+        expect(isUnknownOutcome(error)).toBe(false);
+      }
+    },
+  );
+
+  it("a write in a transaction whose line breaks before its COMMIT isn't stored", async () => {
+    line.loseAnswerTo("INSERT", "closed");
+    const { error } = await timed(works["a transaction"]?.() ?? Promise.resolve());
+    expect(error).toBeInstanceOf(Error);
+    expect(codeOf(error)).not.toBe("TIMEOUT");
+    expect(isUnknownOutcome(error)).toBe(false);
+    expect(await isThere("maybe")).toBe(false);
+  });
+
+  it.each(["closed", "reset"] as const)(
     "a read whose line is %s is asked once more by the page",
     async (how) => {
       await db.user.count();

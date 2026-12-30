@@ -21,6 +21,7 @@ import {
 import { nameOfKey } from "../server/uow/keys";
 import { leavesOpen, refusesCommit } from "./lostAnswers";
 import { isUnknownOutcome } from "./index";
+import type { TrackedTransaction } from "./tracked";
 import { trackPrisma, type TrackPrismaOptions } from "./trackPrisma";
 
 const line = new LossyLine();
@@ -161,6 +162,7 @@ function dispatcher(options: TrackPrismaOptions = {}) {
 }
 
 type Db = ReturnType<typeof dispatcher>["db"];
+type Tx = TrackedTransaction<Db>;
 
 /** Takes the member out, in each of the three ways. */
 const ways = {
@@ -789,6 +791,71 @@ describe("the error of a write", () => {
     expect(toQuickdrawError(error).code).toBe("INTERNAL");
     expect(told).toEqual([]);
   });
+
+  it.each([
+    ["nothing at all", () => Promise.resolve()],
+    ["reads", async (tx) => void (await tx.user.findMany())],
+    ["a raw read", async (tx) => void (await tx.$queryRaw`SELECT 1 AS one`)],
+    ["a raw read of a text", async (tx) => void (await tx.$queryRawUnsafe(" select 1 AS one"))],
+    [
+      "a read in a savepoint",
+      async (tx) => void (await tx.$transaction(async (inner) => await inner.user.count())),
+    ],
+    [
+      "a write in a savepoint that was taken back",
+      async (tx) => {
+        const taken = tx.$transaction(async (inner) => {
+          await inner.user.update({ where: { id: userId }, data: { name: "Eve" } });
+          throw new Error("changed my mind");
+        });
+        await expect(taken).rejects.toThrow("changed my mind");
+      },
+    ],
+  ] satisfies [string, (tx: Tx) => Promise<void>][])(
+    "doesn't say so of a transaction that stores nothing: %s",
+    async (_name, work) => {
+      const { db, call, told } = dispatcher();
+      line.next("COMMIT", notStored());
+      const error = await call(() => db.$transaction(work));
+      expect(error).toMatchObject({ code: "TIMEOUT" });
+      expect(isUnknownOutcome(error)).toBe(false);
+      expect(told).toEqual([]);
+    },
+  );
+
+  it.each([
+    [
+      "a write in a savepoint",
+      async (tx) => {
+        await tx.$transaction(async (inner) => {
+          await inner.$transaction(async (last) => {
+            await last.user.create({ data: guest });
+          });
+        });
+      },
+    ],
+    [
+      "raw SQL",
+      async (tx) => void (await tx.$executeRaw`UPDATE "User" SET name = 'Eve' WHERE id = 'x'`),
+    ],
+    [
+      "raw SQL with an answer",
+      async (tx) => {
+        await tx.$queryRaw`UPDATE "User" SET name = 'Eve' WHERE id = ${userId} RETURNING id`;
+      },
+    ],
+    [
+      "a table that can't be tracked",
+      async (tx) => void (await tx.verificationToken.create({ data: token })),
+    ],
+  ] satisfies [string, (tx: Tx) => Promise<void>][])(
+    "says so of a transaction whose only write is one that is easy to miss: %s",
+    async (_name, work) => {
+      const { db, call } = dispatcher();
+      line.next("COMMIT", stored());
+      expect(isUnknownOutcome(await call(() => db.$transaction(work)))).toBe(true);
+    },
+  );
 
   it("doesn't say so when it's refused, or when it's in a transaction that never got to its COMMIT", async () => {
     const { db, call } = dispatcher();
