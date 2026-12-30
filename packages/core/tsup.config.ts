@@ -27,6 +27,8 @@ const named = {
   // (dist-smoke checks its code and declarations).
   "client/core": "src/client/core.ts",
   "utils/index": "src/utils/index.ts",
+  // For an app's build, in Node.
+  "bundler/index": "src/bundler/index.ts",
   parser: "src/protocol/parser.ts",
   "prisma/index": "src/prisma/index.ts",
   "testing/index": "src/testing/index.ts",

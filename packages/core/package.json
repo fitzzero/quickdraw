@@ -62,6 +62,10 @@
       "types": "./dist/utils/index.d.ts",
       "import": "./dist/utils/index.js"
     },
+    "./bundler": {
+      "types": "./dist/bundler/index.d.ts",
+      "import": "./dist/bundler/index.js"
+    },
     "./parser": {
       "types": "./dist/parser.d.ts",
       "import": "./dist/parser.js"
@@ -128,6 +132,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitest/coverage-v8": "^4.0.17",
+    "esbuild": "^0.27.0",
     "express": "^4.18.2",
     "express-rate-limit": "^8.3.1",
     "express5": "npm:express@^5.1.0",
