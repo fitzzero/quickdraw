@@ -132,6 +132,12 @@ export interface TrackedTransaction {
    * `commit` or `rollback`.
    */
   sent(): Sent;
+  /**
+   * True for an array-form transaction with a statement that writes
+   * ({@link WriteTracker.send}), also when nobody knows of what row. One that
+   * only reads stores nothing, whatever becomes of its COMMIT.
+   */
+  hasTried(): boolean;
   /** The transaction committed: its writes join the enclosing buffer. */
   commit(): void;
   /** The transaction rolled back: its writes are dropped. */
@@ -479,7 +485,7 @@ function openFrame(
   kind: "interactive" | "batch",
   settle: (writes: readonly WriteRecord[]) => void,
 ): TrackedTransaction {
-  const { sent, tries } = sendingAll(
+  const { sent, tries, hasTried } = sendingAll(
     () => frame.buffer ?? [],
     (writes) => followWrites(state, writes),
   );
@@ -516,6 +522,7 @@ function openFrame(
     // A savepoint: its writes join this transaction's when it commits.
     nest: () => openFrame(state, "interactive", (writes) => transaction.record(writes)),
     sent,
+    hasTried,
     commit: () => {
       frame.open = false;
       committed = true;

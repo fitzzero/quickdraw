@@ -9,8 +9,8 @@
 // | it was created                    | when it's there              | when it isn't          |
 // | it was deleted                    | when the row is gone         | when it's still there  |
 // | it was changed, and its new       | when the changed columns     | when none does, and    |
-// | values are known                  | hold the new values          | those whose old values |
-// |                                   |                              | are known hold them    |
+// | values are known                  | hold the new values, and     | those whose old values |
+// |                                   | that proves it (below)       | are known hold them    |
 // | a column counts up or down        | nobody can say               |                        |
 // | anything else: JSON, a long text, | nobody can say               |                        |
 // | an upsert, a `ctx.touch`          |                              |                        |
@@ -19,8 +19,16 @@
 // written meanwhile. Then everybody is told what the row is now, which a flush
 // does anyway. That costs a frame, and to say nothing could leave a page wrong.
 // They are told once more when a later look reads something else in the columns
-// that count: those that were changed, or those that access hangs on. When there
-// is no such column, once more after half a minute, and that's it.
+// that count: those that were changed, or those that access hangs on. When no
+// such column would show it, once more after half a minute, and that's it.
+//
+// A new value proves nothing by itself: a form that sends all of its fields sets
+// the title to what it was. So a row that holds the new values is one whose
+// change is stored only when that is known: the old value of a column was
+// another one, or an earlier look has read another one. Without that it's enough
+// when these columns are all that was written, since there is nothing else to
+// miss then. Otherwise, with JSON beside the title or another row beside this
+// one, it's unclear.
 //
 // A flush tells of a deleted row without looking. So before it, one more read
 // for each table leaves out the deleted rows that are still there. The same read
@@ -58,6 +66,10 @@ interface Sign {
 interface Speaker extends Taking {
   /** What a look finds in the row when the change to it is stored. None when nobody can say. */
   readonly signs: readonly Sign[];
+  /** A row that holds all of them says that everything is stored, though it may have held them before. */
+  readonly isEnough: boolean;
+  /** Everything may arrive without a change in `columns`: whoever was told is told once more after a while. */
+  readonly isSilent: boolean;
 }
 
 /** Everything a call has written, while nobody knows whether it's stored. */
@@ -71,6 +83,8 @@ export interface InDoubt {
   readonly others: readonly WriteRecord[];
   /** What the speaker held when it was unclear, and everybody was told. */
   told: Told | undefined;
+  /** A look has read another value than a new one. So once the row holds them all, the change has arrived. */
+  hasDiffered: boolean;
 }
 
 /** What a row held, in the columns a look has asked for: `undefined` for one that is gone. */
@@ -88,6 +102,10 @@ export interface Found extends Pick<Told, "values"> {
    * stored, or the speaker is unclear and holds something new.
    */
   readonly news: readonly WriteRecord[] | undefined;
+  /** The speaker held something else than the new values. */
+  readonly differs?: boolean;
+  /** Everybody is told for the second time, and no look would say more. */
+  readonly isLast?: boolean;
   /** Why no look will ever read the speaker, when it's unreadable. */
   readonly error?: unknown;
 }
@@ -113,24 +131,52 @@ function signsOf(write: WriteRecord): Sign[] {
   return [...changed(write), ...given];
 }
 
+/** True when somebody has read the old value, which was another one. */
+function isKnown(sign: Sign): boolean {
+  return Object.hasOwn(sign, "old");
+}
+
+/** True when a row that holds the new values in `columns` has everything that `write` gave it. */
+function saysAll(
+  { fields, before = {}, after = {} }: WriteRecord,
+  columns: readonly string[],
+  counted: readonly string[],
+): boolean {
+  // One that has kept its value is there in any case.
+  const isKept = (field: string): boolean =>
+    Object.hasOwn(before, field) &&
+    Object.hasOwn(after, field) &&
+    isDeepStrictEqual(before[field], after[field]);
+  return counted.length === 0 && fields.every((field) => columns.includes(field) || isKept(field));
+}
+
 /** The write that speaks for `all`, of which `taking` take something from somebody. */
 function speakerOf(all: readonly WriteRecord[], taking: readonly Taking[]): Speaker | undefined {
   if (taking.length > 0) {
-    const speakers = taking.map((one) => ({ ...one, signs: changed(one.write) }));
+    const speakers = taking.map((one) => ({
+      ...one,
+      signs: changed(one.write),
+      isEnough: true,
+      isSilent: one.columns.length === 0,
+    }));
     return (
       speakers.find(({ write, signs }) => write.op === "delete" || signs.length > 0) ?? speakers[0]
     );
   }
   const there = all.find(isNew) ?? all.find(({ op }) => op === "delete");
   if (there !== undefined) {
-    return { write: there, columns: [], signs: [] };
+    return { write: there, columns: [], signs: [], isEnough: true, isSilent: false };
   }
   const speakers = all.map((write): Speaker => {
     const signs = signsOf(write);
-    const columns = signs.length > 0 ? signs.map(({ column }) => column) : valuesOf(write).counted;
-    return { write, columns, signs };
+    const { counted } = valuesOf(write);
+    const columns = [...new Set([...signs.map(({ column }) => column), ...counted])];
+    const isAll = signs.length > 0 && all.length === 1 && saysAll(write, columns, counted);
+    const isEnough = isAll || signs.some(isKnown);
+    return { write, columns, signs, isEnough, isSilent: !isEnough && counted.length === 0 };
   });
   return (
+    speakers.find(({ signs }) => signs.some(isKnown)) ??
     speakers.find(({ signs }) => signs.length > 0) ??
     speakers.find(({ columns }) => columns.length > 0) ??
     speakers[0]
@@ -153,12 +199,18 @@ export function inDoubt(writes: readonly WriteRecord[], doubt: FindTaken): InDou
         speaker,
         others: all.filter((write) => write !== speaker.write),
         told: undefined,
+        hasDiffered: false,
       };
 }
 
+/** True when it's time to tell writes once more that may have arrived without a sign. */
+function isAgain({ speaker, told }: InDoubt, now: number): boolean {
+  return speaker.isSilent && told !== undefined && now - told.at >= TELL_AGAIN_MS;
+}
+
 /** False for writes that were told, and that no look can say more about before it's time to tell them again. */
-export function isDue({ speaker, told }: InDoubt, now: number): boolean {
-  return told === undefined || speaker.columns.length > 0 || now - told.at >= TELL_AGAIN_MS;
+export function isDue(one: InDoubt, now: number): boolean {
+  return one.told === undefined || one.speaker.columns.length > 0 || isAgain(one, now);
 }
 
 function pick(row: StorageRow, columns: readonly string[]): StorageRow {
@@ -167,10 +219,50 @@ function pick(row: StorageRow, columns: readonly string[]): StorageRow {
 
 const DAY_MS = 86_400_000;
 
+/** So many digits a number holds for sure. */
+const EXACT_DIGITS = 15;
+
+/** Two dates: a column may keep only the day of one, or only its time, on the first day of 1970. */
+function isSameDate(now: Date, value: unknown): boolean | undefined {
+  const given = new Date(value as string).getTime();
+  const apart = Math.abs(now.getTime() - given);
+  if (Number.isNaN(apart) || apart === 0) {
+    return apart === 0 || undefined;
+  }
+  const isTime = now.getTime() >= 0 && now.getTime() < DAY_MS && apart % DAY_MS === 0;
+  return apart < DAY_MS || isTime ? undefined : false;
+}
+
+/** Two numbers, of which one may be a text, a bigint or a decimal. */
+function isSameNumber(now: unknown, value: unknown): boolean | undefined {
+  const [held, given] = [String(now), String(value)];
+  if (held === given) {
+    return true;
+  }
+  if (typeof now === "bigint" && typeof value === "bigint") {
+    return false;
+  }
+  const apart = Math.abs(Number(held) - Number(given));
+  if (Number.isNaN(apart)) {
+    return undefined;
+  }
+  if (apart === 0) {
+    const isExact = [held, given].every((one) => one.replace(/\D/g, "").length <= EXACT_DIGITS);
+    return isExact || undefined;
+  }
+  return apart < 1 && !Number.isInteger(Number(given)) ? undefined : false;
+}
+
+/** Two texts. A column may fill one up with blanks, or have its own spelling, as one of UUIDs does. */
+function isSameText(now: string, value: string): boolean | undefined {
+  const plain = (text: string): string => text.trimEnd().toLowerCase();
+  return plain(now) === plain(value) ? undefined : false;
+}
+
 /**
  * Whether a column that holds `now` was given `value`. A caller may write a
- * number, a date or a decimal as a text, and a column may keep less of it: only
- * the day, or two digits. `undefined` when it could be that.
+ * number, a date or a decimal as a text, and a column may keep less of it, or
+ * spell it another way. `undefined` when it could be that.
  */
 function isGiven(now: unknown, value: unknown): boolean | undefined {
   if (isDeepStrictEqual(now, value)) {
@@ -180,18 +272,9 @@ function isGiven(now: unknown, value: unknown): boolean | undefined {
     return false;
   }
   if (typeof now === "string" && typeof value === "string") {
-    return now.trimEnd() === value.trimEnd() ? undefined : false;
+    return isSameText(now, value);
   }
-  const isDate = now instanceof Date;
-  const [held, given] = isDate
-    ? [now.getTime(), new Date(value as string).getTime()]
-    : [Number(now), Number(value)];
-  const apart = Math.abs(held - given);
-  if (Number.isNaN(apart)) {
-    return undefined;
-  }
-  const isRounded = isDate ? apart < DAY_MS : apart < 1 && !Number.isInteger(given);
-  return apart === 0 || (isRounded ? undefined : false);
+  return now instanceof Date ? isSameDate(now, value) : isSameNumber(now, value);
 }
 
 /** What a column that holds `now` says of the change to it. */
@@ -200,12 +283,15 @@ function saidBy(sign: Sign, now: unknown): Found["finding"] {
   if (isStored === true) {
     return "stored";
   }
-  const isOld = Object.hasOwn(sign, "old") ? isDeepStrictEqual(now, sign.old) : isStored === false;
+  const isOld = isKnown(sign) ? isDeepStrictEqual(now, sign.old) : isStored === false;
   return isOld ? "not yet" : "unclear";
 }
 
 /** What `row`, as it is now, says of the write to it. */
-function judge({ write, signs }: Speaker, row: StorageRow | undefined): Found["finding"] {
+function judge(
+  { speaker: { write, signs, isEnough }, hasDiffered }: InDoubt,
+  row: StorageRow | undefined,
+): Found["finding"] {
   if (write.op === "delete") {
     return row === undefined ? "stored" : "not yet";
   }
@@ -218,7 +304,15 @@ function judge({ write, signs }: Speaker, row: StorageRow | undefined): Found["f
     return "stored";
   }
   const [said, ...others] = new Set(signs.map((sign) => saidBy(sign, row[sign.column])));
-  return said === undefined || others.length > 0 ? "unclear" : said;
+  if (said === undefined || others.length > 0) {
+    return "unclear";
+  }
+  return said === "stored" && !isEnough && !hasDiffered ? "unclear" : said;
+}
+
+/** True when the speaker doesn't hold the new values. A column that may keep less of one says nothing. */
+function differs({ signs }: Speaker, row: StorageRow | undefined): boolean {
+  return signs.some(({ column, value }) => isGiven(row?.[column], value) === false);
 }
 
 /** `all`, by the table that `writeOf` each of them is in: a look asks each table once. */
@@ -375,24 +469,24 @@ async function findInTable<D extends InDoubt>(
   const said = all.map((one) => {
     const { write, columns } = one.speaker;
     const row = rows.get(write.id);
-    const finding = judge(one.speaker, row);
+    const finding = judge(one, row);
     const values = row === undefined ? undefined : pick(row, columns);
     const isOther = one.told === undefined || !isDeepStrictEqual(one.told.values, values);
-    const isAgain = columns.length === 0 && isDue(one, performance.now());
-    const tells = finding === "stored" || (finding === "unclear" && (isOther || isAgain));
-    return { one, row, finding, values, tells };
+    const isOff = differs(one.speaker, row);
+    // Once a column has differed, it shows by itself when the change arrives.
+    const mayBeMissed = finding === "unclear" && !isOff && !one.hasDiffered;
+    const isLast = mayBeMissed && isAgain(one, performance.now());
+    const tells = finding === "stored" || (finding === "unclear" && (isOther || isLast));
+    return { one, row, finding, values, tells, isLast, differs: isOff };
   });
   const others = await readOthers(
     storage,
     said.filter(({ tells }) => tells).flatMap(({ one }) => one.others),
   );
   return new Map(
-    said.map(({ one, row, finding, values, tells }) => {
+    said.map(({ one, row, tells, ...found }) => {
       const read = new Map(others).set(rowKey(one.speaker.write), row);
-      return [
-        one,
-        { finding, values, news: tells ? newsOf(storage, one.writes, read) : undefined },
-      ];
+      return [one, { ...found, news: tells ? newsOf(storage, one.writes, read) : undefined }];
     }),
   );
 }

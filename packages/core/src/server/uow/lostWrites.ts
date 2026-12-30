@@ -222,7 +222,7 @@ function createDoubts(parts: LostWritesParts) {
       const now = performance.now();
       const telling: (() => Promise<void>)[] = [];
       for (const lost of open) {
-        const { finding, values, news, error } = found.get(lost) ?? {};
+        const { finding, values, news, error, differs, isLast } = found.get(lost) ?? {};
         if (finding === "unreadable") {
           giveUp(lost, error);
         }
@@ -232,16 +232,14 @@ function createDoubts(parts: LostWritesParts) {
         clearTimeout(lost.timer);
         lost.isLetGo = false;
         lost.answeredAt ??= now;
-        // Nobody can judge it, and no column would say more: the second time is the last.
-        const isLast =
-          news !== undefined && lost.told !== undefined && lost.speaker.columns.length === 0;
+        lost.hasDiffered ||= differs === true;
         if (news !== undefined) {
           lost.told = { values, at: now };
           telling.push(() => tell(parts, lost, news));
         }
         if (finding === "stored") {
           end(lost, "stored");
-        } else if (isLast || now - lost.answeredAt >= GIVE_UP_MS) {
+        } else if (isLast === true || now - lost.answeredAt >= GIVE_UP_MS) {
           end(lost, "unknown");
         }
       }

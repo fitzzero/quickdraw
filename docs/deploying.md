@@ -482,7 +482,10 @@ call, or after a COMMIT what `pg` said. The log always has what `pg` said.
 `@fitzzero/quickdraw-core/prisma` tells, also when the app has put an error of its
 own around it (`cause`). With `TIMEOUT` alone nobody can tell: a read says that
 too, and so does a call that only ran too long. It's `false` for a write in a
-transaction that never got to its COMMIT, since that one isn't stored.
+transaction that never got to its COMMIT, since that one isn't stored. Of a
+`db.$transaction([...])` nobody can tell how far it got. So with a write in it,
+it's `true` whichever of its statements got no answer, and `false` when it only
+reads.
 
 A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
@@ -511,14 +514,19 @@ A transaction is stored as a whole or not at all, so one row speaks for all of i
 When it takes something from somebody, it's the row that says so (next section).
 Otherwise it's the first of these that there is:
 
-| What the write did to the row                                      | It's stored                                                                    |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Created it                                                         | When it's there                                                                |
-| Deleted it                                                         | When it's gone                                                                 |
-| Changed numbers, dates, `true` or `false`, `null`, or short texts  | When it holds the new values                                                   |
-| Only counted, as `{ increment: 1 }` does                           | Nobody can say. Pages get the row as it is, and again when that number changes |
-| Only JSON or texts of more than 200 characters, an upsert, a touch | Nobody can say. Pages get the row as it is, and once more after 30 seconds     |
+| What the write did to the row                                      | It's stored                                                                                          |
+| ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| Created it                                                         | When it's there                                                                                      |
+| Deleted it                                                         | When it's gone                                                                                       |
+| Changed numbers, dates, `true` or `false`, `null`, or short texts  | When it holds the new values, and it's known that it didn't before, or that nothing else was written |
+| Only counted, as `{ increment: 1 }` does                           | Nobody can say. Pages get the row as it is, and again when that number changes                       |
+| Only JSON or texts of more than 200 characters, an upsert, a touch | Nobody can say. Pages get the row as it is, and once more after 30 seconds                           |
 
+- **New values prove nothing when nobody knows the old ones.** A form that sends
+  all of its fields sets the title to what it was. So when the write also changed
+  JSON, a long text, a counter or another row, pages get the row as it is, and
+  again when the counter changes, or else once more after 30 seconds. It's certain
+  when the server has read another value in one of these columns before.
 - **Nobody can find** a create without an id of its own that is in no
   transaction, an `updateMany` in none that sets no column which a list or an
   access policy hangs on (unless its `where` names the ids), raw SQL, and a table

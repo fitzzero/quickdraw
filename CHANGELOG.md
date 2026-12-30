@@ -26,7 +26,9 @@ places of that change in an app, or makes the edit.
   was true for every `TIMEOUT`. Now it's true for a write or a COMMIT that got no
   answer, whatever the driver calls it, also when the app has put an error of its own
   around it. It's false for a read, for a call that only ran too long, and for a
-  transaction that never got to its COMMIT. The function of that name for pages stays
+  `db.$transaction(async (tx) => ...)` that never got to its COMMIT. Of a
+  `db.$transaction([...])` nobody can tell how far it got, so it's true with a write
+  in it, and false when it only reads. The function of that name for pages stays
   as it is.
   (note: none, an app hears it only from a database that stops answering)
 - **What a write takes from somebody stays taken, also when the database's answer

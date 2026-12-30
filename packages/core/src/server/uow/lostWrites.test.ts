@@ -839,11 +839,63 @@ describe("a write that takes nothing from anybody", () => {
       known();
     });
 
+    /** What a form with all of its fields gives a row, whose title stays as it was. */
+    const same = { values: { title: "Old" } };
+
+    it.each([
+      ["JSON", [task("t1", { fields: ["title", "details"] }, same)]],
+      ["another row", [task("t1", {}, same), task("t3", { fields: ["details"] }, {})]],
+    ])("prove nothing when the row had them before, beside %s", async (_name, writes) => {
+      const { store, events, log } = lost(...writes);
+      await pass(10 * MINUTE);
+      const what = writes.map(({ id }) => `update ${id}`).join(", ");
+      expect(events).toEqual([`0s told: ${what}`, `30s told: ${what}`]);
+      expect(store.reads.at(-1)).toMatch(/^30s/);
+      expect(log().at(-1)?.message).toContain("found 0 stored");
+    });
+
+    it("prove nothing beside a column that counts, and that one shows when it arrives", async () => {
+      const { store, events, known } = lost(
+        task("t1", {}, { values: { seen: true }, counted: ["likes"] }),
+      );
+      store.put("task", { id: "t1", seen: true, likes: 1 });
+      await pass(40_000);
+      expect(events).toEqual(["0s told: update t1"]);
+      store.put("task", { id: "t1", seen: true, likes: 2 });
+      await pass(MINUTE);
+      expect(events.slice(1)).toEqual(["42s told: update t1"]);
+      known();
+    });
+
+    it("are proof when somebody has read another value before", async () => {
+      const fields = ["status", "details"];
+      const { store, events } = lost(
+        task("t1", { fields, before: { status: "open" }, after: { status: "done" } }, {}),
+      );
+      store.put("task", { id: "t1", status: "done" });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["0s told: update t1"]);
+      expect(store.reads).toHaveLength(1);
+    });
+
+    it("are proof once a look has read another value", async () => {
+      const { store, events } = lost(
+        task("t1", { fields: ["title", "details"] }, { values: { title: "New" } }),
+      );
+      await pass(3_000);
+      expect(events).toEqual([]);
+      store.put("task", { id: "t1", title: "New" });
+      await pass(10 * MINUTE);
+      expect(events).toEqual(["4s told: update t1"]);
+      expect(store.reads).toHaveLength(3);
+    });
+
     const noon = new Date("2026-12-30T12:00:00.000Z");
     it.each([
       ["a date as a text", noon, noon.toISOString()],
       ["a decimal as a text", { toString: () => "1.5" }, "1.50"],
       ["a number for a bigint", 7n, 7],
+      ["a long number as a text", 9007199254740993n, "9007199254740993"],
       ["nothing", null, null],
     ])("count when they are written another way: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));
@@ -856,7 +908,14 @@ describe("a write that takes nothing from anybody", () => {
     it.each([
       ["only the day", new Date("2026-12-30T00:00:00.000Z"), noon],
       ["two digits", 0.33, 0.333],
+      ["only the time", new Date("1970-01-01T12:00:00.000Z"), noon],
       ["a text of a fixed length", "ab  ", "ab"],
+      ["its own spelling of a UUID", "0b5c-9e1f", "0B5C-9E1F"],
+      [
+        "fewer digits than a long number",
+        { toString: () => "9007199254740992" },
+        "9007199254740993",
+      ],
     ])("may be more than the column keeps: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));
       store.put("task", { id: "t1", x: holds });
@@ -869,6 +928,7 @@ describe("a write that takes nothing from anybody", () => {
     it.each([
       ["another date", new Date(0), noon],
       ["another number", 2, 3],
+      ["another long number", 9007199254740992n, 9007199254740993n],
       ["another text", "2", "2.0"],
       ["something", null, "x"],
     ])("aren't there when the row holds something else: %s", async (_name, holds, given) => {
@@ -883,7 +943,7 @@ describe("a write that takes nothing from anybody", () => {
     const name = (email: string): string => nameOfKey({ email }) ?? "";
 
     it("is told by its id, once the row was read", async () => {
-      const { store, events } = lost(
+      const { store, events, known } = lost(
         task(name("ada@example.com"), {}, { values: { title: "New" } }),
         task(name("bob@example.com"), {}, { values: { title: "New" } }),
         task(name("nobody@example.com"), {}, { values: { title: "New" } }),
@@ -892,6 +952,7 @@ describe("a write that takes nothing from anybody", () => {
       store.put("task", { id: "u2", email: "bob@example.com", title: "New" });
       await pass(0);
       expect(events).toEqual(["0s told: update u1, update u2"]);
+      known();
     });
 
     it("isn't stored as long as no row has that key", async () => {
@@ -927,7 +988,7 @@ describe("a write that takes nothing from anybody", () => {
       reconnect: () => undefined,
     });
     const values = { title: "New" };
-    looks.lost(
+    const ended = looks.lost(
       [
         task("t1", {}, { values }),
         task("t2", { after: { projectId: "p1", status: "done" } }, { values }),
@@ -946,6 +1007,7 @@ describe("a write that takes nothing from anybody", () => {
     ]);
     // The row that speaks, and then the others.
     expect(store.reads).toEqual(["0s task", "0s task"]);
+    ended?.known();
   });
 });
 

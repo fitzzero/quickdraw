@@ -5,6 +5,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { LossyLine, noAnswer, notStored, stored } from "../../test/prisma/lossyLine";
 import { QuickdrawError } from "../protocol/errors";
+import { toQuickdrawError } from "../server/pipeline/errors";
 import { storageOf } from "../server/storage";
 import type { FlushOrigin, FlushSink } from "../server/uow/flushSink";
 import { valuesOf } from "../server/uow/records";
@@ -769,6 +770,24 @@ describe("the error of a write", () => {
     const error = await errorOf(work, picked);
     expect(isUnknownOutcome(error)).toBe(true);
     expect(isUnknownOutcome(new Error("Couldn't add Bob", { cause: error }))).toBe(true);
+  });
+
+  it("says so of a batch with a write, though only a read in it may have failed", async () => {
+    const { db, call } = dispatcher();
+    line.next("COMMIT", notStored(adapter("ConnectionClosed")));
+    const rename = db.user.update({ where: { id: userId }, data: { name: "Eve" } });
+    const error = await call(() => db.$transaction([rename, db.user.count()]));
+    expect(isUnknownOutcome(error)).toBe(true);
+  });
+
+  it("doesn't say so of a batch that only reads", async () => {
+    const { db, call, told } = dispatcher();
+    line.next("COMMIT", notStored(known("P1017")));
+    const error = await call(() => db.$transaction([db.user.count(), db.user.findMany()]));
+    expect(error).toMatchObject({ code: "P1017" });
+    expect(isUnknownOutcome(error)).toBe(false);
+    expect(toQuickdrawError(error).code).toBe("INTERNAL");
+    expect(told).toEqual([]);
   });
 
   it("doesn't say so when it's refused, or when it's in a transaction that never got to its COMMIT", async () => {

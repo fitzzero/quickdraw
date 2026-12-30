@@ -417,6 +417,23 @@ describe("everybody who has the list open gets what is stored, when the answer g
     },
   );
 
+  it("a form with all of its fields arrives late, and its title is the same", async () => {
+    const { app, run } = await start();
+    const bosPage = browse(app, board.bo);
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
+    const where = { id: board.t1 };
+    // The look sees the title that the row had before. The number is what comes late.
+    const write = { title: "T1", ordinal: { increment: 1 } };
+    line.next("write", notStored());
+    await expect(run((db) => db.task.update({ where, data: write }))).rejects.toMatchObject({
+      code: "TIMEOUT",
+    });
+    await app.frames.waitFor({ event: "qd:c", userId: board.bo });
+    expect(bosPage.items()).toMatchObject([{ ordinal: 0 }]);
+    await h.prisma.task.update({ where, data: write });
+    await eventually(() => expect(bosPage.items()).toMatchObject([{ ordinal: 1 }]));
+  });
+
   it.each(ways)("nobody hears anything when it isn't stored: %s", async (_way, picked, send) => {
     const { app, run, open, heard } = await start();
     await open(board.bo);

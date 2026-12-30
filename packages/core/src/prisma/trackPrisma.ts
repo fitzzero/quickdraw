@@ -346,7 +346,8 @@ async function settled(
  * transaction of its own, wherever it is begun, so its frame commits on its
  * own: the root client's operations in it are its own, while one made on a
  * transaction's client runs in that transaction all the same (the hook
- * awaits it there) and is recorded there.
+ * awaits it there) and is recorded there. When its answer gets lost, nobody
+ * can tell whether that was the COMMIT's: with a write in it, it may be stored.
  */
 async function batch(
   { tracker, isOpen }: SharedRuntime,
@@ -356,7 +357,11 @@ async function batch(
 ): Promise<unknown> {
   const frame = tracker.openTransaction("batch");
   return await settled(frame, [], () =>
-    ended(frame.sent(), () => frame.run(() => client.$transaction(arg, options)), isOpen),
+    ended(
+      frame.sent(),
+      () => frame.run(() => client.$transaction(arg, options)),
+      (error) => frame.hasTried() && isOpen(error),
+    ),
   );
 }
 

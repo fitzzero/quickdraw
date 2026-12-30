@@ -77,8 +77,10 @@ export function sending(writes: Tried, scope: UnitOfWorkScope, logger: Logger): 
 export interface SentAll {
   /** Only its COMMIT is left, or an array-form one begins. */
   sent(): Sent;
-  /** An array-form one has one more statement. */
+  /** An array-form one has one more statement that writes. */
   tries(writes: Tried): void;
+  /** An array-form one has such a statement. */
+  hasTried(): boolean;
 }
 
 /**
@@ -103,5 +105,6 @@ export function sendingAll(written: Tried, follow: (writes: Tried) => Sent | und
       tried.push(writes);
       begin();
     },
+    hasTried: () => tried.length > 0,
   };
 }
