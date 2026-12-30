@@ -108,7 +108,7 @@ function createReport(logger: Logger) {
         logger.warn(
           `The database gave no answer to ${writer}, which may take something from somebody. ` +
             "The server looks whether it's stored, and logs when that is known of every such write " +
-            '(docs/deploying.md, "When the database stops answering")',
+            '(docs/deploying.md, "When the database goes silent")',
           { category, service, method, requestId },
         );
       }

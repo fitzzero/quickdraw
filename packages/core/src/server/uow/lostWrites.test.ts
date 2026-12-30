@@ -707,7 +707,7 @@ describe("the log", () => {
         message:
           "The database gave no answer to chatService.takeOut, which may take something from somebody. " +
           "The server looks whether it's stored, and logs when that is known of every such write " +
-          '(docs/deploying.md, "When the database stops answering")',
+          '(docs/deploying.md, "When the database goes silent")',
       },
     ]);
     lost?.known();

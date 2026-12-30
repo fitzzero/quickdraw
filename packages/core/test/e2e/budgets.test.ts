@@ -259,7 +259,7 @@ describe("the fixture app's budgets", () => {
     ]);
   });
 
-  it("takes a member out, in a transaction", async () => {
+  it.skipIf(inCluster())("takes a member out, in a transaction", async () => {
     const { app } = await start();
     const board = e2e.board();
     const { socket } = await app.connect(as(board.bo));

@@ -103,7 +103,7 @@ export interface TrackPrismaOptions {
    * stored all the same, in the words of the app's own database or driver:
    * no answer came, or the line broke. The server then looks for the row, and
    * whoever lost something by that write is out as soon as it finds it stored
-   * (docs/deploying.md, "When the database stops answering"). It counts beside
+   * (docs/deploying.md, "When the database goes silent"). It counts beside
    * what quickdraw knows itself: a `TIMEOUT`, as a database opened with
    * `openDatabase` says it, and Prisma's `P1008` and `P1017`. The COMMIT of a
    * transaction needs no word of it: after any error but a refusal the server

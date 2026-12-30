@@ -487,6 +487,59 @@ A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
 that calls a function which writes says nothing of `TIMEOUT` when its line
 breaks: write `/* writes */ SELECT ...` there.
 
+### Whoever loses something by such a write
+
+Ada takes Ben out of a chat. The database stores it, and its answer gets lost.
+The app's code hears an error, and nothing runs that it does after a commit. So
+the server finds out by itself, or Ben would go on reading:
+
+1. **It looks for the row at once,** before any later live update leaves. When
+   it's stored, everybody hears of it as always, and Ben is out first. Then Ben's
+   connections are closed. A page whose connection was closed comes back by
+   itself, with what it may read then. When it isn't stored, Ben goes on reading,
+   and nobody notices anything.
+2. **When the database says nothing for a second,** Ben's connections are closed
+   on every server. The pages say that they're reconnecting, keep what they show,
+   and get in once the database answers. Nobody else's page connects anew.
+3. **It looks again** every 2 to 5 seconds until it knows. A COMMIT that was held
+   up on the line can arrive late, so it goes on for 2 minutes after the
+   database's first answer.
+
+So this is what Ben can still read, and for how long:
+
+| What happened                                          | What                                                                   | How long                                         |
+| ------------------------------------------------------ | ---------------------------------------------------------------------- | ------------------------------------------------ |
+| The line breaks, and others work                       | New messages                                                           | Milliseconds                                     |
+| One line goes silent without an error, and others work | New messages                                                           | About 1 second                                   |
+| The whole database is silent                           | Presence, streams and room events. Nobody can store a new message then | About 2 seconds                                  |
+| The COMMIT was held up, and arrives later              | New messages. Until it arrives, Ben is a member                        | Up to 2 seconds after it has arrived             |
+| Nobody can say whom the write concerns                 | The same while the database is silent, and new messages after that     | Up to 5 seconds after the database answers again |
+
+With several servers, what another one sends in that time reaches Ben too. After
+any removal it's the same, for some milliseconds.
+
+- **Whom it concerns** the write itself says: whose membership row is deleted,
+  moved, or gives a lower level, to whom the column of `owner` or the list of
+  `jsonAcl` gives less than before, whose service-wide grants are written, and
+  whose own row is deleted. After a write to somebody's grants their pages connect
+  anew in any case, because nobody has read what was there before.
+- **Nobody can say** after a `ctx.touch`, when any other row is deleted, or when a
+  column changes that `inherit` or a `resolver` reads. No connection is closed
+  then. Once the write is found, everybody's access is checked, as after any write.
+- **What an app does by hand after a commit doesn't run** when the answer gets
+  lost: `ctx.rooms.leave`, `disconnectUser`, the admin kit's `onCommitted`. For
+  the people named their closed connection makes up for it. Anything else that has
+  to happen belongs in a `finally`.
+- **An app with a driver of its own** says once after which errors a write may be
+  stored that isn't in a transaction, or a whole `db.$transaction([...])`:
+  `trackPrisma(client, { isUnknownOutcome: (error) => ... })`. With `openDatabase`
+  there is nothing to say, and about the COMMIT of
+  `db.$transaction(async (tx) => ...)` there never is: after any error that isn't a
+  refusal, the server looks.
+- **The log has two lines for each outage,** not two for each write: "The database
+  gave no answer to ...", and "Nothing is in doubt any more. ..." with how many
+  writes were stored.
+
 ### Settings
 
 An option of `openDatabase` goes before its variable.
@@ -769,6 +822,21 @@ first four is wrong.
   nodes' change logs keep it marked deleted until its next write, so an
   access change on its anchors there does not revoke its subscribers until
   then (the flushing node corrects its own log).
+- A write that takes something from somebody, and whose answer got lost ("Whoever
+  loses something by such a write"), isn't noticed in two cases: its COMMIT
+  arrives more than 2 minutes after the database answers again, or its server
+  crashes before it has looked. That person then reads on until their page
+  connects anew. `idle_in_transaction_session_timeout` rules out the first, and
+  `openDatabase` sets it.
+- Nobody looks for what the tracked client doesn't see: raw SQL and an untracked
+  client without `ctx.touch`. The same goes for grants that are written outside a
+  transaction by another key than the user's id
+  (`update({ where: { email }, data: { serviceAccess } })`), and for a statement
+  inside a transaction that got no answer when the app catches that and commits.
+- A `delete` outside a transaction that names its row by another key than the id,
+  and whose answer got lost: nobody knows that id any more. Whoever lost their
+  access by it is out, but a list of these rows shows the row until it's loaded
+  again.
 - The two nodes of the test projects run in one process: state kept per
   module (the process clock of `rev.ts`) is shared by them there, unlike in a
   real deployment; the counter's own tests run each node's counter apart.

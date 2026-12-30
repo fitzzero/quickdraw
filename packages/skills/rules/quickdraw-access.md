@@ -363,6 +363,13 @@ channel `requires`.
   flush then revokes what a demoted user held (`qd:revoked`), moves them to
   their new field tier, and updates `via` collections. A write the tracked
   client cannot see needs `ctx.touch`, or the revocation never happens.
+- When the database gives no answer to such a write (`TIMEOUT`), the server
+  finds out by itself whether it's stored, and whoever lost something is out
+  all the same (`docs/deploying.md`, "Whoever loses something by such a
+  write"). What you do by hand after the write doesn't run then:
+  `ctx.rooms.leave`, `qd.disconnectUser`, an `onCommitted`. For the people
+  concerned their closed connection makes up for it. Put anything else that
+  has to happen in a `finally`, never after the `await` alone.
 
 ## Testing
 
