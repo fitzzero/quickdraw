@@ -71,7 +71,10 @@ tsconfig.base.json  # shared compiler flags; each package's tsconfig.json extend
 
 Each package's export map lives in its own `package.json`. Core's has `.`
 (contracts, kits' contract halves, errors, protocol types; browser-safe and
-dependency-free), `./server`, `./server/auth`, `./server/express`,
+dependency-free), `./server`, `./server/app` (`defineApp`, `startMcp`: an app's server in
+one file, the only entry that loads Express itself; nothing else in core imports
+`src/server/app`, except that `./testing`'s `testServer` reads its `app.ts`, which has no
+imports but types), `./server/auth`, `./server/express`,
 `./server/mcp`, `./server/otel`, `./prisma`, `./prisma/postgres` (`openDatabase`, the
 only entry that loads `pg` and Prisma's adapter), `./client` (opens with
 `"use client"`), `./client/core` (the client without React or TanStack:
@@ -118,7 +121,8 @@ layout that `bun run typecheck` compiles through
 `<!-- example: <file>[#region] -->` marker. Edit the source file, then run
 `bun run readme:sync` in `packages/core` and `bun run format`;
 `test/readme/readme.test.ts` fails on a stale copy or an unmarked
-TypeScript block. Vitest never runs the example app itself. The same
+TypeScript block. Of the example app Vitest runs the component tests and
+`apps/api/src/app.test.ts`, its whole server through `testServer`. The same
 command writes the copies the packages ship (`npm pack` adds a package's
 own README.md and LICENSE): `packages/core/README.md` (the root README with
 its relative links made relative to `packages/core`) and the `LICENSE` of

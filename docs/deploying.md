@@ -552,6 +552,56 @@ of them:
   another request its time. Their sockets are destroyed, since a goodbye never
   gets an answer.
 
+## The settings of an app
+
+What an app of `defineApp`'s (README, "An app in one file") reads from its
+environment. It looks at all of them as it starts, and says everything that is
+wrong at once, a line for each: `<what is wrong> — refusing to start`. Then it ends
+with 1.
+
+"Elsewhere" is any `NODE_ENV` but `development` and `test`: `production`, `staging`,
+and none at all.
+
+| Setting                                                                                    | What it is                                                                                                                                               | The server doesn't start                                                                                                    |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                                                 | `development` and `test` have what makes a developer's life easy: fallbacks for some of these, and the sign-ins for development                          |                                                                                                                             |
+| `DATABASE_URL`                                                                             | The database's address                                                                                                                                   | without it, elsewhere                                                                                                       |
+| `DB_QUERY_TIMEOUT_MS`, `DB_POOL_MAX`, `DB_POOL_MIN`                                        | The line to it (above)                                                                                                                                   | when `problem()` of the database has a sentence                                                                             |
+| `JWT_SECRET`                                                                               | Signs the sessions. A fixed one stands in for it in development and in tests                                                                             | without it, elsewhere; with fewer than 32 characters                                                                        |
+| `ENCRYPTION_KEY`                                                                           | Encrypts what the sign-in providers hand out, where an app stores it (`encrypt`)                                                                         | without it, elsewhere; when it isn't 64 hexadecimal digits                                                                  |
+| `CLIENT_URL`                                                                               | The web app's address: where a sign-in returns, and the first page that may ask. Default: `http://localhost:3000`                                        | without it, elsewhere; when it's no web address                                                                             |
+| `EXTRA_ALLOWED_ORIGINS`                                                                    | The web app's other addresses, with commas between them. In development and in tests any port of localhost may ask too                                   | when one of them is no web address                                                                                          |
+| `API_URL`                                                                                  | The server's public address: Google and the others send people back there. Default: `http://localhost:<port>`                                            | without it, elsewhere, and in development too when a web app is on another machine; when it's no web address                |
+| `BACKEND_PORT`, else `PORT`                                                                | The port. Default: 4000                                                                                                                                  | when it's no number from 0 to 65535                                                                                         |
+| `SERVER_IP`                                                                                | What the log calls this machine when it says where the server runs. Default: `localhost`                                                                 |                                                                                                                             |
+| `TRUST_PROXY`                                                                              | How many proxies stand in front, `0` or `false` for none ("Behind a proxy", below). Default: 1 in production and behind an `https:` `API_URL`, else none | when it's no number, and with `true` most of all: anybody could then name an address of their own and walk past every limit |
+| `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the same with `DISCORD_` and with `GITHUB_` | The keys of a sign-in that the app names. One without them isn't offered                                                                                 | when one of the two is missing; when the app has no other way to sign in and all of them are                                |
+| `SERVICE_DEFAULT_ACCESS`                                                                   | What everybody who signs in may do: `taskService:Read,labelService:Read`. An app's `grants` begin with it (`defaultServiceAccess()`)                     | when it gives more than `Read`, elsewhere                                                                                   |
+| `ENABLE_MOCK_OAUTH`                                                                        | `true`: the sign-in `"demo"`, as anybody it shows                                                                                                        | with it, elsewhere                                                                                                          |
+| `ENABLE_DEV_CREDENTIALS`                                                                   | `true`: a socket is whom it says by a user id alone (`signIn.devCredentials`)                                                                            | with it, elsewhere                                                                                                          |
+| `COOKIE_DOMAIN`                                                                            | The domain whose hosts share the session's cookie. Default: this host alone                                                                              |                                                                                                                             |
+| `LOG_LEVEL`                                                                                | `debug`, `info`, `warn` or `error`: the lowest that `createServerLogger()` writes. Default: `info`                                                       |                                                                                                                             |
+| `BUILD_VERSION`                                                                            | What `/api`, the traces and an agent say that runs here. A deploy sets it to its commit                                                                  |                                                                                                                             |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`                                                              | Where the traces go. Without it there are none                                                                                                           | when it's no `http:` or `https:` address; when a package that traces need isn't installed                                   |
+| `OTEL_TRACES_SAMPLER_ARG`                                                                  | The share of traces to keep. Default: all of them in development and in tests, a tenth elsewhere                                                         | when it's no number from 0 to 1, once there are traces                                                                      |
+| `OTEL_SERVICE_NAME`                                                                        | What the app is called in its traces. Default: its `name`                                                                                                |                                                                                                                             |
+| `DOTENV_CONFIG_PATH`                                                                       | The one file with settings, in the place of `envFiles`                                                                                                   |                                                                                                                             |
+| `MCP_USER_ID`                                                                              | The person an agent acts for (`startMcp`). Without it nobody                                                                                             |                                                                                                                             |
+| the app's own                                                                              |                                                                                                                                                          | when one of its `problems` has a sentence                                                                                   |
+
+- **Node reads the files with settings** (`envFiles`), and what is set already stays.
+  It ends a value at the next quotation mark, also behind a backslash: `"a \" b"`
+  is `a \`, where `dotenv` has `a \" b`. Quote such a value with the other kind,
+  `'a " b'`.
+- **`startMcp` asks less,** since no page is connected to it: `SERVICE_DEFAULT_ACCESS`,
+  and the database's.
+- **Whoever reads a setting as a module is loaded reads it before the files.** Read
+  it in a function, as `apiUrl()`, `jwtSecretFromEnv()` and the others from
+  `@fitzzero/quickdraw-core/server/app` do.
+- **The end has to fit into what the platform gives.** Cloud Run ends a process ten
+  seconds after `SIGTERM`. `server: { shutdownTimeoutMs: 6_000 }` limits what the
+  services and the server take, and the last traces take up to three more.
+
 ## Cloud Run
 
 - **WebSocket only, or session affinity.** Connect clients with
@@ -576,7 +626,8 @@ of them:
   `onFlush: otelOnFlush({ meter })` (README, "Observability"; collection
   reads and live updates never reach `onCall`): a node whose event loop
   stalls delays every node's access changes.
-- **Shutdown.** On `SIGTERM`, `await server.close()`, then close the Valkey
+- **Shutdown.** An app of `defineApp`'s ends by itself, in the right order. By hand:
+  on `SIGTERM`, `await server.close()`, then close the Valkey
   clients (`redis.cleanup()`). What the services hold in memory comes first:
   `close()` calls the functions their `onStart` gave back, and waits for them.
   Cloud Run ends the process ten seconds after `SIGTERM`, whatever still runs,
@@ -591,7 +642,9 @@ of them:
 
 A hosted development or staging instance behind a TLS tunnel or a load
 balancer is behind a proxy as much as production is (the template's QA,
-findings F9.3 and F10.4). Three settings follow the proxy, not `NODE_ENV`:
+findings F9.3 and F10.4). Three settings follow the proxy, not `NODE_ENV`. An app
+of `defineApp`'s has them from `TRUST_PROXY` and `API_URL` ("The settings of an
+app"):
 
 - **`trust proxy`.** Express reads the client's address from
   `X-Forwarded-For` only when told to trust the proxy, and the rate
@@ -618,7 +671,9 @@ Number(process.env.TRUST_PROXY ?? 0))`, with `TRUST_PROXY=1` behind one.
 
 What every deployed process needs, whatever its size (the 5.1 audit's
 CLIENT-8 and TRANSPORT-2). Each item is a default an app inherits or a
-setting no default can make for it.
+setting no default can make for it. An app of `defineApp`'s has CORS, the limits
+for its callers and the log right by itself, and doesn't start when one of the
+first four is wrong.
 
 - **`NODE_ENV=production`** on every deployed process, staging included. It
   turns off the development warnings and the console logger's `debug`, makes
