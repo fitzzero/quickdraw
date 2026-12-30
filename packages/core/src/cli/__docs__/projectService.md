@@ -57,6 +57,21 @@ Input:
 
 Output: `number`.
 
+### `takeOut`
+
+A mutation.
+
+- MCP tool (default name): `projectService_takeOut`
+
+Input:
+
+| Field       | Type     |
+| ----------- | -------- |
+| `projectId` | `string` |
+| `userId`    | `string` |
+
+Output: `number`.
+
 ### `setGrants`
 
 A mutation.

@@ -152,13 +152,16 @@ const silentAfter =
     throw noAnswer();
   };
 
+/** Waits for something that takes a moment, or more than a second when the database is silent. */
+const eventually = (check: () => void): Promise<void> => vi.waitFor(check, { timeout: 4_000 });
+
 /** Makes a call that the silent database holds back, and has the database go on once it's there. */
 async function heldBack<T>(call: () => Promise<T>): Promise<T> {
   const before = line.waiting;
   const answer = call();
   answer.catch(() => undefined);
   // It reads whether it may, unless the server has kept that. Then it reads the row.
-  await vi.waitFor(() => expect(line.waiting).toBeGreaterThan(before));
+  await eventually(() => expect(line.waiting).toBeGreaterThan(before));
   line.goOn();
   return await answer;
 }
@@ -289,7 +292,7 @@ describe("the page of whoever is out", () => {
     line.next("COMMIT", stored());
     // What the app does once somebody is out never runs: `rooms.leave`.
     await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
-    await vi.waitFor(() => expect(bosPage.socket.connected).toBe(false));
+    await eventually(() => expect(bosPage.socket.connected).toBe(false));
     app.server.rooms.emit(`project:${board.p1}`, taskContract, "rang", { bell: "door" });
     await app.frames.waitFor({ event: "qd:event", userId: board.cy });
     expect(app.frames({ event: "qd:event", userId: board.bo })).toEqual([]);
@@ -299,10 +302,10 @@ describe("the page of whoever is out", () => {
   it("comes back by itself, and isn't let in", async () => {
     const { app, run } = await start();
     const bosPage = browse(app, board.bo);
-    await vi.waitFor(() => expect(bosPage.titles()).toEqual(["T1"]));
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
     line.next("COMMIT", stored());
     await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
-    await vi.waitFor(() => {
+    await eventually(() => {
       expect(bosPage.connected()).toBe(2);
       expect(bosPage.error()).toBe("FORBIDDEN");
     });
@@ -312,12 +315,12 @@ describe("the page of whoever is out", () => {
   it("doesn't come back at all when the account is gone, though the app says nothing of it", async () => {
     const { app, run } = await start();
     const bosPage = browse(app, board.bo);
-    await vi.waitFor(() => expect(bosPage.titles()).toEqual(["T1"]));
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
     line.next("COMMIT", stored());
     const goAway = () =>
       h.db.$transaction(async (tx) => await tx.user.delete({ where: { id: board.bo } }));
     await expect(run(goAway)).rejects.toMatchObject({ code: "TIMEOUT" });
-    await vi.waitFor(() => expect(bosPage.status()).toBe("refused"));
+    await eventually(() => expect(bosPage.status()).toBe("refused"));
     expect(bosPage.connected()).toBe(1);
   });
 
@@ -348,20 +351,20 @@ describe("while nobody knows whether it's stored", () => {
     const { app, run, open } = await start();
     const pages = await Promise.all(others.map(async (id) => await open(id)));
     const bosPage = browse(app, board.bo);
-    await vi.waitFor(() => expect(bosPage.titles()).toEqual(["T1"]));
+    await eventually(() => expect(bosPage.titles()).toEqual(["T1"]));
     app.frames.clear();
 
     line.next("COMMIT", silentAfter(isStored));
     await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
-    await vi.waitFor(() => expect(bosPage.connected()).toBe(2), { timeout: 3_000 });
+    await eventually(() => expect(bosPage.connected()).toBe(2));
     // It shows what it had, and says that it's reconnecting.
     expect(bosPage.titles()).toEqual(["T1"]);
 
     line.goOn();
-    await vi.waitFor(() => expect(bosPage.error()).toBe(isStored ? "FORBIDDEN" : undefined));
+    await eventually(() => expect(bosPage.error()).toBe(isStored ? "FORBIDDEN" : undefined));
     await run(rename("Later"));
     await app.frames.waitFor({ event: "qd:c", userId: others[0] });
-    await vi.waitFor(() => expect(bosPage.titles()).toEqual(isStored ? [] : ["Later"]));
+    await eventually(() => expect(bosPage.titles()).toEqual(isStored ? [] : ["Later"]));
     // Nobody else noticed anything before that.
     const heard = app.frames().filter(({ userId }) => others.includes(userId ?? ""));
     expect(heard.every(({ data }) => JSON.stringify(data).includes("Later"))).toBe(true);
@@ -432,7 +435,7 @@ describe("on another server", () => {
     await expect(call.get({ id: board.t1 })).resolves.toMatchObject({ title: "T1" });
     line.next("COMMIT", silentAfter(true));
     await expect(writer.run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
-    await vi.waitFor(() => expect(bosPage.socket.connected).toBe(false), { timeout: 3_000 });
+    await eventually(() => expect(bosPage.socket.connected).toBe(false));
     expect(cysPage.socket.connected).toBe(true);
     await expect(heldBack(() => call.get({ id: board.t1 }))).rejects.toMatchObject({
       code: "FORBIDDEN",
@@ -446,7 +449,7 @@ describe("on another server", () => {
     await expect(writer.run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
     // Its second isn't over, and nobody else looks.
     await writer.app.close();
-    await vi.waitFor(() => expect(bosPage.socket.connected).toBe(false));
+    await eventually(() => expect(bosPage.socket.connected).toBe(false));
   });
 
   it("a message that makes no sense closes nothing", async () => {
@@ -463,6 +466,6 @@ describe("on another server", () => {
     await holder.app.frames.waitFor({ event: "qd:c", userId: board.bo });
     expect(bosPage.socket.connected).toBe(true);
     say({ users: [board.bo] });
-    await vi.waitFor(() => expect(bosPage.socket.connected).toBe(false));
+    await eventually(() => expect(bosPage.socket.connected).toBe(false));
   });
 });
