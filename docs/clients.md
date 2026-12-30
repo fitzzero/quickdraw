@@ -133,8 +133,12 @@ one field throws the same,
 for an answer that is a "no", `{ error: "name_taken" }` for example. With
 `check: { seats: (value, all) => ... }` the page itself says something before
 the server does. It never speaks first, only once somebody is done with the
-field. When the changes stand in one key of the input, `{ id, data: { name } }`,
-say `key: "data"`.
+field. `value` is `undefined` when the page's row doesn't have that field, as in
+a new row with only an `id`. `all` is the row with all changes, so a field can be
+compared with another one. Nothing goes that `check` has a word against by then:
+it's held back, with the word at its field, and goes along once another field has
+made it right. When the changes stand in one key of the input,
+`{ id, data: { name } }`, say `key: "data"`.
 
 **No word is lost.** What somebody was done with goes, whatever happens: a
 second change while the first is on its way, a line that breaks before the
@@ -154,11 +158,14 @@ are up to the app:
 A new row whose answer got lost isn't sent again by itself, since the server may
 have it: `its.wrong` says so, and the next press sends it with the same `id`.
 When somebody else signs in, all changes are gone, and none is ever sent as them.
+After `setAuth`, a new token may be the same person's or somebody else's. Until
+the server says which, the inputs show nothing of the changes and nothing goes.
+The same person then has them again, also what they have typed meanwhile.
 
 `edits.of(row)` gives back the same object, with the same inputs, until that row
-or one of its own changes is another one. So a list can leave out what hasn't
-changed (`memo` in React), and a letter costs one row. In React,
-`useSyncExternalStore(mine.subscribe, mine.current)` follows it.
+or one of its own changes is another one, or the last listener has gone. So a
+list can leave out what hasn't changed (`memo` in React), and a letter costs one
+row. In React, `useSyncExternalStore(mine.subscribe, mine.current)` follows it.
 
 ### Pages that only load what they use
 

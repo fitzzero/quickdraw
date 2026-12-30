@@ -1,12 +1,12 @@
 // What `editsOf` keeps (`editsOf.ts`; RFC 0003 section 11.4): all that somebody has changed and the server doesn't have yet, by
-// row and field, and the words about it. What becomes of it is in `editsRules.ts`.
+// row and field, whose it is, and the words about it. What becomes of it is in `editsRules.ts`.
 //
 // React-free, and TanStack-free.
 
 import { QuickdrawError, type WireIssue } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
-import { sameField } from "./live/same";
 import type { NumberText } from "./numbers";
+import { isSameValue } from "./values";
 import { rethrowLater } from "./watch";
 
 export type Fields = Readonly<Record<string, unknown>>;
@@ -29,8 +29,11 @@ export interface EditsWorld {
   isResting(): boolean;
   /** Whoever is here now, for `isTheirs`. */
   sign(): unknown;
-  /** Whether what was signed so may be shown to, and sent as, whoever is here now. */
-  isTheirs(signed: unknown): boolean;
+  /**
+   * Whether what was signed so may be shown to, and sent as, whoever is here now. `undefined` while nobody knows: the
+   * credentials are others, and the server hasn't said yet whose they are.
+   */
+  isTheirs(signed: unknown): boolean | undefined;
   fateOf(error: QuickdrawError): Fate;
   /** Calls `moved` whenever one of those may be another; gives back what ends that. */
   listen(moved: () => void): () => void;
@@ -109,8 +112,6 @@ export interface Parcel {
 /** All that is changed in one row. */
 export interface RowChanges {
   readonly id: string;
-  /** Who changed it (`EditsWorld.sign`). */
-  readonly by: unknown;
   /**
    * What the server has, as far as this page knows: every field that some part of it has shown, and what the server has said
    * yes to. What of ours lies over it isn't in here.
@@ -125,36 +126,57 @@ export interface RowChanges {
   wrong?: string | undefined;
   /** A page has shown it since somebody listens. What is refused later isn't, and waits for the page to come back. */
   isShown: boolean;
+  /** The older changes to the same row that these went into (`join`). */
+  into?: RowChanges;
 }
 
-export interface EditsState {
+/** All that is kept of one person's changes. */
+export interface Kept {
+  /** Whose they are (`EditsWorld.sign`), from the first one on. */
+  by?: unknown;
+  readonly rows: Map<string, RowChanges>;
+  /** The changes that were saved last in each row, while somebody listens. */
+  readonly saved: Map<string, RowChanges>;
+}
+
+/** What is kept of whoever is here now, as far as one knows (`sortOut`), and all that the rules need to know beside it. */
+export interface EditsState extends Kept {
   readonly rules: EditsRules;
   readonly world: EditsWorld;
   /** Each field saves itself, and there is no form. */
   readonly isEach: boolean;
-  readonly rows: Map<string, RowChanges>;
-  /** The changes that were saved last in each row, while somebody listens. */
-  readonly saved: Map<string, RowChanges>;
+  /**
+   * What was kept when the credentials changed, until the server says who is here now. Nobody sees any of it meanwhile, and
+   * nothing of it goes.
+   */
+  aside: Kept | undefined;
   /** One more with each row that the page has for the first time, and with each yes of the server. */
   clock: number;
   /** When the page first had a row. */
   readonly seen: WeakMap<EditedRow, number>;
   /** The fields in which a row had something of ours when the page had it, and not what the server has. */
   readonly mixed: WeakMap<EditedRow, Set<string>>;
-  /** The fields that the page has inputs for: it can say there what's wrong with them. */
-  readonly inputs: Set<string>;
+  /** Another one each time that the page has gone. */
+  visit: object;
+  /**
+   * The fields that the page has inputs for: it can say there what's wrong with them. A page that is there again right after it
+   * has gone still has those that it had, until it reads one anew.
+   */
+  inputs: { readonly visit: object; readonly fields: Set<string> };
   /** For each row that somebody has touched an object that is another one with each change of it (`edits.ts`). */
   readonly stamps: Map<string, object>;
   readonly listeners: Set<() => void>;
   /** What the listeners were told last, until something changes. */
   snapshot: unknown;
+  /** Somebody else is here, or may be, or it's the same one after all, and the listeners haven't heard of it yet. */
+  isUntold: boolean;
   /** There were listeners, and the last one has gone. */
   hasLeft: boolean;
   stopListening: (() => void) | undefined;
 }
 
 export const isAlike = (one: Change | undefined, other: Change | undefined): boolean =>
-  one !== undefined && other !== undefined && sameField(one.value, other.value);
+  one !== undefined && other !== undefined && isSameValue(one.value, other.value);
 
 /** Row `id` is another one now, for a page that leaves out what hasn't changed, and for the inputs that it has until then. */
 export function renew({ stamps }: EditsState, id: string): void {
@@ -189,22 +211,115 @@ export function tidy(state: EditsState, one: RowChanges): void {
   }
 }
 
-/** The changes to row `id`. Those of somebody who isn't here any more are forgotten. */
-export function find(state: EditsState, id: string | undefined): RowChanges | undefined {
-  const one = id === undefined ? undefined : state.rows.get(id);
-  if (one === undefined || state.world.isTheirs(one.by)) {
-    return one;
+/** Nothing of these changes lies over the page's rows any more, and none of them waits for a moment to go by. */
+function takeDown({ rows }: Kept): void {
+  for (const one of rows.values()) {
+    calm(one);
+    for (const { pause } of one.edits.values()) {
+      clearTimeout(pause);
+    }
+    for (const parcel of one.parcels.values()) {
+      parcel.shown?.hide();
+      parcel.shown = undefined;
+    }
   }
-  calm(one);
-  for (const { pause } of one.edits.values()) {
-    clearTimeout(pause);
+}
+
+/**
+ * Whoever made the changes `newer`, before the server had said who they are, is the one who made `older`. In a field stands
+ * what they typed last, and all that they were done with goes. Of the page's rows both have heard (`look`).
+ */
+function join(state: EditsState, older: RowChanges, newer: RowChanges): void {
+  older.isShown ||= newer.isShown;
+  for (const [field, edit] of newer.edits) {
+    if (edit.now !== undefined) {
+      older.edits.set(field, edit);
+    }
   }
-  for (const { shown } of one.parcels.values()) {
-    shown?.hide();
+  calm(newer);
+  for (const [key, { asked }] of newer.parcels) {
+    if (asked !== undefined) {
+      const parcel = older.parcels.get(key) ?? {};
+      parcel.asked = new Map([...(parcel.asked ?? []), ...asked]);
+      older.parcels.set(key, parcel);
+    }
   }
-  state.rows.delete(one.id);
-  renew(state, one.id);
-  return undefined;
+  newer.into = older;
+  lookAgain(state, older);
+  older.wrong = newer.wrong;
+}
+
+/**
+ * Sees to it that `rows` and `saved` are of whoever is here now, before anybody looks at them, adds to them or sends anything.
+ * What is somebody else's is forgotten. What may be is put aside until the server says who is here, and is there again if it's
+ * still the same one, along with what they have typed since.
+ */
+export function sortOut(state: EditsState): void {
+  const { by, rows, saved, aside, world } = state;
+  const isTheirs = by === undefined || world.isTheirs(by);
+  const isBack = aside && world.isTheirs(aside.by);
+  if (isTheirs === true && isBack === undefined) {
+    return;
+  }
+  const others = new Set<string>();
+  state.aside = isBack === undefined ? aside : undefined;
+  if (isTheirs !== true) {
+    const had: Kept = { by, rows: new Map(rows), saved: new Map(saved) };
+    takeDown(had);
+    rows.clear();
+    saved.clear();
+    state.by = undefined;
+    for (const id of [...had.rows.keys(), ...had.saved.keys()]) {
+      others.add(id);
+    }
+    if (isTheirs === undefined && others.size > 0) {
+      state.aside = had;
+    }
+  }
+  if (aside !== undefined && isBack === true) {
+    for (const [id, older] of aside.rows) {
+      const newer = rows.get(id);
+      if (newer !== undefined) {
+        join(state, older, newer);
+      }
+      rows.set(id, older);
+      others.add(id);
+    }
+    for (const [id, last] of aside.saved) {
+      saved.set(id, saved.get(id) ?? last);
+      others.add(id);
+    }
+    state.by = aside.by;
+  }
+  for (const id of others) {
+    renew(state, id);
+    state.snapshot = undefined;
+    state.isUntold = true;
+  }
+}
+
+/** What is kept of row `id`, of whoever is here now. */
+function keptOf(state: EditsState, kind: "rows" | "saved", id: string): RowChanges | undefined {
+  // Nothing is there, whosever it would be: that's how it is with most rows of a list
+  if (state.aside === undefined && !state[kind].has(id)) {
+    return undefined;
+  }
+  sortOut(state);
+  return state[kind].get(id);
+}
+
+/** The changes to row `id`, of whoever is here now. */
+export const find = (state: EditsState, id: string | undefined): RowChanges | undefined =>
+  id === undefined ? undefined : keptOf(state, "rows", id);
+
+/** The changes to row `id` that were saved last, while somebody listens. */
+export const savedOf = (state: EditsState, id: string): RowChanges | undefined =>
+  keptOf(state, "saved", id);
+
+/** Where `one` is kept: with what is here, or aside. Nowhere once it's somebody else's. */
+export function whereIs(state: EditsState, one: RowChanges): Kept | undefined {
+  sortOut(state);
+  return [state, state.aside].find((kept) => kept?.rows.get(one.id) === one);
 }
 
 /** When the page first had `row`: of two, the later one is the newer one. */
@@ -239,10 +354,10 @@ export function see(state: EditsState, one: RowChanges, row: EditedRow): void {
       state.mixed.set(row, mixed.add(field));
     }
     if (ours.length === 0) {
-      const isFirst = !(field in known);
+      const isFirst = !Object.hasOwn(known, field);
       const isSure = !mixed.has(field) && (isFirst || at >= one.asOf);
       const isTyped = one.edits.get(field)?.now !== undefined;
-      if (!isSure && (isFirst || (isTyped && !sameField(known[field], value)))) {
+      if (!isSure && (isFirst || (isTyped && !isSameValue(known[field], value)))) {
         editOf(one, field).isUnsure = true;
       }
       if (isSure || isFirst) {
@@ -252,7 +367,6 @@ export function see(state: EditsState, one: RowChanges, row: EditedRow): void {
   }
   one.row = known;
   one.asOf = Math.max(one.asOf, at);
-  one.isShown = true;
 }
 
 /** The changes to `row`, if there are any, which hear that the page has it. */
@@ -260,6 +374,12 @@ export function look(state: EditsState, row: EditedRow): RowChanges | undefined 
   const one = find(state, row.id);
   if (one !== undefined) {
     see(state, one, row);
+    one.isShown = true;
+  }
+  // Those that wait for a hello hear of it too: what the page has heard of the server by then is news for them as well
+  const other = state.aside?.rows.get(row.id);
+  if (other !== undefined) {
+    see(state, other, row);
   }
   return one;
 }
@@ -273,29 +393,31 @@ export function hadIn(state: EditsState, row: EditedRow, field: string): unknown
 
 /** The changes to `row`, made if there are none. */
 export function open(state: EditsState, row: EditedRow): RowChanges {
-  let one = find(state, row.id);
-  if (one === undefined) {
-    // What the server said yes to last is known, though the page may not be drawn again since. A new form is blank again
-    const last = state.rules.saves === "new" ? undefined : savedOf(state, row.id);
-    one = {
-      id: row.id,
-      by: state.world.sign(),
-      row: last?.row ?? {},
-      asOf: last?.asOf ?? 0,
-      edits: new Map(),
-      parcels: new Map(),
-      isShown: true,
-    };
-    state.rows.set(row.id, one);
+  sortOut(state);
+  const { rows, saved, aside, rules, world } = state;
+  const had = look(state, row);
+  if (had !== undefined) {
+    return had;
   }
+  const isBlank = rules.saves === "new";
+  // What the server said yes to last is known, though the page may not be drawn again since. A new form is blank again
+  const last = isBlank ? undefined : saved.get(row.id);
+  const one: RowChanges = {
+    id: row.id,
+    row: last?.row ?? {},
+    asOf: last?.asOf ?? 0,
+    edits: new Map(),
+    parcels: new Map(),
+    isShown: true,
+  };
+  state.by ??= world.sign();
+  rows.set(row.id, one);
   see(state, one, row);
+  // More is known of it than the page's row says, but not whether that may be told
+  if (!isBlank && (aside?.rows.has(row.id) === true || aside?.saved.has(row.id) === true)) {
+    doubt(one, Object.keys(row));
+  }
   return one;
-}
-
-/** The changes to row `id` that were saved last, while somebody listens. */
-export function savedOf({ saved, world }: EditsState, id: string): RowChanges | undefined {
-  const one = saved.get(id);
-  return one !== undefined && world.isTheirs(one.by) ? one : undefined;
 }
 
 export function editOf(one: RowChanges, field: string): Edit {
@@ -352,15 +474,27 @@ function issuesOf({ code, data }: QuickdrawError): readonly WireIssue[] {
 export const wordsFor = (state: EditsState, error: QuickdrawError): string =>
   saidBy(() => state.rules.why?.(error)) ?? issuesOf(error)[0]?.message ?? error.message;
 
-/** What the page itself has to say about a field as it stands now. */
-export function judge(state: EditsState, one: RowChanges, field: string): string | undefined {
-  const all: Record<string, unknown> = { ...one.row };
-  for (const [name, { now }] of one.edits) {
-    if (now !== undefined) {
-      all[name] = now.value;
-    }
-  }
-  const words = saidBy(() => state.rules.check?.[field]?.(all[field], all));
+/** All that somebody has typed or chosen in a row, and that isn't saved. */
+export const changesIn = ({ edits }: RowChanges): Changes =>
+  new Map(
+    [...edits].flatMap(([field, { now }]) => (now === undefined ? [] : [[field, now] as const])),
+  );
+
+/** What the page itself has to say about a field: as the row stands now, or as it would once `going` has gone. */
+export function judge(
+  state: EditsState,
+  one: RowChanges,
+  field: string,
+  going?: Changes,
+): string | undefined {
+  // A form goes as it stood when "Save" was pressed, whatever somebody has typed on since
+  const typed = state.isEach || going === undefined ? changesIn(one) : [];
+  const all = { ...one.row, ...valuesOf(new Map([...typed, ...(going ?? [])])) };
+  const { check = {} } = state.rules;
+  // Every object has a `constructor`, and a field may have that name
+  const words = Object.hasOwn(check, field)
+    ? saidBy(() => check[field]?.(all[field], all))
+    : undefined;
   return words === undefined && Number.isNaN(all[field])
     ? wordsFor(state, new QuickdrawError("VALIDATION", "Not a number"))
     : words;
@@ -371,21 +505,59 @@ export function mark(edit: Edit, wrong: string | undefined, isServers: boolean):
   edit.isServers = isServers;
 }
 
-/** Nobody knows what the server has of `changes`, until it says yes to a later one. */
-export function doubt(one: RowChanges, changes: Changes): void {
-  for (const field of changes.keys()) {
+/** Nobody knows what the server has in `fields`, until it says yes to a later change of them. */
+export function doubt(one: RowChanges, fields: Iterable<string>): void {
+  for (const field of fields) {
     editOf(one, field).isUnsure = true;
   }
 }
 
-/** `field` has changed, so what the page has marked is judged anew. A sentence of the server goes with its own field only. */
-export function lookAgain(state: EditsState, one: RowChanges, field: string): void {
+/**
+ * The row has changed, in `field`. So `check` is asked once more about all that it has a word against, and about what somebody
+ * is done with and that hasn't gone yet. A sentence of the server goes with its own field only.
+ */
+export function lookAgain(state: EditsState, one: RowChanges, field?: string): void {
   one.wrong = undefined;
   for (const [name, edit] of one.edits) {
-    if (edit.wrong !== undefined && (edit.isServers !== true || name === field)) {
+    const isMarked = edit.wrong !== undefined && (edit.isServers !== true || name === field);
+    const isHeld = edit.isHeld === true && edit.now !== undefined;
+    const isAsked = state.isEach && isAlike(edit.now, underway(state, one, name).asked);
+    if (isMarked || isHeld || isAsked) {
       mark(edit, judge(state, one, name), false);
     }
   }
+}
+
+/** Whether `was` is what stands in a field. */
+const isStill = ({ edits }: RowChanges, field: string, was: Change | undefined): boolean =>
+  was === undefined || isAlike(edits.get(field)?.now, was);
+
+/**
+ * Whether `check` has a word against one of `fields`, as they would go with `going`. It stands at its field then, or in a form
+ * that has no input for that field with the whole form. A field that saves itself is held back until it's right.
+ */
+export function isAgainst(
+  state: EditsState,
+  one: RowChanges,
+  fields: Iterable<string>,
+  going: Changes,
+): boolean {
+  const { isEach, inputs } = state;
+  let isWrong = false;
+  let general: string | undefined;
+  for (const field of new Set(fields)) {
+    const words = judge(state, one, field, going);
+    isWrong ||= words !== undefined;
+    // Whoever has typed on hears nothing of the older one
+    if (words !== undefined && isStill(one, field, going.get(field))) {
+      const edit = editOf(one, field);
+      mark(edit, words, false);
+      edit.isHeld = isEach;
+      general ??= isEach || inputs.fields.has(field) ? undefined : words;
+    }
+  }
+  one.wrong = general ?? one.wrong;
+  return isWrong;
 }
 
 /** The server's sentences by field, the first one for each of `fields`. */
@@ -439,7 +611,7 @@ export function isNothingNew(
   }
   const { value, text, format } = change;
   const had = one.row[field];
-  return sameField(value, had) || (text !== undefined && text === format?.write(had));
+  return isSameValue(value, had) || (text !== undefined && text === format?.write(had));
 }
 
 /** Whether something of a field can be taken back. */

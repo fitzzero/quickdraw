@@ -78,6 +78,19 @@ describe("a field that saves itself", () => {
     expect([w.calls.length, w.edits.size()]).toEqual([0, 0]);
   });
 
+  it("asks nobody but `check` about a field that is named like something that every object has", () => {
+    const team = { id: "7", constructor: "Ada's", valueOf: "" };
+    const w = pretend({ check: { name: () => "Not asked" } });
+    for (const field of ["constructor", "valueOf"]) {
+      enter(w, field, "Bo's", team);
+      expect(w.its(team).text(field).wrong).toBeUndefined();
+    }
+    expect(w.inputs()).toEqual<EditedRow[]>([
+      { id: "7", constructor: "Bo's" },
+      { id: "7", valueOf: "Bo's" },
+    ]);
+  });
+
   it("asks nobody for a letter in an empty field that is taken away again", () => {
     const w = pretend();
     w.put({ ...ADA, name: null, seats: null });
@@ -456,6 +469,240 @@ describe("a field that saves itself", () => {
   });
 });
 
+// `check` may say something about two fields together, though each saves itself. It goes by the row as it stands at that moment.
+describe("a field that isn't right without another one", () => {
+  /** A row with `min` and `max`, and a page that wants `max` to be no less. */
+  function span() {
+    const w = pretend({
+      check: { max: (max, { min }) => (Number(max) < Number(min) ? "Too low" : undefined) },
+    });
+    w.put({ ...ADA, min: 10, max: 20 });
+    const field = (name: string) => w.its().number(name);
+    const typed = (name: string, text: string): void => {
+      field(name).onType?.(text);
+    };
+    const entered = (name: string, text: string): void => {
+      typed(name, text);
+      field(name).onEnter?.();
+    };
+    return { ...w, field, typed, entered, wrong: () => field("max").wrong };
+  }
+
+  it("is held back again when somebody types on in the other one", async () => {
+    const w = span();
+    w.typed("max", "5");
+    w.field("max").onLeave?.();
+    expect(w.wrong()).toBe("Too low");
+    // On the way to 15
+    w.typed("min", "1");
+    expect(w.wrong()).toBeUndefined();
+    w.typed("min", "15");
+    expect(w.wrong()).toBe("Too low");
+    w.field("min").onLeave?.();
+    await quiet();
+    expect(w.inputs()).toEqual([{ id: "1", min: 15 }]);
+    expect([w.field("max").value, w.wrong()]).toEqual(["5", "Too low"]);
+    await call(w).ok();
+    w.entered("min", "3");
+    await quiet();
+    expect(w.inputs().slice(1)).toEqual([
+      { id: "1", max: 5 },
+      { id: "1", min: 3 },
+    ]);
+  });
+
+  type Span = ReturnType<typeof span>;
+  it.each<[string, (w: Span) => void, (w: Span) => Promise<void> | void]>([
+    ["the line", (w) => w.drop(), (w) => w.connect()],
+    ["the end of a break", (w) => w.rest(true), (w) => w.rest(false)],
+    ["a quiet moment", () => undefined, async (w) => await call(w, 0).ok()],
+    ["the answer to an older one", () => undefined, async (w) => await call(w, 0).ok()],
+  ])(
+    "is held back while it waits for %s, once the other one makes it wrong",
+    async (what, stop, goOn) => {
+      const w = span();
+      if (what.startsWith("a quiet") || what.startsWith("the answer")) {
+        w.entered("max", "19");
+        await (what.startsWith("the answer") ? quiet() : pass());
+      }
+      stop(w);
+      w.entered("max", "15");
+      expect(w.wrong()).toBeUndefined();
+      w.entered("min", "17");
+      // One hears of it at once, and not only when it would have gone
+      expect(w.wrong()).toBe("Too low");
+      await goOn(w);
+      await quiet();
+      const sent = () => w.inputs().filter((input) => input.max !== 19);
+      expect(sent()).toEqual([{ id: "1", min: 17 }]);
+      expect([w.field("max").value, w.wrong()]).toEqual(["15", "Too low"]);
+      await call(w).ok();
+      expect(w.is()).toBeNull();
+      w.entered("min", "12");
+      await quiet();
+      expect(sent().slice(1)).toEqual([
+        { id: "1", max: 15 },
+        { id: "1", min: 12 },
+      ]);
+    },
+  );
+
+  it("is as wrong as before once the other one is taken back", async () => {
+    const w = span();
+    w.entered("max", "5");
+    w.typed("min", "1");
+    w.field("min").onEscape?.();
+    expect(w.wrong()).toBe("Too low");
+    enter(w, "name", "Ben");
+    await quiet();
+    expect(w.inputs()).toEqual([{ id: "1", name: "Ben" }]);
+  });
+
+  it("loses its word, and doesn't go, when that happens while somebody is typing in it", () => {
+    const w = span();
+    w.typed("min", "30");
+    w.entered("max", "25");
+    w.typed("max", "26");
+    expect(w.wrong()).toBe("Too low");
+    w.field("min").onEscape?.();
+    expect([w.wrong(), w.calls.length]).toEqual([undefined, 0]);
+  });
+
+  it("stays where it is with a new line, while somebody is typing in the other one", () => {
+    const w = span();
+    w.entered("max", "5");
+    // On the way to 15
+    w.typed("min", "1");
+    w.drop();
+    w.connect();
+    expect([w.wrong(), w.calls.length]).toEqual([undefined, 0]);
+  });
+
+  it.each(["Enter", "leaving", "Escape", "a choice"])(
+    "goes when the other one is back where the server is, by %s",
+    async (how) => {
+      const w = span();
+      w.drop();
+      w.typed("min", "30");
+      w.entered("max", "25");
+      expect(w.wrong()).toBe("Too low");
+      if (how === "Escape") {
+        w.field("min").onEscape?.();
+      } else if (how === "a choice") {
+        w.its().choice("min").onChoose?.(10);
+      } else {
+        w.typed("min", "10");
+        w.field("min")[how === "Enter" ? "onEnter" : "onLeave"]?.();
+      }
+      expect([w.wrong(), w.is()]).toEqual([undefined, "waiting"]);
+      w.connect();
+      expect(w.inputs()).toEqual([{ id: "1", max: 25 }]);
+    },
+  );
+
+  it("goes along later, too, when somebody has typed on and left it while it was still wrong", () => {
+    const w = span();
+    w.entered("max", "1");
+    w.typed("max", "5");
+    w.field("max").onLeave?.();
+    expect([w.wrong(), w.calls.length]).toEqual(["Too low", 0]);
+    w.typed("min", "3");
+    expect([w.wrong(), w.calls.length]).toEqual([undefined, 0]);
+    w.field("min").onLeave?.();
+    expect(w.inputs()).toEqual([
+      { id: "1", max: 5 },
+      { id: "1", min: 3 },
+    ]);
+  });
+
+  it("goes along though the other one is wrong by itself when somebody leaves that", () => {
+    const w = pretend({
+      check: {
+        min: (min) => (Number(min) < 0 ? "Not below zero" : undefined),
+        max: (max, { min }) => (Number(max) < Number(min) ? "Too low" : undefined),
+      },
+    });
+    w.put({ ...ADA, min: 10, max: 20 });
+    w.its().number("max").onType?.("5");
+    w.its().number("max").onLeave?.();
+    w.its().number("min").onType?.("-1");
+    w.its().number("min").onLeave?.();
+    expect([w.its().number("min").wrong, w.its().number("max").wrong]).toEqual([
+      "Not below zero",
+      undefined,
+    ]);
+    expect(w.inputs()).toEqual([{ id: "1", max: 5 }]);
+  });
+
+  it("waits with its words for the page to come back, when that has gone by the time it would go", async () => {
+    const w = span();
+    w.drop();
+    w.entered("max", "15");
+    w.typed("min", "17");
+    w.leave();
+    w.connect();
+    expect(w.inputs()).toEqual([{ id: "1", min: 17 }]);
+    await call(w).ok();
+    expect(w.listens()).toBe(0);
+    w.comeBack();
+    expect([w.field("max").value, w.wrong()]).toEqual(["15", "Too low"]);
+  });
+
+  it.each([
+    ["min", "max"],
+    ["max", "min"],
+  ])(
+    "goes with the page when only both together are wrong, whichever was typed first: %s",
+    (...order) => {
+      const w = pretend({
+        check: {
+          min: (min, { max }) => (Number(min) > Number(max) ? "Too high" : undefined),
+          max: (max, { min }) => (Number(max) < Number(min) ? "Too low" : undefined),
+        },
+      });
+      w.put({ ...ADA, min: 10, max: 20 });
+      for (const field of order) {
+        w.its()
+          .number(field)
+          .onType?.(field === "min" ? "18" : "12");
+      }
+      w.leave();
+      expect([w.calls.length, w.edits.size()]).toEqual([0, 0]);
+    },
+  );
+
+  it("has other inputs when it's held back while something happens in another row", () => {
+    const w = span();
+    w.put({ ...ADA, id: "2" });
+    const row = w.row();
+    w.rest(true);
+    w.its(row).number("max").onType?.("15");
+    w.its(row).number("max").onEnter?.();
+    w.its(row).number("min").onType?.("17");
+    const its = w.its(row);
+    expect([its.is, its.number("max").wrong]).toEqual(["saving", "Too low"]);
+    // The break is over, and nobody has said so yet
+    w.rest(false, false);
+    enter(w, "name", "Bo", w.row("2"));
+    expect(w.inputs()).toEqual([{ id: "2", name: "Bo" }]);
+    expect([w.its(row) === its, w.its(row).is]).toEqual([false, null]);
+  });
+
+  it("says nothing of an older value that would be wrong by now, once somebody has typed on", async () => {
+    const w = span();
+    w.drop();
+    w.entered("max", "15");
+    w.typed("max", "30");
+    w.entered("min", "17");
+    w.connect();
+    await quiet();
+    expect(w.inputs()).toEqual([{ id: "1", min: 17 }]);
+    expect([w.field("max").value, w.wrong()]).toEqual(["30", undefined]);
+    w.field("max").onLeave?.();
+    expect(call(w).input).toEqual({ id: "1", max: 30 });
+  });
+});
+
 describe("a text of many lines", () => {
   const note = (w: World) => w.its().long("note");
 
@@ -595,6 +842,43 @@ describe("a switch and a choice", () => {
       { due: second },
       { days: [second] },
       { due: first },
+    ]);
+  });
+
+  // An app with `binary: true` may send bytes and files. None of these has fields of its own, so none is the same as another
+  it.each<[string, unknown, unknown]>([
+    ["bytes", new Uint8Array([1]).buffer, new Uint8Array([2]).buffer],
+    ["a file", new Blob(["a"]), new Blob(["b"])],
+    ["an address", new URL("https://a.example"), new URL("https://b.example")],
+  ])("can be %s, and a second one goes after the first", async (_, first, second) => {
+    const w = pretend();
+    const choose = (value: unknown): void => {
+      w.its().choice("size").onChoose?.(value);
+    };
+    choose(first);
+    choose(second);
+    await call(w, 0).ok();
+    await quiet();
+    await call(w, 1).ok();
+    await quiet();
+    choose(first);
+    const sent = w.inputs().map(({ size }) => size);
+    expect(sent.map((value) => (value === first ? "first" : value === second && "second"))).toEqual(
+      ["first", "second", "first"],
+    );
+  });
+
+  it("can be days that the app changes afterwards, and hands over again", async () => {
+    const w = pretend();
+    const stay = { from: new Date(1000), to: new Date(9000) };
+    w.its().choice("stay").onChoose?.(stay);
+    stay.from.setTime(2000);
+    w.its().choice("stay").onChoose?.(stay);
+    await call(w, 0).ok();
+    await quiet();
+    expect(w.inputs().map((input) => input.stay)).toEqual([
+      { from: new Date(1000), to: new Date(9000) },
+      { from: new Date(2000), to: new Date(9000) },
     ]);
   });
 
@@ -1164,6 +1448,34 @@ describe("a form with a button", () => {
     expect(w.its().text("name").wrong).toBeUndefined();
   });
 
+  it("says nothing more of an older no while it goes once more", async () => {
+    const w = together();
+    w.its().text("to");
+    enter(w, "name", "Ben");
+    const issues = [
+      { path: ["name"], message: "Taken" },
+      { path: ["to"], message: "Say until when" },
+    ];
+    await call(w).no("VALIDATION", { issues });
+    const words = () => ["name", "to"].map((field) => w.its().text(field).wrong);
+    expect(words()).toEqual(["Taken", "Say until when"]);
+    w.its().save?.();
+    expect(words()).toEqual([undefined, undefined]);
+    await call(w).ok();
+    expect([words(), w.is()]).toEqual([[undefined, undefined], "saved"]);
+  });
+
+  it("goes as it was pressed, though what somebody types after that would make it wrong", () => {
+    const w = together({
+      check: { to: (to, { from }) => (String(to) < String(from) ? "Too early" : undefined) },
+    });
+    w.drop();
+    enter(w, "to", "c");
+    type(w, "from", "d");
+    w.connect();
+    expect(w.inputs()).toEqual([{ id: "1", to: "c" }]);
+  });
+
   it("says by itself what is wrong with a field that the page has no input for", async () => {
     const w = together({ check: { size: () => "Choose a size" } });
     type(w, "name", "Ben");
@@ -1388,6 +1700,27 @@ describe("something new", () => {
     w.its(blank).save?.();
     expect([w.its(blank).wrong, w.calls.length]).toEqual(["Choose a place", 0]);
   });
+
+  it("asks check about a field that its row doesn't have, too", () => {
+    const asked: unknown[] = [];
+    const w = pretend({
+      saves: "new",
+      check: {
+        name(name) {
+          asked.push(name);
+          return typeof name === "string" && name.trim() !== "" ? undefined : "Give it a name";
+        },
+      },
+    });
+    const its = () => w.its({ id: "9" });
+    expect(its().text("name").value).toBe("");
+    its().save?.();
+    expect([asked, its().text("name").wrong, w.calls.length]).toEqual([
+      [undefined],
+      "Give it a name",
+      0,
+    ]);
+  });
 });
 
 describe("the page goes", () => {
@@ -1515,6 +1848,66 @@ describe("the page goes", () => {
       leave();
     }
     expect([w.listens(), w.edits.size(), vi.getTimerCount()]).toEqual([0, 0, 0]);
+  });
+});
+
+// React does the first at once in development (`<StrictMode>`), and a component that is given the same object doesn't look again.
+describe("a page that comes back", () => {
+  const blank = { id: "9", name: "", seats: 0 };
+  const needed = { name: (name: unknown) => (name === "" ? "Give it a name" : undefined) };
+  const words = issue(["name"], "Give it a name");
+
+  it.each(["check", "the server"])(
+    "still has the inputs that it had, for what %s says about an untouched row",
+    async (who) => {
+      const w = pretend({ saves: "new", ...(who === "check" && { check: needed }) });
+      const { save } = w.its(blank);
+      w.its(blank).text("name");
+      w.its(blank).number("seats");
+      w.leave();
+      w.comeBack();
+      // It draws none of its inputs again before that
+      const its = w.its(blank);
+      (who === "check" ? its.save : save)?.();
+      if (who === "the server") {
+        await call(w).no("VALIDATION", words);
+      }
+      expect([w.its(blank).text("name").wrong, w.its(blank).wrong]).toEqual([
+        "Give it a name",
+        undefined,
+      ]);
+    },
+  );
+
+  it("draws its untouched rows anew, so everybody says once more which inputs they have", () => {
+    const w = pretend();
+    const its = w.its(ADA);
+    expect(w.its(ADA)).toBe(its);
+    w.leave();
+    w.comeBack();
+    expect(w.its(ADA)).not.toBe(its);
+    expect(w.its(ADA)).toBe(w.its(ADA));
+  });
+
+  it("as another one with other inputs says by itself what is wrong with a field that only the last one had", async () => {
+    const w = pretend({ saves: "new", check: needed });
+    w.its(blank).text("name");
+    w.leave();
+    w.comeBack();
+    w.its(blank).number("seats").onType?.("2");
+    w.its(blank).save?.();
+    expect(w.its(blank).wrong).toBe("Give it a name");
+  });
+
+  it("finds the words for all of the form, when the server said them about another field once it had gone", async () => {
+    const w = pretend({ saves: "new" });
+    w.its(blank).text("name");
+    w.its(blank).number("seats").onType?.("2");
+    w.its(blank).save?.();
+    w.leave();
+    await call(w).no("VALIDATION", words);
+    w.comeBack();
+    expect(w.its(blank).wrong).toBe("Give it a name");
   });
 });
 
@@ -1789,11 +2182,12 @@ describe("another person", () => {
 
   it("is taken nowhere by an answer to somebody else", async () => {
     const onSaved = vi.fn();
-    const w = pretend({ saves: "together", onSaved });
+    const refused = vi.fn();
+    const w = pretend({ saves: "together", onSaved, refused });
     enter(w, "name", "Ben");
     w.signIn("bo");
     await call(w).ok();
-    expect([onSaved.mock.calls.length, w.is()]).toEqual([0, null]);
+    expect([onSaved.mock.calls.length, refused.mock.calls.length, w.is()]).toEqual([0, 0, null]);
   });
 
   it("finds nothing of a refusal that came after the page had gone", async () => {
@@ -1814,6 +2208,395 @@ describe("another person", () => {
     w.signIn("bo");
     await call(w).no("VALIDATION", issue(["name"], "Taken"));
     expect([w.edits.size(), w.its().text("name").wrong]).toEqual([0, undefined]);
+  });
+});
+
+// A new token may be the same one's, or somebody else's. Nobody knows before the server has said hello to it.
+describe("new credentials", () => {
+  /** What a page that has a row of its own shows of it. */
+  const shown = (w: World, row: EditedRow = ADA): readonly unknown[] => {
+    const its = w.its(row);
+    const seats = its.number("seats");
+    return [
+      its.text("name").value,
+      [seats.value, seats.wrong],
+      its.toggle("isPacked").on,
+      [its.is, its.wrong, its.save === null, its.back === null],
+      w.is(),
+    ];
+  };
+  const untouched = ["Ada", ["2", undefined], false, [null, undefined, true, true], null];
+
+  it("hide all of what somebody did until their hello says that they are still here", async () => {
+    const w = pretend();
+    w.its(ADA).toggle("isPacked").onToggle?.(true);
+    await call(w).ok();
+    w.its(ADA).number("seats").onType?.("x");
+    w.its(ADA).number("seats").onLeave?.();
+    type(w, "name", "Ada L", ADA);
+    const before = shown(w);
+    expect(before).not.toEqual(untouched);
+    const its = w.its(ADA);
+    w.setAuth();
+    expect(shown(w)).toEqual(untouched);
+    expect([w.its(ADA) === its, w.heard.at(-1), w.showing(), vi.getTimerCount()]).toEqual([
+      false,
+      "null",
+      0,
+      0,
+    ]);
+    w.connect();
+    expect(shown(w)).toEqual(before);
+    w.its(ADA).text("name").onEnter?.();
+    expect(call(w).input).toEqual({ id: "1", name: "Ada L" });
+  });
+
+  it("hide that something is saved, too, and for whoever comes next it never was", async () => {
+    const w = pretend();
+    enter(w, "name", "Ben", ADA);
+    await call(w).ok();
+    await quiet();
+    const its = w.its(ADA);
+    w.setAuth();
+    expect([w.is(), w.its(ADA).is, w.its(ADA) === its, w.heard.at(-1)]).toEqual([
+      null,
+      null,
+      false,
+      "null",
+    ]);
+    w.connect();
+    expect([w.is(), w.its(ADA).is, w.heard.at(-1)]).toEqual(["saved", "saved", "saved"]);
+    w.setAuth();
+    w.signIn("bo");
+    expect([w.is(), w.its(ADA).is]).toEqual([null, null]);
+  });
+
+  it("leave whoever comes next what they type before their hello, and nothing of the last one's", async () => {
+    const w = pretend();
+    w.drop();
+    enter(w, "name", "Ada's");
+    type(w, "note", "Ada's");
+    w.setAuth();
+    type(w, "name", "Bo's");
+    expect([w.its().text("name").value, w.its().text("note").value]).toEqual(["Bo's", ""]);
+    w.its().text("size").onType?.("m");
+    w.its().text("size").onEnter?.();
+    expect(w.is()).toBe("waiting");
+    w.signIn("bo");
+    expect(w.inputs()).toEqual([{ id: "1", size: "m" }]);
+    expect([w.its().text("name").value, w.its().text("note").value]).toEqual(["Bo's", ""]);
+    w.its().text("name").onEnter?.();
+    expect(call(w).input).toEqual({ id: "1", name: "Bo's" });
+    expect(w.edits.size()).toBe(1);
+  });
+
+  it("drop what somebody typed before any hello, when they are replaced once more", () => {
+    const w = pretend();
+    w.setAuth();
+    type(w, "name", "Whose?");
+    expect(w.its().text("name").value).toBe("Whose?");
+    w.setAuth();
+    expect([w.its().text("name").value, w.edits.size(), w.is()]).toEqual(["Ada", 0, null]);
+    w.connect();
+    expect([w.its().text("name").value, w.calls.length]).toEqual(["Ada", 0]);
+  });
+
+  it("leave the same one what they typed before and since, and all that they were done with goes", async () => {
+    const w = pretend();
+    w.drop();
+    enter(w, "name", "Ada L");
+    w.its().toggle("isPacked").onToggle?.(true);
+    type(w, "size", "m");
+    type(w, "note", "Mine");
+    w.setAuth();
+    type(w, "name", "Ada Lo");
+    w.its().number("seats").onType?.("3");
+    w.its().number("seats").onEnter?.();
+    type(w, "note", "x");
+    w.its().text("note").onEscape?.();
+    w.connect();
+    const its = w.its();
+    expect(["name", "size", "note"].map((field) => its.text(field).value)).toEqual([
+      "Ada Lo",
+      "m",
+      "Mine",
+    ]);
+    expect([its.toggle("isPacked").on, its.number("seats").value]).toEqual([true, "3"]);
+    // Taken down as it stood when they were done with it
+    expect(w.inputs()).toEqual([
+      { id: "1", name: "Ada L" },
+      { id: "1", isPacked: true },
+      { id: "1", seats: 3 },
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+    await call(w, 0).ok();
+    expect(w.its().text("name").value).toBe("Ada Lo");
+    w.its().text("name").onLeave?.();
+    expect(call(w).input).toEqual({ id: "1", name: "Ada Lo" });
+  });
+
+  it("leave the same one one form of both, and Save sends all of it at once", async () => {
+    const w = pretend({ saves: "together" });
+    w.drop();
+    type(w, "name", "Ben");
+    w.its().number("seats").onType?.("3");
+    w.its().save?.();
+    type(w, "size", "m");
+    w.setAuth();
+    enter(w, "name", "Benno");
+    expect(w.is()).toBe("waiting");
+    w.connect();
+    expect(w.inputs()).toEqual([{ id: "1", name: "Benno", seats: 3 }]);
+    await call(w).ok();
+    // Nobody had pressed Save for that one
+    expect([w.its().text("size").value, w.its().save === null]).toEqual(["m", false]);
+  });
+
+  it("hold a form back that both together make wrong, and say so", () => {
+    const w = pretend({
+      saves: "together",
+      check: { to: (to, { from }) => (String(to) < String(from) ? "Too early" : undefined) },
+    });
+    w.its().text("to");
+    w.drop();
+    enter(w, "to", "c");
+    w.setAuth();
+    enter(w, "from", "d");
+    w.connect();
+    expect([w.calls.length, w.its().text("to").wrong, w.is()]).toEqual([0, "Too early", null]);
+    enter(w, "from", "b");
+    expect(w.inputs()).toEqual([{ id: "1", to: "c", from: "b" }]);
+  });
+
+  it("take a word of the page's away that isn't so any more with what they have typed since", () => {
+    const w = pretend({
+      saves: "together",
+      check: { to: (to, { from }) => (String(to) < String(from) ? "Too early" : undefined) },
+    });
+    type(w, "to", "0");
+    w.its().text("to").onLeave?.();
+    expect(w.its().text("to").wrong).toBe("Too early");
+    w.setAuth();
+    type(w, "from", "/");
+    w.connect();
+    expect(w.its().text("to").wrong).toBeUndefined();
+  });
+
+  it("leave a new form what it said meanwhile, and what became of its call", async () => {
+    const blank = { id: "9", name: "", seats: 0 };
+    const w = pretend({
+      saves: "new",
+      check: { place: (_, { seats }) => (seats === 5 ? "Choose a place" : undefined) },
+    });
+    const its = () => w.its(blank);
+    type(w, "name", "Tent", blank);
+    its().save?.();
+    w.setAuth();
+    await call(w).lost();
+    expect([its().text("name").value, its().wrong]).toEqual(["", undefined]);
+    w.connect();
+    // It may be there, so it doesn't go again by itself
+    expect([its().text("name").value, its().wrong, w.calls.length]).toEqual([
+      "Tent",
+      "No answer",
+      1,
+    ]);
+    w.setAuth();
+    its().number("seats").onType?.("5");
+    its().save?.();
+    expect(its().wrong).toBe("Choose a place");
+    w.connect();
+    expect([its().text("name").value, its().wrong]).toEqual(["Tent", "Choose a place"]);
+    its().number("seats").onType?.("2");
+    its().save?.();
+    expect(call(w).input).toEqual({ id: "9", name: "Tent", seats: 2 });
+  });
+
+  it("let go what check had held back, once it's right with what they have typed since", () => {
+    const w = pretend({
+      check: { to: (to, { from }) => (String(to) < String(from) ? "Too early" : undefined) },
+    });
+    enter(w, "to", "0");
+    expect(w.its().text("to").wrong).toBe("Too early");
+    w.setAuth();
+    type(w, "from", "/");
+    w.connect();
+    expect([w.its().text("to").wrong, w.inputs()]).toEqual([undefined, [{ id: "1", to: "0" }]]);
+  });
+
+  it.each(["connect", "signIn"] as const)(
+    "end the calls of the last ones: they go again for the same one, and never for the next (%s)",
+    async (comes) => {
+      const w = pretend();
+      enter(w, "name", "Ada's");
+      w.setAuth();
+      await call(w).lost();
+      expect(shown(w)).toEqual(untouched);
+      w[comes]("bo");
+      expect(w.inputs().slice(1)).toEqual(comes === "connect" ? [{ id: "1", name: "Ada's" }] : []);
+      expect(w.its(ADA).text("name").value).toBe(comes === "connect" ? "Ada's" : "Ada");
+    },
+  );
+
+  it("show it all over the page again when it has to wait for a break after the hello", async () => {
+    const w = pretend();
+    w.its().toggle("isPacked").onToggle?.(true);
+    w.its().toggle("isPacked").onToggle?.(false);
+    expect([w.row().isPacked, w.showing()]).toEqual([false, 1]);
+    w.setAuth();
+    expect(w.showing()).toBe(0);
+    await call(w).lost(true);
+    w.rest(true);
+    w.connect();
+    expect([w.row().isPacked, w.showing(), w.calls.length]).toEqual([false, 1, 1]);
+    w.rest(false);
+    expect(call(w).input).toEqual({ id: "1", isPacked: false });
+  });
+
+  it("take nobody anywhere with an answer that comes before the hello", async () => {
+    const onSaved = vi.fn();
+    const w = pretend({ saves: "together", onSaved });
+    enter(w, "name", "Ben", ADA);
+    w.setAuth();
+    await call(w).ok();
+    expect([onSaved.mock.calls.length, w.is()]).toEqual([0, null]);
+    w.connect();
+    expect([onSaved.mock.calls.length, w.is(), w.edits.size()]).toEqual([0, "saved", 0]);
+  });
+
+  it("end no pause of whoever is typing when their hello comes, and wait for none of before", async () => {
+    const w = pretend();
+    w.its().long("note").onType?.("Two pegs");
+    w.setAuth();
+    expect(vi.getTimerCount()).toBe(0);
+    w.its().long("note").onType?.("Two pegs are missing");
+    await pass(900);
+    w.connect();
+    // What the pause before would have saved goes at once. It isn't what stands there by now
+    expect(w.inputs()).toEqual([{ id: "1", note: "Two pegs" }]);
+    await call(w).ok();
+    await pass(100);
+    await quiet();
+    expect(call(w).input).toEqual({ id: "1", note: "Two pegs are missing" });
+  });
+
+  it("don't let the page's row say what the server has, when that was known better", async () => {
+    const w = pretend();
+    // A list that was loaded once: this page isn't drawn again
+    enter(w, "name", "Ben", ADA);
+    await call(w).ok();
+    await quiet();
+    w.setAuth();
+    enter(w, "name", "Adam", ADA);
+    enter(w, "name", "Ada", ADA);
+    w.connect();
+    await quiet();
+    expect(w.inputs()).toEqual([
+      { id: "1", name: "Ben" },
+      { id: "1", name: "Ada" },
+    ]);
+  });
+
+  it("are told to a page once, and a script that nobody tells anything finds it so, too", async () => {
+    const w = pretend();
+    type(w, "name", "Ada L");
+    w.setAuth();
+    w.connect();
+    const { length } = w.heard;
+    w.drop();
+    w.connect();
+    expect(w.heard).toHaveLength(length);
+
+    const script = pretend();
+    script.leave();
+    enter(script, "name", "Ben", ADA);
+    await call(script).ok();
+    await quiet();
+    expect([script.is(), script.listens()]).toEqual(["saved", 0]);
+    script.setAuth();
+    expect([script.is(), script.its(ADA).is]).toEqual([null, null]);
+    script.connect();
+    expect([script.is(), script.its(ADA).is]).toEqual(["saved", "saved"]);
+  });
+
+  it("cost no word when an app takes its page away until it knows who is here", async () => {
+    const w = pretend();
+    w.put({ ...ADA, id: "2" });
+    enter(w, "name", "Bo", w.row("2"));
+    await call(w).ok();
+    type(w, "name", "Ada L");
+    w.its().number("seats").onType?.("x");
+    w.setAuth();
+    w.leave();
+    w.connect();
+    expect(w.inputs().slice(1)).toEqual([{ id: "1", name: "Ada L" }]);
+    w.comeBack();
+    // That one was saved before this page came
+    expect([w.its().number("seats").value, w.its(w.row("2")).is]).toEqual(["x", null]);
+    await call(w).ok();
+
+    // It comes back before the hello, isn't drawn after it, and goes again
+    const twice = pretend();
+    type(twice, "name", "Ada L");
+    twice.setAuth();
+    twice.leave();
+    const leaveAgain = twice.comeBack();
+    twice.its().number("seats").onType?.("3");
+    twice.connect();
+    leaveAgain();
+    expect(twice.inputs()).toEqual([
+      { id: "1", name: "Ada L" },
+      { id: "1", seats: 3 },
+    ]);
+
+    const form = pretend({ saves: "together" });
+    type(form, "name", "Ada L");
+    form.setAuth();
+    form.leave();
+    expect(form.listens()).toBe(1);
+    form.connect();
+    form.comeBack();
+    expect([form.its().text("name").value, form.calls.length]).toEqual(["Ada L", 0]);
+
+    const gone = pretend();
+    enter(gone, "name", "Ada L");
+    await call(gone).ok();
+    await quiet();
+    gone.setAuth();
+    gone.leave();
+    expect([gone.listens(), gone.edits.size()]).toEqual([0, 0]);
+  });
+
+  it("leave nobody listening for the last ones, once somebody else is here and their page has gone", () => {
+    const w = pretend();
+    w.drop();
+    enter(w, "name", "Ada's");
+    w.setAuth();
+    w.leave();
+    expect([w.listens(), w.edits.size()]).toEqual([1, 1]);
+    w.signIn("bo");
+    expect([w.listens(), w.edits.size(), w.calls.length]).toEqual([0, 0, 0]);
+  });
+
+  it("keep nothing that the page hears of the server from those who wait for their hello", async () => {
+    const w = pretend({
+      check: { to: (to, { from }) => (String(to) < String(from) ? "Too early" : undefined) },
+    });
+    w.drop();
+    enter(w, "from", "b");
+    w.setAuth();
+    // Somebody else has written there, and the page is drawn with it before anybody knows who is here
+    const theirs = { ...ADA, from: "d" };
+    w.put(theirs);
+    w.heardOf.set("1", theirs);
+    expect(w.its().text("from").value).toBe("d");
+    w.connect();
+    expect(w.its().text("from").value).toBe("b");
+    await call(w).unsent();
+    w.its().text("from").onEscape?.();
+    expect(w.its().text("from").value).toBe("d");
+    enter(w, "to", "c");
+    expect([w.its().text("to").wrong, w.calls.length]).toEqual(["Too early", 1]);
   });
 });
 

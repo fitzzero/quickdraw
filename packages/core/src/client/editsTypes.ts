@@ -106,10 +106,13 @@ export interface EditsTarget<C extends AnyContract, M extends MutationName<C>, K
   readonly key?: K;
   /** Each field by itself, all changed ones with `save`, or the whole row, for a method that makes one. Default: `"each"`. */
   readonly saves?: "each" | "together" | "new";
-  /** What the page itself can say about a field, given its value and the row with all changes. A number that is none is `NaN`. */
+  /**
+   * What the page itself can say about a field, given its value and the row with all changes. A number that is none is `NaN`,
+   * and a field that the page's row doesn't have is `undefined`, in a new row with only an `id` for example.
+   */
   readonly check?: {
     readonly [F in keyof ChangesOf<C, M, K>]?: (
-      value: ChangesOf<C, M, K>[F] | null,
+      value: ChangesOf<C, M, K>[F] | null | undefined,
       all: Partial<ChangesOf<C, M, K>>,
     ) => string | undefined;
   };

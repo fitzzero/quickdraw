@@ -6,6 +6,8 @@
 // - Whose change it is says a ticket (`issuer.ts`), as for a call: the user's whom the hello names that it was made under, or,
 //   made before any hello, the next one's under the same credentials. Another user's hello and a session that the server ends
 //   leave nothing of the others.
+// - New credentials may be the same user's, a newer token, or somebody else's. Until their hello says so, or for as long as the
+//   connection is closed, nobody sees what was changed before, nothing of it goes, and nothing of it is thrown away.
 //
 // React-free, and TanStack-free.
 
@@ -32,7 +34,6 @@ export function worldOf(
 ): EditsWorld {
   const { connection } = store;
   const overlays = liveOverlaysOf(store).open(bringOverlays);
-  let last: Ticket | undefined;
   return {
     async send(input) {
       try {
@@ -53,21 +54,19 @@ export function worldOf(
       return status === "connected" && hello !== null ? hello : undefined;
     },
     isResting: () => connection.backoffRemaining("mutation") > 0,
-    sign() {
-      // One for all that is typed before a hello, since each of them listens for it
-      const isStill = last?.waiting() === true && last.epoch === credentialsEpochOf(connection);
-      last = isStill ? last : ticketOf(connection);
-      return last;
-    },
+    sign: () => ticketOf(connection),
     isTheirs(signed) {
       const ticket = signed as Ticket;
       const { hello } = connection.getState();
-      const epoch = credentialsEpochOf(connection);
       if (hello !== null) {
-        return shownTo(ticket, hello, epoch);
+        // The ticket would hear of it a moment after whoever listens to the connection, and by then a change would have gone
+        ticket.hear(hello);
       }
-      // New credentials may well be the same user's: their hello says. A session that the server ended is over
-      return ticket.epoch === epoch || endedSessionOf(connection) === undefined;
+      if (shownTo(ticket, hello, credentialsEpochOf(connection))) {
+        return true;
+      }
+      const isOpen = hello === null && endedSessionOf(connection) === undefined;
+      return isOpen && ticket.user() !== undefined ? undefined : false;
     },
     fateOf,
     listen: connection.subscribe,

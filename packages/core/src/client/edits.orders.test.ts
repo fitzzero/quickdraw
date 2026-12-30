@@ -2,9 +2,10 @@
 // in `edits.test.ts` are the orders that one can think of, and those that these stories have found.
 //
 // Each seed is a story: somebody types, presses, leaves and comes back, the server answers late or not at all, the line breaks,
-// somebody else writes the same field or signs in. At times the page isn't drawn again for a few steps, and an app acts with
-// the inputs of an older drawing. After each step the page has to show what they typed or pressed last. Once all goes well
-// again, the server has to have whatever they were done with last, unless it has said no to that. And nothing may go that
+// somebody else writes the same field or signs in. New credentials come, and nobody knows for a while whose they are. At times
+// the page isn't drawn again for a few steps, and an app acts with the inputs of an older drawing. After each step the page has
+// to show what they typed or pressed last, and before a hello nothing of what was typed under other credentials. Once all goes
+// well again, the server has to have whatever they were done with last, unless it has said no to that. And nothing may go that
 // nobody was done with, twice at a time, without a line, or as somebody else.
 //
 // The shortest story that ends badly is printed. `QD_EDITS_SEEDS=1-5000` tells more of them, and `QD_EDITS_SEEDS=369-369` one.
@@ -30,6 +31,40 @@ interface Want {
   /** The server has said yes to it, though they had typed it once more since. */
   isSaved?: boolean;
 }
+
+/** Whoever is at the page, as far as the story knows them. */
+interface Person {
+  readonly wants: Map<Field, Want>;
+  /** All that they were done with, by field: nothing else may ever go. */
+  readonly meant: Map<string, unknown[]>;
+  /** The fields of which nobody knows what the server has, since an answer got lost or a break came. */
+  readonly inDoubt: Set<string>;
+  /** The fields of a form that "Save" was pressed for, until the answer. */
+  readonly pressed: Set<string>;
+  /** The fields in which they were done with something, and haven't taken that back. */
+  readonly done: Set<Field>;
+}
+const somebody = (): Person => ({
+  wants: new Map(),
+  meant: new Map(),
+  inDoubt: new Set(),
+  pressed: new Set(),
+  done: new Set(),
+});
+
+/** The one who had typed before new credentials came, and it's still them: what they typed last stands in a field. */
+const both = (one: Person, since: Person): Person => ({
+  wants: new Map([...one.wants, ...since.wants]),
+  meant: new Map(
+    [...new Set([...one.meant.keys(), ...since.meant.keys()])].map((field) => [
+      field,
+      [...(one.meant.get(field) ?? []), ...(since.meant.get(field) ?? [])],
+    ]),
+  ),
+  inDoubt: new Set([...one.inDoubt, ...since.inDoubt]),
+  pressed: new Set([...one.pressed, ...since.pressed]),
+  done: new Set([...one.done, ...since.done]),
+});
 
 /** How a call ends: well in the end, or also with a no. */
 const KIND = ["ok", "ok", "ok", "lost", "lost, written", "break", "unsent"] as const;
@@ -67,13 +102,13 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     told.push(`!! ${what}`);
   };
 
-  const wants = new Map<Field, Want>();
-  /** All that they were done with, by field: nothing else may ever go. */
-  const meant = new Map<string, unknown[]>();
-  /** The fields of which nobody knows what the server has, since an answer got lost or a break came. */
-  const inDoubt = new Set<string>();
-  /** The fields of a form that "Save" was pressed for, until the answer. */
-  const pressed = new Set<string>();
+  let { wants, meant, inDoubt, pressed, done } = somebody();
+  const whoIsHere = (one: Person): void => {
+    ({ wants, meant, inDoubt, pressed, done } = one);
+  };
+  const they = (): Person => ({ wants, meant, inDoubt, pressed, done });
+  /** Whoever was here when the credentials changed, until a hello says who is here now. */
+  let before: Person | undefined;
   /** When they did something in a field last. */
   const stirred = new Map<Field, number>();
   let leave: (() => void) | undefined = w.leave;
@@ -145,10 +180,15 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     const value = field === "seats" ? Number(shown) : shown;
     meant.set(field, [...(meant.get(field) ?? []), ...(isRight(field, value) ? [value] : [])]);
   };
-  /** Whoever is done with a field that is back where they saw it has changed nothing, unless something still goes. */
-  const forget = (field: Field, value: unknown): boolean => {
+  /**
+   * Whoever is done with a field that is back where they saw it has changed nothing, unless something still goes, or nobody can
+   * tell what somebody may have done there before.
+   */
+  const forget = (field: Field, value: unknown, their = they()): boolean => {
     const isBack = known[field] === value && !isUnderway(field);
-    return isBack && !inDoubt.has(field) && !pressed.has(field) && wants.delete(field);
+    const isSure = their.wants !== wants || before === undefined || before.wants.size === 0;
+    const isOpen = their.inDoubt.has(field) || their.pressed.has(field);
+    return isBack && isSure && !isOpen && their.wants.delete(field);
   };
   /** They are done with a field, as far as it's right. */
   const finish = (field: Field, isLeft = false): void => {
@@ -161,6 +201,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     if (isRight(field, want.value) && !(isLeft && want.isRefused)) {
       want.isDone = true;
       want.isRefused = false;
+      done.add(field);
     }
   };
 
@@ -261,6 +302,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     inputs.toggle("isPacked").onToggle?.(on);
     if (isEach) {
       mean("isPacked");
+      done.add("isPacked");
     }
     stirred.set("isPacked", Date.now());
   };
@@ -271,11 +313,13 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     told.push(`takes back ${isEach ? field : "all"}`);
     if (isEach && onEscape !== undefined) {
       wants.delete(field);
+      done.delete(field);
       onEscape();
       stirred.set(field, Date.now());
     } else if (!isEach && back !== null) {
       wants.clear();
       pressed.clear();
+      done.clear();
       back();
     }
   };
@@ -359,7 +403,35 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     if (open().length === 0) {
       told.push("the line is back, and no break");
       drop();
+      if (before !== undefined) {
+        told.push("  and it's still the same one");
+        whoIsHere(both(before, they()));
+        before = undefined;
+      }
       w.connect();
+    }
+  };
+  /** Nobody knows whose they are before the next hello, and the line of the last ones ends its calls. */
+  const newCredentials = async (): Promise<void> => {
+    told.push("new credentials");
+    endPause();
+    const ends = open().map((call) => [call, pick(["lost", "lost, written", "unsent"])] as const);
+    for (const [call, how] of ends) {
+      const { id: _id, ...fields } = call.input;
+      told.push(`  ${how}: ${Object.keys(fields).join(", ")}`);
+      for (const field of how === "unsent" ? [] : Object.keys(fields)) {
+        inDoubt.add(field);
+      }
+      if (how === "lost, written") {
+        call.write();
+      }
+    }
+    // What was typed since the last ones, and before any hello, is nobody's
+    before ??= they();
+    whoIsHere(somebody());
+    w.setAuth();
+    for (const [call, how] of ends) {
+      await (how === "unsent" ? call.unsent() : call.lost());
     }
   };
   const wait = async (): Promise<void> => {
@@ -373,7 +445,6 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   const writeElsewhere = (): void => {
     const field = anyField();
     const row = w.row();
-    const want = wants.get(field);
     const server = w.stored.get("1") ?? row;
     // While ours lies over the row in a burst or on its way, no page can know of it
     if (isUnderway(field) || Date.now() - (stirred.get(field) ?? -Infinity) < 300) {
@@ -382,9 +453,14 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     const value = field === "seats" ? 7 : pick(["Ada", "Be"]);
     told.push(`somebody else writes ${field} = ${value}`);
     // Theirs is the last one, unless something of ours still goes. A long text that is back where it was is nobody's
-    const isOver = want?.isDone === true || want?.isSaved === true || (isEach && field === "note");
-    if (isOver && want?.value === server[field]) {
-      wants.delete(field);
+    for (const all of [wants, before?.wants]) {
+      const { value: was, isDone, isSaved } = all?.get(field) ?? {};
+      const isOver = isDone === true || isSaved === true || (isEach && field === "note");
+      if (isOver && was === server[field]) {
+        all?.delete(field);
+        // An older one from before new credentials is no more their last word than this one
+        before?.wants.delete(field);
+      }
     }
     if (w.hasLine() && w.layers(field) === 0) {
       unseen.add(field);
@@ -407,6 +483,18 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       }
       if (!want.isDone) {
         wants.delete(field);
+        // What they were done with there since they have new credentials is their last word then, and not an older one
+        if (done.has(field)) {
+          before?.wants.delete(field);
+        }
+      }
+    }
+    // Of whoever was here before nothing is dropped: the app may have taken its page away because nobody knows who is here
+    for (const [field, want] of isEach ? [...(before?.wants ?? [])] : []) {
+      const { value, isRefused } = want;
+      if (isRight(field, value) && !isRefused) {
+        before?.meant.set(field, [...(before.meant.get(field) ?? []), value]);
+        want.isDone = !forget(field, value, before);
       }
     }
     leave();
@@ -423,10 +511,12 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
         call.write();
       }
     }
-    wants.clear();
-    meant.clear();
-    inDoubt.clear();
-    pressed.clear();
+    if (before === undefined) {
+      whoIsHere(somebody());
+    } else {
+      told.push("  and they have typed already");
+    }
+    before = undefined;
     w.signIn(`user ${told.length}`);
     // All rows of the page come anew for them. An app may still have the inputs from before
     isLate = 0;
@@ -456,6 +546,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     writeElsewhere,
     writeElsewhere,
     signIn,
+    () => (next() < 0.3 ? newCredentials() : undefined),
   ];
 
   let looked = 0;
@@ -483,13 +574,20 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
         wrong(`${field} was ${String(shown)}, and one sees ${String(seen)}`);
       }
     }
+    // The row of a page that isn't drawn again may still have something of theirs in it
+    for (const field of leave === undefined ? [] : (before?.wants.keys() ?? [])) {
+      const seen = field === "isPacked" ? its().toggle(field).on : input(field).value;
+      if (String(seen) !== String(drawn[field]) && !wants.has(field) && !done.has(field)) {
+        wrong(`one sees something in ${field}, and nobody knows who is here`);
+      }
+    }
   };
   draw();
   const steps = 10 + Math.floor(next() * 50);
   for (let step = 0; step < steps; step += 1) {
-    const done = pick(all)();
+    const acting = pick(all)();
     look();
-    await done;
+    await acting;
     await pass();
     isLate = isLate > 0 ? isLate - 1 : pick([0, 0, 0, 0, 0, 0, 0, 1, 2, 4]);
     isLate = isDue ? 0 : isLate;
@@ -523,7 +621,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     await call.ok();
   }
   // Only what nobody knows for sure is remembered
-  const isKnown = isKind && !told.some((what) => /lost|break/u.test(what));
+  const isKnown = isKind && !told.some((what) => /lost|break|credentials/u.test(what));
   const kept = isKnown ? w.edits.size() : 0;
   const left = [w.layers(), w.showing(), w.listens(), vi.getTimerCount(), kept];
   if (left.some((count) => count > 0)) {

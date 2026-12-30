@@ -38,6 +38,11 @@ export interface Call {
   lost(isWritten?: boolean): Promise<void>;
 }
 
+/** Somebody at the page, from their credentials on. Their hello says who they are. */
+interface Visitor {
+  name: string | undefined;
+}
+
 /** Lets promises run, and `ms` go by. */
 export const pass = async (ms = 0): Promise<void> => {
   await vi.advanceTimersByTimeAsync(ms);
@@ -55,6 +60,8 @@ export function pretend(rules: Partial<EditsRules> = {}) {
   const fates = new WeakMap<QuickdrawError, Fate>();
   const moved = new Set<() => void>();
   let hello: object | undefined = {};
+  let visitor: Visitor = { name: "ada" };
+  /** Whom a hello has named last. */
   let user = "ada";
   let isResting = false;
   const change = (to: () => void): void => {
@@ -143,8 +150,12 @@ export function pretend(rules: Partial<EditsRules> = {}) {
       },
       line: () => hello,
       isResting: () => isResting,
-      sign: () => user,
-      isTheirs: (signed) => signed === user,
+      sign: () => visitor,
+      isTheirs: (signed) => {
+        const { name } = signed as Visitor;
+        const isOpen = visitor.name === undefined && name !== undefined;
+        return signed === visitor || (isOpen ? undefined : name !== undefined && name === user);
+      },
       fateOf: (error) => fates.get(error) ?? "refused",
       listen(hear) {
         moved.add(hear);
@@ -193,9 +204,17 @@ export function pretend(rules: Partial<EditsRules> = {}) {
         hello = undefined;
       });
     },
+    /** New credentials: nobody knows whose they are before `connect`, the same one's hello, or `signIn`, somebody else's. */
+    setAuth: () => {
+      change(() => {
+        visitor = { name: undefined };
+        hello = undefined;
+      });
+    },
     /** A new line, with a hello of its own. The rows come after it. */
     connect: () => {
       change(() => {
+        visitor.name ??= user;
         hello = {};
       });
       for (const its of stored.values()) {
@@ -206,6 +225,8 @@ export function pretend(rules: Partial<EditsRules> = {}) {
     signIn: (next: string) => {
       change(() => {
         user = next;
+        visitor = visitor.name === undefined ? visitor : { name: undefined };
+        visitor.name = next;
         hello = {};
         layers.length = 0;
       });
@@ -213,10 +234,12 @@ export function pretend(rules: Partial<EditsRules> = {}) {
         heardOf.set(its.id, its);
       }
     },
-    rest: (is: boolean) => {
-      change(() => {
-        isResting = is;
-      });
+    /** The server asks for a break, or that is over. The connection may say so a moment later (`isTold`). */
+    rest: (is: boolean, isTold = true) => {
+      isResting = is;
+      if (isTold) {
+        change(() => undefined);
+      }
     },
     hasLine: () => hello !== undefined,
     listens: () => moved.size,

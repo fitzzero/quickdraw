@@ -20,6 +20,7 @@ import {
   isBusy,
   look,
   savedOf,
+  sortOut,
   textIn,
   type EditedRow,
   type EditsRules,
@@ -98,15 +99,15 @@ function rowStands(state: EditsState, id: string): Stands {
   return savedOf(state, id) === undefined ? null : "saved";
 }
 
+/** How it stands with all rows, once `sortOut` has seen to it whose they are. */
 function allStand(state: EditsState): Stands {
-  const { rows, saved, world } = state;
-  const all = [...rows.keys()].flatMap((id) => find(state, id) ?? []);
+  const all = [...state.rows.values()];
   const each = new Set(all.map((one) => standsOf(state, one)));
   if (each.has("saving") || each.has("waiting")) {
     return each.has("saving") ? "saving" : "waiting";
   }
-  const isSaved = [...saved.values()].some(({ by }) => world.isTheirs(by));
-  return isSaved && all.every((one) => !one.isShown || isDone(one)) ? "saved" : null;
+  const isDrawnDone = all.every((one) => !one.isShown || isDone(one));
+  return state.saved.size > 0 && isDrawnDone ? "saved" : null;
 }
 
 /** Does `run` with what is changed of `row`, if anything is. It says whether that changed something. */
@@ -195,7 +196,9 @@ function inputsOf(state: EditsState, row: EditedRow | undefined, isOff: boolean)
   /** The key of an input. From now on the page can say what's wrong with that field. */
   const at = (kind: string, field: string, none?: null): string => {
     if (on !== undefined) {
-      state.inputs.add(field);
+      const { inputs, visit } = state;
+      state.inputs = inputs.visit === visit ? inputs : { visit, fields: new Set() };
+      state.inputs.fields.add(field);
     }
     return `${kind} ${field} ${none}`;
   };
@@ -251,7 +254,7 @@ function inputsOf(state: EditsState, row: EditedRow | undefined, isOff: boolean)
   };
 }
 
-/** `edits.of`: the same object for a row, until the row or one of its own changes is another one. */
+/** `edits.of`: the same object for a row, until the row or one of its own changes is another one, or the page has gone. */
 function inputsFor(state: EditsState): AnyEdits["of"] {
   const made = new WeakMap<EditedRow, { readonly stamp: unknown; readonly inputs: AnyRowEdits }>();
   const off = new WeakMap<EditedRow, AnyRowEdits>();
@@ -270,7 +273,8 @@ function inputsFor(state: EditsState): AnyEdits["of"] {
       firstHad(state, row);
     }
     look(state, row);
-    const stamp = state.stamps.get(row.id);
+    // Another page may have other inputs, and says which by reading them
+    const stamp = state.stamps.get(row.id) ?? state.visit;
     if (had !== undefined && had.stamp === stamp) {
       return had.inputs;
     }
@@ -282,24 +286,29 @@ function inputsFor(state: EditsState): AnyEdits["of"] {
 
 /** The changes to the rows of `world`, by `rules`. */
 export function createEdits(world: EditsWorld, rules: EditsRules): KeptEdits {
+  const visit = {};
   const state: EditsState = {
     rules,
     world,
     isEach: rules.saves === "each",
     rows: new Map(),
     saved: new Map(),
+    aside: undefined,
     seen: new WeakMap(),
     mixed: new WeakMap(),
     clock: 0,
-    inputs: new Set(),
+    visit,
+    inputs: { visit, fields: new Set() },
     stamps: new Map(),
     listeners: new Set(),
     snapshot: undefined,
+    isUntold: false,
     hasLeft: false,
     stopListening: undefined,
   };
   const of = inputsFor(state);
   const current = (): AnyEdits => {
+    sortOut(state);
     state.snapshot ??= Object.freeze({ of, is: allStand(state) });
     return state.snapshot as AnyEdits;
   };
@@ -318,6 +327,6 @@ export function createEdits(world: EditsWorld, rules: EditsRules): KeptEdits {
         }
       };
     },
-    size: () => state.rows.size,
+    size: () => state.rows.size + (state.aside?.rows.size ?? 0),
   });
 }

@@ -94,6 +94,24 @@ it("waits once for the hello that says who somebody is, whatever they type befor
   expect(listeners()).toBe(before);
 });
 
+it("tells the page that nobody knows who is here, though another part of the app looked before it", () => {
+  const { live, setState, connection } = countedConnection();
+  const edits = editsOf(live, { contract, method: "update" });
+  const name = () => edits.current().of({ id: "1", name: "Tent" }).text("name");
+  // It hears of the connection first, and draws what it finds
+  connection.subscribe(() => name());
+  const seen: string[] = [];
+  const stop = edits.subscribe(() => seen.push(name().value));
+  name().onType?.("Tents");
+  setState({ hello: null });
+  expect(seen).toEqual(["Tents", "Tent"]);
+  setState({ hello: fakeHello("u1") });
+  expect(seen).toEqual(["Tents", "Tent", "Tents"]);
+  setState({ hello: fakeHello("u2") });
+  expect(seen.slice(3)).toEqual(["Tent"]);
+  stop();
+});
+
 it("throws for a query, and for a method that the contract doesn't have", () => {
   const { live } = countedConnection();
   for (const method of ["get", "nope", "toString"]) {

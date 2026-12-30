@@ -214,6 +214,18 @@ describe("what editsOf takes", () => {
         expectTypeOf(answer).toEqualTypeOf<Thing | { error: "taken" }>();
       },
     });
+    // A new row may have nothing but its id yet, though the method needs the rest
+    editsOf(live, {
+      contract,
+      method: "create",
+      saves: "new",
+      check: {
+        name: (name) => {
+          expectTypeOf(name).toEqualTypeOf<string | null | undefined>();
+          return name?.trim() ? undefined : "Give it a name";
+        },
+      },
+    });
     editsOf(live, {
       contract,
       method: "update",

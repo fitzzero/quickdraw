@@ -5,7 +5,8 @@
 // - They hold changes, and no row: a change lives from the first letter until it's saved or taken back. When what is typed is
 //   what the server has, there's nothing to save.
 // - What somebody is done with is taken down as it stands then, and only that is ever sent: no letter that they typed after it,
-//   nothing that `check` has a word against, and nothing that is no number.
+//   nothing that `check` has a word against by the time it would go, and nothing that is no number. What `check` holds back
+//   goes along once another field has made it right.
 // - One call at a time for each field, or for a whole form. What is asked for meanwhile goes after it, as one call.
 // - The first change of a field goes at once, and each further one when nothing has happened in that field for a moment: whoever
 //   pulls a slider makes two calls. All of them show on the page at once, so its row has what isn't sent yet in it. What the
@@ -19,7 +20,8 @@
 //   says nothing.
 // - What never left waits for the next line, and so does a change whose answer got lost. A new row whose answer got lost
 //   doesn't, since the server may have it: whoever sent it decides.
-// - A change belongs to whoever made it (`EditsWorld.sign`): nobody else sees it, and it's never sent as somebody else.
+// - A change belongs to whoever made it (`EditsWorld.sign`): nobody else sees it, and it's never sent as somebody else. While
+//   nobody knows who is here, after new credentials, all of it waits aside (`sortOut`).
 // - What the server refuses after the page has gone is there when the page comes back, with the server's words.
 // - Everybody who listens hears of it before the input's own function returns. A drawn field shows what its page knows, so a
 //   letter that comes a microtask later would be taken away again.
@@ -30,10 +32,12 @@ import type { QuickdrawError } from "../protocol/errors";
 import {
   calm,
   canSave,
+  changesIn,
   doubt,
   editOf,
   find,
   inputOf,
+  isAgainst,
   isAlike,
   isBusy,
   isNothingNew,
@@ -46,10 +50,12 @@ import {
   saidBy,
   see,
   sentencesFor,
+  sortOut,
   textOf,
   tidy,
   underway,
   valuesOf,
+  whereIs,
   wordsFor,
   type Change,
   type Changes,
@@ -59,7 +65,7 @@ import {
   type Parcel,
   type RowChanges,
 } from "./editsState";
-import { copyOf } from "./keys";
+import { copyOfValue } from "./values";
 import { notifyEach } from "./watch";
 
 /** How long somebody pauses in a text of many lines before it's saved. */
@@ -92,23 +98,32 @@ function stirAgain(state: EditsState, one: RowChanges, field: string): void {
   }
 }
 
-/** Takes down what somebody is done with, and what `check` has held back until now. */
-function post(state: EditsState, one: RowChanges): void {
+/**
+ * Takes down what somebody is done with, and what `check` has held back until now, as far as it's right as the row stands now.
+ * Whether that has changed something.
+ */
+function post(state: EditsState, one: RowChanges): boolean {
+  let isOther = false;
   for (const [field, edit] of one.edits) {
     const { now, wrong, isHeld } = edit;
-    if (isHeld === true && now !== undefined && wrong === undefined) {
-      edit.isHeld = false;
-      const parcel = parcelOf(state, one, field);
-      parcel.notOn = undefined;
-      if (!isAlike(parcel.asked?.get(field), now)) {
-        // The very same may be on its way already
-        const isSent = isAlike(parcel.sent?.get(field), now);
-        parcel.asked = isSent ? undefined : new Map([[field, now]]);
-        parcel.isNoisy = parcel.quiet !== undefined;
-        stir(state, one, parcel);
+    if (isHeld === true && now !== undefined) {
+      const going: Changes = new Map([[field, now]]);
+      if (!isAgainst(state, one, [field], going)) {
+        mark(edit, undefined, false);
+        edit.isHeld = false;
+        const parcel = parcelOf(state, one, field);
+        parcel.notOn = undefined;
+        if (!isAlike(parcel.asked?.get(field), now)) {
+          // The very same may be on its way already
+          parcel.asked = isAlike(parcel.sent?.get(field), now) ? undefined : going;
+          parcel.isNoisy = parcel.quiet !== undefined;
+          stir(state, one, parcel);
+        }
       }
+      isOther ||= edit.isHeld !== true || edit.wrong !== wrong;
     }
   }
+  return isOther;
 }
 
 /** A field goes back to what is on its way, or to what the server has. */
@@ -132,7 +147,9 @@ export function goBack(state: EditsState, one: RowChanges, field?: string): void
   for (const name of field === undefined ? [...one.edits.keys()] : [field]) {
     takeBack(state, one, name);
   }
-  one.wrong = undefined;
+  lookAgain(state, one);
+  // It may be what another field has waited for
+  post(state, one);
 }
 
 /** Somebody is done with a field, for now. False when that changes nothing. */
@@ -148,7 +165,7 @@ export function finish(
   }
   clearTimeout(edit.pause);
   edit.pause = undefined;
-  const { now, kept } = edit;
+  const { now, kept, wrong, isServers } = edit;
   if (how !== "pause") {
     edit.isWriting = false;
     edit.kept = undefined;
@@ -158,53 +175,43 @@ export function finish(
   }
   if (isNothingNew(state, one, field, now)) {
     takeBack(state, one, field);
+    post(state, one);
     return true;
   }
   const { asked, sent } = underway(state, one, field);
-  // Who only leaves sends nothing that is wrong and hasn't changed since. What waits for another line, an Enter tries again
+  // Who only leaves doesn't send once more what the server has refused. What waits for another line, an Enter tries again
   if (
-    (how !== "enter" && edit.wrong !== undefined) ||
+    (how !== "enter" && wrong !== undefined && isServers === true) ||
     (isAlike(asked ?? sent, now) && (how !== "enter" || asked === undefined))
   ) {
     return false;
   }
-  mark(edit, judge(state, one, field), false);
   if (state.isEach) {
     edit.isHeld = true;
-    post(state, one);
+    return post(state, one);
   }
-  return true;
+  mark(edit, judge(state, one, field), false);
+  return edit.wrong !== wrong;
 }
 
 /** "Save" of a form: all that is changed goes as one call, unless something is wrong. */
 function press(state: EditsState, one: RowChanges): void {
   const { saves, check = {} } = state.rules;
-  const isNew = saves === "new";
-  let isRight = true;
-  let general: string | undefined;
   // Whoever presses Enter hasn't left the field, which may be back at what the server has
   for (const [field, { now }] of [...one.edits]) {
     if (now !== undefined && isNothingNew(state, one, field, now)) {
       takeBack(state, one, field);
     }
   }
-  for (const field of new Set([...(isNew ? Object.keys(check) : []), ...one.edits.keys()])) {
-    const edit = editOf(one, field);
-    const isMeant = isNew || edit.now !== undefined;
-    mark(edit, isMeant ? judge(state, one, field) : undefined, false);
-    if (edit.wrong !== undefined) {
-      isRight = false;
-      // Said by the form when the page has no input for it
-      general ??= state.inputs.has(field) ? undefined : edit.wrong;
-    }
+  for (const edit of one.edits.values()) {
+    mark(edit, undefined, false);
   }
-  one.wrong = isRight ? undefined : (general ?? one.wrong);
-  if (isRight) {
-    const changes = [...one.edits].flatMap(([field, { now }]) =>
-      now === undefined ? [] : [[field, now] as const],
-    );
+  const changes = changesIn(one);
+  const blanks = saves === "new" ? Object.keys(check) : [];
+  if (!isAgainst(state, one, [...blanks, ...changes.keys()], changes)) {
+    one.wrong = undefined;
     const parcel = parcelOf(state, one);
-    parcel.asked = new Map(changes);
+    parcel.asked = changes;
     parcel.notOn = undefined;
   }
 }
@@ -234,11 +241,16 @@ function pump(state: EditsState): void {
     for (const parcel of one?.parcels.values() ?? []) {
       const { asked, sent, notOn, isNoisy } = parcel;
       if (one !== undefined && asked !== undefined && sent === undefined) {
+        const isDue = notOn !== line && isNoisy !== true;
         if (state.world.isResting()) {
           // It lies over the page's row for as long as the break takes, and hides what others write there
-          doubt(one, asked);
-        } else if (notOn !== line && isNoisy !== true) {
+          doubt(one, asked.keys());
+        } else if (isDue && !isAgainst(state, one, asked.keys(), asked)) {
           go(state, one, parcel, asked, line);
+        } else if (isDue) {
+          // It was right when somebody was done with it, and another field is another one since
+          parcel.asked = undefined;
+          renew(state, one.id);
         }
       }
     }
@@ -254,9 +266,9 @@ function go(
 ): void {
   parcel.sent = asked;
   parcel.asked = undefined;
-  /** Ends the call, unless somebody else is here by now, or nobody: then nobody hears of it. */
+  /** Ends the call, unless it was somebody else's who isn't here any more: then nobody hears of it. */
   const ends = (end: () => void): void => {
-    if (find(state, one.id) === one) {
+    if (whereIs(state, one) !== undefined) {
       parcel.sent = undefined;
       end();
     }
@@ -330,10 +342,12 @@ function answered(
       edit.wrong = undefined;
     }
   }
-  state.saved.set(one.id, one);
+  const kept = whereIs(state, one);
+  kept?.saved.set(one.id, one);
   // Whoever has typed on isn't done. But a new row is there now, whatever stands in the form
   const isLeft = saves !== "new" && [...one.edits.values()].some(({ now }) => now !== undefined);
-  const isHeard = !isLeft && !state.hasLeft;
+  // Nor does anybody hear of it while nobody knows whether they are still the one who did it
+  const isHeard = !isLeft && !state.hasLeft && kept === state;
   settle(state, one);
   if (isHeard) {
     notifyEach([onSaved], (hear) => hear?.(answer));
@@ -351,7 +365,7 @@ function failed(
   const fate = error.code === "CANCELLED" ? "unsent" : state.world.fateOf(error);
   const isResting = error.code === "RATE_LIMITED";
   if (fate === "unknown") {
-    doubt(one, sent);
+    doubt(one, sent.keys());
   }
   // The same value twice does no harm, and the same new row twice might
   const isLost = fate === "unknown" && error.code !== "TIMEOUT" && state.rules.saves !== "new";
@@ -371,8 +385,8 @@ function refuse(
   sent: Changes,
   no: QuickdrawError | string,
 ): void {
-  const { isEach, rules, inputs } = state;
-  const fields = new Set([...sent.keys(), ...(isEach ? [] : inputs)]);
+  const { isEach, rules, inputs, hasLeft } = state;
+  const fields = new Set([...sent.keys(), ...(isEach || hasLeft ? [] : inputs.fields)]);
   const said = typeof no === "string" ? new Map() : sentencesFor(no, rules.key, fields);
   const words = typeof no === "string" ? no : wordsFor(state, no);
   if (isEach) {
@@ -421,7 +435,8 @@ function refuseField(
 
 /** Listens to the world while somebody listens to the changes, or one of them waits or is on its way, and no longer. */
 export function keepUp(state: EditsState): void {
-  if (state.listeners.size > 0 || [...state.rows.values()].some(isBusy)) {
+  const isAwaited = state.aside !== undefined || [...state.rows.values()].some(isBusy);
+  if (state.listeners.size > 0 || isAwaited) {
     state.stopListening ??= state.world.listen(() => {
       moved(state);
     });
@@ -433,6 +448,7 @@ export function keepUp(state: EditsState): void {
 
 function tell(state: EditsState): void {
   state.snapshot = undefined;
+  state.isUntold = false;
   keepUp(state);
   notifyEach(state.listeners, (hear) => {
     if (state.listeners.has(hear)) {
@@ -472,52 +488,58 @@ function endWaits(state: EditsState, one: RowChanges): boolean {
 
 /** The line has come or gone, a break is over, or somebody else is here. */
 function moved(state: EditsState): void {
-  const { rows, saved, world } = state;
-  let isNews = false;
-  for (const [id, { by }] of [...saved]) {
-    if (!world.isTheirs(by)) {
-      saved.delete(id);
-      renew(state, id);
-      isNews = true;
-    }
+  sortOut(state);
+  const { isUntold } = state;
+  let isNews = isUntold;
+  const line = state.world.line();
+  for (const one of state.aside?.rows.values() ?? []) {
+    endWaits(state, one);
   }
-  const line = world.line();
-  for (const id of [...rows.keys()]) {
-    const one = find(state, id);
+  for (const one of [...state.rows.values()]) {
     // Rows come anew with a new line, and what has waited for it lies over them from now on
-    for (const { asked, shown, notOn } of line === undefined ? [] : (one?.parcels.values() ?? [])) {
-      if (one !== undefined && asked !== undefined && shown === undefined && notOn !== line) {
-        doubt(one, asked);
+    for (const { asked, shown, notOn } of line === undefined ? [] : one.parcels.values()) {
+      if (asked !== undefined && shown === undefined && notOn !== line) {
+        doubt(one, asked.keys());
       }
     }
-    const isOther = one !== undefined && line === undefined && endWaits(state, one);
+    // What was held back may be right along with what they have typed since
+    const isOther = line === undefined ? endWaits(state, one) : isUntold && post(state, one);
     // What is asked for goes now, or waits now
-    if (one === undefined || isOther || isBusy(one)) {
-      renew(state, id);
+    if (isOther || isBusy(one)) {
+      renew(state, one.id);
       isNews = true;
     }
   }
   advance(state);
+  keepUp(state);
   if (isNews) {
     tell(state);
   }
 }
 
-/** The page has gone. What is typed and right is asked for, a form keeps what "Save" was pressed for, and the rest goes. */
+/**
+ * The page has gone. What is typed and right is asked for, a form keeps what "Save" was pressed for, and the rest goes. But an
+ * app may have taken its page away because nobody knows who is here, and that drops nothing of theirs.
+ */
 export function leaveAll(state: EditsState): void {
-  const { rows, saved, inputs, stamps } = state;
+  sortOut(state);
+  const { rows, saved, aside, stamps } = state;
   state.hasLeft = true;
+  state.visit = {};
   saved.clear();
-  inputs.clear();
-  for (const one of [...rows.values()].filter(({ isShown }) => isShown)) {
+  aside?.saved.clear();
+  state.aside = aside?.rows.size === 0 ? undefined : aside;
+  const all = [...rows.values(), ...(aside?.rows.values() ?? [])];
+  for (const one of all.filter(({ isShown }) => isShown)) {
+    const isHere = rows.get(one.id) === one;
     one.isShown = false;
-    one.wrong = undefined;
+    one.wrong = isHere ? undefined : one.wrong;
     calm(one);
-    for (const field of [...one.edits.keys()]) {
-      if (state.isEach) {
-        finish(state, one, field, "leave");
-      }
-      const { pause, isUnsure } = one.edits.get(field) ?? {};
+    for (const field of state.isEach ? [...one.edits.keys()] : []) {
+      finish(state, one, field, "leave");
+    }
+    // Only now, or dropping one of two that are wrong together would make the other one right
+    for (const [field, { pause, isUnsure }] of isHere ? [...one.edits] : []) {
       clearTimeout(pause);
       const { asked, sent } = underway(state, one, field);
       one.edits.set(field, { now: asked ?? sent, isUnsure });
@@ -553,8 +575,9 @@ export function type(
   if (format.isLong && state.isEach) {
     edit.isWriting = true;
     edit.pause = setTimeout(() => {
-      if (finish(state, one, field, "pause")) {
-        settle(state, one);
+      const its = one.into ?? one;
+      if (finish(state, its, field, "pause")) {
+        settle(state, its);
       }
     }, PAUSE_MS);
   }
@@ -564,16 +587,16 @@ export function type(
 export function choose(state: EditsState, row: EditedRow, field: string, value: unknown): void {
   const one = open(state, row);
   const edit = editOf(one, field);
-  // An app may go on changing the list that it hands over
-  edit.now = { value: copyOf(value) };
+  // An app may go on changing what it hands over, a date or a list
+  edit.now = { value: copyOfValue(value) };
   see(state, one, row);
   lookAgain(state, one, field);
   mark(edit, judge(state, one, field), false);
   if (edit.wrong === undefined && isNothingNew(state, one, field, edit.now)) {
     takeBack(state, one, field);
-  } else if (state.isEach) {
-    edit.isHeld = true;
-    post(state, one);
+  } else {
+    edit.isHeld = state.isEach;
   }
+  post(state, one);
   settle(state, one);
 }

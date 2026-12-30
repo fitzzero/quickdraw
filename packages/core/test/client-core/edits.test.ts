@@ -416,6 +416,30 @@ describe("without a line", () => {
   });
 });
 
+/** A page that has T1 by itself, as a list has that was loaded once: it's there whoever is, and before anybody is. */
+function keptPage(live: core.LiveStore) {
+  const edits = core.editsOf(live, { contract: taskContract, method: "rename" });
+  const row = { id: e2e.board().t1, title: "T1" };
+  const its = () => edits.current().of(row);
+  const title = (): core.TextInput => its().text("title");
+  const leave = edits.subscribe(() => undefined);
+  return {
+    title,
+    leave,
+    is: (stands: core.Stands) => untilIs(edits, stands),
+    /** What stands there and what's wrong with it, how it stands with the row and with all of them. */
+    shown: () => [title().value, title().wrong, its().is, edits.current().is],
+  };
+}
+
+/** Waits until the server has said hello to `userId`. */
+async function isHere(live: core.LiveStore, userId: string): Promise<void> {
+  await vi.waitFor(() => {
+    const { status, hello } = live.connection.getState();
+    expect([status, hello?.userId]).toEqual(["connected", userId]);
+  });
+}
+
 describe("who somebody is", () => {
   it("nobody sends or sees what somebody else has typed on the same connection", async () => {
     const { app, records } = await e2e.start();
@@ -465,23 +489,176 @@ describe("who somebody is", () => {
     page.enter("Bo's");
     page.live.connection.socket.io.reconnection(true);
     page.live.connection.setAuth({ principal: as(bo), refreshed: true });
-    expect(page.title().value).toBe("Bo's");
+    // It may be somebody else's token
+    expect([page.title().value, page.edits.current().is]).toEqual(["T1", null]);
     await page.is("saved");
     expect((await stored())?.title).toBe("Bo's");
   });
 
-  it("nothing is left of a session that the server ends", async () => {
+  it("the same one has what they typed before the new token, and what they typed since", async () => {
+    const { live, calls } = await startThings();
+    const { bo, t1 } = e2e.board();
+    const edits = core.editsOf(live, { contract: thingContract, method: "update" });
+    const its = () => edits.current().of({ id: t1, title: "T1", notes: "", pinned: false });
+    edits.subscribe(() => undefined);
+    await isHere(live, bo);
+    its().text("title").onType?.("Tent");
+    its().long("notes", null).onType?.("Two pegs");
+    const letIn = holdHellos(live.connection.socket);
+    live.connection.setAuth({ principal: as(bo), refreshed: true });
+    its().long("notes", null).onType?.("Two pegs are missing");
+    its().toggle("pinned").onToggle?.(true);
+    expect([its().text("title").value, its().is]).toEqual(["T1", "waiting"]);
+    letIn();
+    await isHere(live, bo);
+    expect(its().text("title").value).toBe("Tent");
+    await vi.waitFor(async () => {
+      expect(await stored()).toMatchObject({ notes: "Two pegs are missing", pinned: true });
+    });
+    expect((await stored())?.title).toBe("T1");
+    its().text("title").onEnter?.();
+    await untilIs(edits, "saved");
+    expect((await stored())?.title).toBe("Tent");
+    // The older note never went by itself
+    expect(calls("update")).toBe(3);
+  });
+
+  it("the next one keeps what they type before the server's hello, and sees nothing of the last one's", async () => {
+    const { app } = await e2e.start();
+    const { ada, bo } = e2e.board();
+    const live = lives.as(app, bo);
+    const page = keptPage(live);
+    await isHere(live, bo);
+    page.title().onType?.("Bo's");
+    const letIn = holdHellos(live.connection.socket);
+    live.connection.setAuth({ principal: as(ada) });
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    page.title().onType?.("Ada's");
+    expect(page.title().value).toBe("Ada's");
+    letIn();
+    await isHere(live, ada);
+    expect(page.title().value).toBe("Ada's");
+    page.title().onEnter?.();
+    await page.is("saved");
+    expect((await stored())?.title).toBe("Ada's");
+  });
+
+  it.each<[string, string, string | undefined, core.Stands, core.Stands]>([
+    ["typed", "Bo's", undefined, null, null],
+    ["refused", "conflict", "That title is taken", null, null],
+    ["saved", "T1", undefined, "saved", "saved"],
+  ])(
+    "nobody sees what was %s once somebody has signed out and the connection is closed, but they find it again",
+    async (_what, ...shown) => {
+      const [value, , is] = shown;
+      const { app } = await e2e.start();
+      const { ada, bo } = e2e.board();
+      const live = lives.as(app, bo);
+      const page = keptPage(live);
+      await isHere(live, bo);
+      page.title().onType?.(is === "saved" ? "Bo's" : value);
+      if (value !== "Bo's") {
+        page.title().onEnter?.();
+      }
+      await vi.waitFor(() => {
+        expect(page.shown()).toEqual(shown);
+      });
+      const signIn = async (userId: string): Promise<void> => {
+        live.connection.setAuth({ principal: as(userId) });
+        live.connection.open();
+        await isHere(live, userId);
+      };
+      live.connection.setAuth(null);
+      live.connection.close();
+      expect(page.shown()).toEqual(["T1", undefined, null, null]);
+      await signIn(bo);
+      expect(page.shown()).toEqual(shown);
+      live.connection.close();
+      // Closed first and then signed out makes no difference
+      live.connection.setAuth(null);
+      expect(page.shown()).toEqual(["T1", undefined, null, null]);
+      await signIn(ada);
+      expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    },
+  );
+
+  it("what was typed before any hello is nobody's once the credentials are others", async () => {
+    const { app, records } = await e2e.start();
+    const { ada, bo } = e2e.board();
+    const live = lives.unopened(app, bo);
+    const page = keptPage(live);
+    page.title().onType?.("Whose?");
+    page.title().onEnter?.();
+    expect(page.shown()).toEqual(["Whose?", undefined, "waiting", "waiting"]);
+    live.connection.setAuth({ principal: as(ada) });
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    live.connection.open();
+    await isHere(live, ada);
+    await tick(100);
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    expect(records.filter(({ method }) => method === "rename")).toEqual([]);
+  });
+
+  it.each([true, false])(
+    "what somebody types after the server has ended their session goes only as the same one: %s",
+    async (isSame) => {
+      const { app, records } = await e2e.start();
+      const { ada, bo } = e2e.board();
+      // As a cookie would, the same credentials may name somebody else at the next connect
+      const auth = { principal: as(bo) };
+      const live = lives.as(app, bo, { auth });
+      const page = keptPage(live);
+      await isHere(live, bo);
+      app.server.access.disconnectUser(bo);
+      await vi.waitFor(() => {
+        expect(live.connection.getState().hello).toBeNull();
+      });
+      page.title().onType?.("Bo's");
+      page.title().onEnter?.();
+      auth.principal = as(isSame ? bo : ada);
+      live.connection.open();
+      await isHere(live, isSame ? bo : ada);
+      await tick(200);
+      expect((await stored())?.title).toBe(isSame ? "Bo's" : "T1");
+      expect(records.filter(({ method }) => method === "rename")).toHaveLength(isSame ? 1 : 0);
+      expect(page.shown()).toEqual([
+        "T1",
+        undefined,
+        ...(isSame ? ["saved", "saved"] : [null, null]),
+      ]);
+    },
+  );
+
+  it("nothing is left of a session that the server ends, also when the same one signs in again", async () => {
     const { app } = await e2e.start();
     const { bo } = e2e.board();
-    const page = await titlePage(app, bo);
+    const live = lives.as(app, bo);
+    const page = keptPage(live);
+    await isHere(live, bo);
     page.title().onType?.("Bo's");
     app.server.access.disconnectUser(bo);
     await vi.waitFor(() => {
-      expect(page.live.connection.getState().hello).toBeNull();
+      expect(live.connection.getState().hello).toBeNull();
     });
-    expect(page.edits.current().of({ id: e2e.board().t1, title: "T1" }).text("title").value).toBe(
-      "T1",
-    );
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    live.connection.open();
+    await isHere(live, bo);
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+  });
+
+  it("a token that is replaced before its hello takes along what was typed under it, and nothing older", async () => {
+    const { app } = await e2e.start();
+    const { ada, bo } = e2e.board();
+    const live = lives.as(app, bo);
+    const page = keptPage(live);
+    await isHere(live, bo);
+    page.title().onType?.("Bo's");
+    live.connection.setAuth({ principal: as(ada) });
+    page.title().onType?.("Ada's");
+    live.connection.setAuth({ principal: as(bo), refreshed: true });
+    expect(page.shown()).toEqual(["T1", undefined, null, null]);
+    await isHere(live, bo);
+    expect(page.title().value).toBe("Bo's");
   });
 });
 
