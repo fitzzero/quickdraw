@@ -86,11 +86,17 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   let former = [{ row: drawn, inputs: page }];
   /** How many of those somebody else has seen, who was here before. */
   let theirs = 0;
-  /** The row as the page heard it at some time. A list that was loaded once has one of those, and copies it with each drawing. */
-  const loaded = [w.row()];
+  /**
+   * Either the page has a list, too, that was loaded once and copies its rows with each drawing, or the app acts with older
+   * inputs at times. Nobody can tell such a copy from somebody else's change, and an older input may agree with it.
+   */
   const hasList = next() < 0.5;
+  /** The row as the page heard it at some time. */
+  const loaded = [w.row()];
   /** For how many steps it isn't drawn again, however much happens. */
   let isLate = 0;
+  /** It's drawn after this step: somebody has typed through an older input, and only a drawing tells the rules of newer rows. */
+  let isDue = false;
   /** What the server has, as far as the page can know: the row that it was drawn with last, and each yes since. */
   let known: Readonly<Record<string, unknown>> = drawn;
   /** What the page was told that somebody else has written, while nothing of theirs lay over it, and wasn't drawn with since. */
@@ -122,7 +128,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   /** What an app has in its hands for whatever isn't typing: mostly what was drawn last. */
   const held = () => {
     const { row, inputs } = pick(former);
-    return pick([() => page, () => page, its, its, () => inputs, () => w.its(row)])();
+    const now = [() => page, its];
+    return pick(hasList ? now : [...now, ...now, () => inputs, () => w.its(row)])();
   };
   const input = (field: Typed, on = its()) => {
     if (field === "seats") {
@@ -173,7 +180,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     const isRefused = stands === text && sentence !== undefined;
     wants.set(field, { value, shown: text, isDone: false, isRefused });
     screen.set(field, text);
-    input(field, next() < 0.9 ? page : pick(former).inputs).onType?.(text);
+    isDue = !hasList && next() < 0.1;
+    input(field, isDue ? pick(former).inputs : page).onType?.(text);
     if (field === "note") {
       // A pause may save it at any moment
       mean(field);
@@ -248,7 +256,6 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     told.push(`presses ${on ? "on" : "off"}`);
     wants.set("isPacked", { value: on, shown: on, isDone: isEach, isRefused: false });
     forget("isPacked", on);
-    // Nobody can tell a copy of an old row from somebody else's change, so with such a list it's what was drawn last
     const isOld = !hasList && next() < 0.2;
     const inputs = isOld ? pick(former.slice(theirs)).inputs : its();
     inputs.toggle("isPacked").onToggle?.(on);
@@ -292,6 +299,9 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       if (isEach && field === "isPacked") {
         wants.delete(field);
       }
+    } else if (want?.isDone === true && want.value === known[field] && !inDoubt.has(field)) {
+      // They have gone back to where the page saw it, so nothing is left to save
+      wants.delete(field);
     }
   };
   const answer = async (call: Call, how: Ending): Promise<void> => {
@@ -307,7 +317,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
         if (want !== undefined && want.value === fields[field]) {
           want.isSaved = true;
         }
-      } else if (how !== "no" && how !== "unsent") {
+      } else if (how !== "no" && how !== "unsent" && (how !== "break" || w.hasLine())) {
+        // Without a line nothing of theirs lies over the page's rows, so a break hides nothing
         inDoubt.add(field);
       }
       if (how === "ok" || how === "no" || how.startsWith("time-out")) {
@@ -481,6 +492,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     await done;
     await pass();
     isLate = isLate > 0 ? isLate - 1 : pick([0, 0, 0, 0, 0, 0, 0, 1, 2, 4]);
+    isLate = isDue ? 0 : isLate;
+    isDue = false;
     if (isLate === 0) {
       draw();
     } else {
