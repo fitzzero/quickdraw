@@ -9,9 +9,8 @@
 const DEVELOPMENT_ENVS: ReadonlySet<string> = new Set(["development", "test"]);
 
 /** True only when NODE_ENV is `development` or `test`. */
-export function developmentSignInsAllowed(): boolean {
-  const env = process.env.NODE_ENV;
-  return env !== undefined && DEVELOPMENT_ENVS.has(env);
+export function developmentSignInsAllowed({ NODE_ENV }: NodeJS.ProcessEnv = process.env): boolean {
+  return NODE_ENV !== undefined && DEVELOPMENT_ENVS.has(NODE_ENV);
 }
 
 /** NODE_ENV for a message: `unset`, or its value quoted. */
