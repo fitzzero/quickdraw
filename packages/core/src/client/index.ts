@@ -12,8 +12,8 @@
 //
 // The layers, none of which needs the DOM:
 // - `./client/core`: the connection, calls, the auth helpers, peer links,
-//   host mode and a script's live store (`liveStoreOf`, the holdings and
-//   `mutationOf`), with ./utils; no React and no TanStack, for Node scripts,
+//   host mode and a script's live store (`liveStoreOf`, the holdings,
+//   `mutationOf` and `editsOf`), with ./utils; no React and no TanStack, for Node scripts,
 //   CLIs and workers, which import that entry instead of this one;
 // - the invalidation coordinator, and the overlays (`overlaysOf`), the cache
 //   session and the live data (`liveDataOf`) of a `QueryClient`, still

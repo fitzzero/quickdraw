@@ -10,7 +10,7 @@
 // hooks use over a cache of its own, and `holdCollection`, `holdEntity` and
 // `holdStream` read rows, collection scopes and stream feeds from it. What
 // `mutationOf` sends shows there at once, as `useMutation`'s does in the
-// hooks.
+// hooks, and `editsOf` keeps what somebody types until the server has it.
 //
 // `./client` re-exports all of it, the same functions, beside what needs
 // React or a TanStack `QueryClient`: the provider and the typed client's
@@ -102,6 +102,21 @@ export { holdPresence, type HoldPresenceTarget } from "./live/holdPresence";
 // A mutation that shows at once in what a live store holds (RFC 0003 section 11.4).
 export { mutationOf, type LiveMutation, type MutationTarget } from "./mutationOf";
 export type { MutationName, MutationVariables, OptimisticCacheOf } from "./mutationTypes";
+// Inputs that save: what somebody changes of a row, kept until the server has it (RFC 0003 section 11.4).
+export {
+  editsOf,
+  type ChangesOf,
+  type ChoiceInput,
+  type Edits,
+  type EditsIn,
+  type EditsTarget,
+  type LiveEdits,
+  type OptionOf,
+  type RowEdits,
+  type Stands,
+  type TextInput,
+  type ToggleInput,
+} from "./editsOf";
 export type { AddItemOptions, OnRefused, OptimisticCache, OptimisticUpdate } from "./optimistic";
 export type { RefusedItem } from "./refused";
 

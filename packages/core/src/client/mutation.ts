@@ -29,7 +29,7 @@ import { useUserMutation, type UserMutation, type UserMutationOptions } from "./
 
 /**
  * Options of a mutation hook: TanStack's `useMutation` options, without the
- * mutation function, and `optimistic`.
+ * mutation function, and `optimistic` and `isRefused`.
  */
 export type MethodMutationOptions<
   Output,
@@ -46,6 +46,14 @@ export type MethodMutationOptions<
    * data for the row catches up.
    */
   readonly optimistic?: false | OptimisticUpdate<Variables, Cache>;
+  /**
+   * Says that an answer is a "no", such as `{ error: "name_taken" }`: what was
+   * shown at once then goes at once too, as after an error, and an item added
+   * with `{ onRefused: "keep" }` moves to `useCollection().refused`, with a
+   * `CONFLICT` whose `data` is the answer. For the hook the call still
+   * succeeded: its `data` is that answer. Left out, every answer is a yes.
+   */
+  readonly isRefused?: (answer: Output) => boolean;
 };
 
 /**
@@ -65,7 +73,7 @@ export function useMethodMutation<Output, Variables, Context = unknown, Cache = 
   const traced = useRef<MutationTrace>(undefined);
   traced.current ??= createMutationTrace();
   const trace = traced.current;
-  const { optimistic, ...rest } = options;
+  const { optimistic, isRefused, ...rest } = options;
   // The hook's own mutate, so a refused item's retry() goes through it (finding F8.3).
   const resend = useRef<UserMutation<Output, Variables, Context>["sendAs"]>(undefined);
   const { result, sendAs } = useUserMutation<Output, Variables, Context>(
@@ -77,6 +85,7 @@ export function useMethodMutation<Output, Variables, Context = unknown, Cache = 
       return attemptMutation<Output>(storeOf(queryClient), connection, target, {
         input,
         optimistic: optimistic as false | OptimisticUpdate<unknown> | undefined,
+        isRefused: isRefused as ((answer: unknown) => boolean) | undefined,
         resend: async () => await resend.current?.(input, ticket),
         onFailed: (apply) => {
           applyWhenMutationFails(queryClient, input, apply);

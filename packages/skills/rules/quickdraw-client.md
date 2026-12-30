@@ -129,6 +129,10 @@ await rename.mutateAsync({ id, title }); // resolves with the output, rejects wi
   the server's frame. `useMutation({ optimistic: false })` turns that off;
   `optimistic: (input, cache) => cache.patchEntity(input.id, { ... })`
   (`removeEntity(id)`, `patchItem(collection, id, fields)`) writes your own.
+- A method that answers a "no" instead of failing (`{ error: "name_taken" }`)
+  needs `isRefused: (answer) => "error" in answer` in `useMutation` or
+  `mutationOf`, or what was shown at once stays for up to ten seconds. The call
+  still resolves with the answer.
 - A create (sending a message, adding a card) shows at once with
   `optimistic: (input, cache) => cache.addItem(collection, scope, item)`
   (give the item the collection's `order` fields; `addEntity(row)` for
@@ -347,6 +351,21 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   own. Give a created row its id with `newId()`: a lost answer is then found
   out, and a `retry()` writes nothing twice. There is no `isPending`,
   `onSuccess` or `onError`: read the snapshot, or await `mutateAsync`.
+- React-free inputs that save go through
+  `const mine = editsOf(live, { contract, method })`, one per contract and
+  method and not one per row. Keep `mine.current()` in the page's state, set it
+  in `mine.subscribe(...)`, and hand each input what `edits.of(row).text("name")`
+  gives (`long`, `number`, `toggle`, `choice(field, options)`): `value` or `on`,
+  `wrong`, and the functions to call. Never hold what somebody types, a "saving"
+  or an error beside a `mutationOf` by hand, and add no debounce: a field's
+  further changes wait 300 ms by themselves. Write what an input says into the
+  contract's schema (`z.string().min(1, "Give it a name")`), `why` for other
+  errors, and `refused` for an answer that is a "no". Let each field save by
+  itself. A button (`its.save`) is for a row that isn't there yet
+  (`saves: "new"`, with an `id` from `newId()`) and for values that only mean
+  something together (`saves: "together"`). Call the `subscribe` function's
+  result when the page goes: that sends what is typed. Where a listener stays,
+  call `its.save?.()` before a field is taken away.
 - Code that keeps a TanStack `QueryClient` without hooks (a React Native
   module) holds live rows in it: `liveDataOf(connection, queryClient)` from
   `./client`. A row or scope it holds keeps its entry past `gcTime` until it

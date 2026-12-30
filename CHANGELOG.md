@@ -6,6 +6,28 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Client
+
+- **Inputs that save, without React.** `editsOf(live, { contract, method })` on
+  `./client/core` keeps what somebody changes until the server has it.
+  `edits.of(row).text("name")` says what to show in that field, what somebody can
+  do there, and what's wrong with it. `long`, `number`, `toggle` and `choice` do
+  the same for the other kinds. Each field saves by itself, or a whole form with
+  `save`. One sees a change at once wherever the live store holds the row. A
+  refused text stays, with the sentence of the contract's schema. What somebody
+  was done with goes, also after a lost line or a lost answer and once the page
+  has gone, and never as somebody else. A slider that somebody pulls makes two
+  calls. The compiler knows the fields, their options and which can be `null`. An
+  app that did this by hand can take that code out. `docs/clients.md`, "Inputs
+  that save", has all of it, and the README a whole page. A page that doesn't use
+  it doesn't load it.
+- **`isRefused` for `mutationOf` and `useMutation`** says that an answer is a
+  "no", such as `{ error: "name_taken" }`. What was shown at once then goes back
+  at once, and an item added with `{ onRefused: "keep" }` moves to `refused`. The
+  call still resolves with the answer. An app that doesn't say it sees no
+  difference: every answer is a yes, and what was shown stays for up to ten
+  seconds. One that put the old value back by itself can take that out.
+
 ### Server
 
 - **A service opens and closes what it holds in memory by itself.** `onStart` in

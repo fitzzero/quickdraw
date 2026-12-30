@@ -4,7 +4,8 @@
 // with `onRefused: "keep"` stays, refused, with a `retry` that sends the
 // same call again; finding F6.4). A failure that leaves the outcome unknown
 // (`isUnknownOutcome`) refuses no addition yet: each waits for its scope's
-// next load (`additions.ts`). The default
+// next load (`additions.ts`). An answer that is a "no" (`isRefused`) does what
+// a refusal does, and the call still resolves with it. The default
 // update of a mutation whose input has `id` and whose output is `"entity"`
 // overlays the input's other fields on that row; a custom one writes
 // through the `OptimisticCache` it is given (`patchEntity`, `removeEntity`,
@@ -15,12 +16,20 @@
 // React-free, and TanStack-free.
 
 import type { CollectionFacts } from "../contract/facts";
+import { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
-import { entityScopes, newItem, type AddedRow, type AddItemOptions } from "./additions";
+import {
+  entityScopes,
+  newItem,
+  type AddedRow,
+  type AddItemOptions,
+  type Refusal,
+} from "./additions";
 import { callData, failureOf, isNotModified, isUnknownOutcome } from "./call";
 import type { QuickdrawConnection } from "./connection";
 import type { MethodTarget } from "./members";
 import type { OptimisticCache, OptimisticUpdate, Opened, StoreInternals } from "./optimistic";
+import { rethrowLater } from "./watch";
 
 // For the mutation hook (`mutation.ts`), which holds lint's ten imports.
 export type { OptimisticCache, OptimisticUpdate } from "./optimistic";
@@ -117,6 +126,8 @@ function openLayers(
 
 /** How whoever makes a mutation's calls runs their optimistic updates. */
 export interface MutationRun {
+  /** Whether an answer is a "no", such as `{ error: "name_taken" }`: the app's own word for it. */
+  readonly isRefused?: ((answer: unknown) => boolean) | undefined;
   /**
    * Sends the call again, for a refused item's `retry()`: a hook's through
    * its own mutation, so its `isPending` and its callbacks follow it
@@ -132,6 +143,16 @@ export interface MutationRun {
   readonly onFailed?: (apply: () => void) => void;
 }
 
+/** Whether the app takes `answer` for a "no". A mistake in its function is reported as a listener's is, and says yes. */
+function saysNo({ isRefused }: MutationRun, answer: unknown): boolean {
+  try {
+    return isRefused?.(answer) === true;
+  } catch (error) {
+    rethrowLater(error);
+    return false;
+  }
+}
+
 /**
  * Runs one mutation call with its optimistic layers in `store`: opens them,
  * sends the call with `send`, then finishes them with the reply or drops
@@ -140,7 +161,8 @@ export interface MutationRun {
  * handled after that is after the reply, even when the call's promise has
  * not settled yet, as on Node, where one read of the socket can hand over
  * the reply and the flush's frames together. A `send` that never calls it
- * has its layers finished when its promise resolves.
+ * has its layers finished when its promise resolves. A reply that is a "no"
+ * (`run.isRefused`) drops them instead, as a failure does.
  */
 export async function mutateOptimistically<T>(
   store: StoreInternals,
@@ -158,10 +180,23 @@ export async function mutateOptimistically<T>(
   if (opened.layers.length === 0 && opened.additions.length === 0) {
     return await send(ignore);
   }
+  // Kept additions stay, refused; `retry` sends the same call again, its update adding them anew.
+  const { isRefused } = run;
+  const refusalOf = (error: QuickdrawError): Refusal => ({
+    error,
+    retry:
+      run.resend ??
+      (() => mutateOptimistically(store, target, optimistic, input, send, { isRefused })),
+  });
   let finished = false;
   const replied = (data: T): void => {
-    if (!finished) {
-      finished = true;
+    if (finished) {
+      return;
+    }
+    finished = true;
+    if (saysNo(run, data)) {
+      store.refuse(opened, refusalOf(new QuickdrawError("CONFLICT", "The answer is a no", data)));
+    } else {
       store.finish(opened, data);
     }
   };
@@ -170,11 +205,7 @@ export async function mutateOptimistically<T>(
     replied(data);
     return data;
   } catch (error) {
-    // Kept additions stay, refused; `retry` sends the same call again, its update adding them anew.
-    const refusal = {
-      error: failureOf(error),
-      retry: run.resend ?? (() => mutateOptimistically(store, target, optimistic, input, send)),
-    };
+    const refusal = refusalOf(failureOf(error));
     const apply = (): void => {
       if (isUnknownOutcome(error)) {
         // The server may have made the write: the scopes' next loads say (`additions.ts`).

@@ -38,6 +38,14 @@ export interface MutationTarget<C extends AnyContract, M extends MutationName<C>
    * input's other fields over that row from the moment it is sent.
    */
   readonly optimistic?: false | OptimisticUpdate<MutationVariables<C, M>, OptimisticCacheOf<C>>;
+  /**
+   * Says that an answer is a "no", such as `{ error: "name_taken" }`: what was
+   * shown at once then goes at once too, as after an error, and an item added
+   * with `{ onRefused: "keep" }` moves to `refused`, with a `CONFLICT` whose
+   * `data` is the answer. `mutateAsync` still resolves with that answer. Left
+   * out, every answer is a yes.
+   */
+  readonly isRefused?: (answer: OutputOf<C, M>) => boolean;
 }
 
 /** A contract's mutation, over one live store. */
@@ -77,12 +85,14 @@ export function mutationOf<C extends AnyContract, M extends MutationName<C>>(
     throw new TypeError(`mutationOf: ${method.service}.${method.method} is a query`);
   }
   const optimistic = target.optimistic as false | OptimisticUpdate<unknown> | undefined;
+  const isRefused = target.isRefused as ((answer: unknown) => boolean) | undefined;
   /** Sends the call with `ticket`, its own: checked first, and handed on to its `retry()`. */
   const send = async (input: unknown, ticket: Ticket): Promise<OutputOf<C, M>> => {
     checkTicket(ticket, connection);
     return await attemptMutation<OutputOf<C, M>>(overlays, connection, method, {
       input,
       optimistic,
+      isRefused,
       resend: async () => await send(input, ticket),
     });
   };
