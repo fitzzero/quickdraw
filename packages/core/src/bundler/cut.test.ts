@@ -1,20 +1,36 @@
 // What `cut` takes out of a module of contracts, and what it leaves. Each module here is plain JavaScript: esbuild gives a
 // hidden name another one, and would hide the first trap. `bundlers.test.ts` does it with real builds.
 
-import { describe, expect, it } from "vitest";
+import { parse } from "acorn";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as page from "../page";
 import * as root from "../index.browser";
 import type { AnyContract } from "../contract/defineContract";
 import { FACTS } from "../contract/facts";
 import { COLLECTION_KEYS, DEFINITION_KEYS, METHOD_KEYS } from "../contract/validateContract";
 import { CHANNEL_KEYS, EVENT_KEYS, STREAM_KEYS } from "../contract/validateRealtime";
-import { cut, NOT_READ } from "./cut";
+import { cut as cutText, NOT_READ } from "./cut";
 
 const CORE = "@fitzzero/quickdraw-core";
 const IMPORTS = `import { z } from "zod";
 import { crud, defineContract, listOf, mutation, nullable, query, search } from "${CORE}";
 `;
 const SENTENCE = /Contract schemas are not sent to the browser/u;
+
+beforeEach(() => {
+  // A stand-in that is asked writes its sentence there, too
+  vi.spyOn(console, "error").mockReturnValue(undefined);
+  return () => vi.restoreAllMocks();
+});
+
+/** `code` cut, which has to be JavaScript again: not every build looks at it before a page does. */
+function cut(code: string): string | undefined {
+  const made = cutText(code);
+  if (made !== undefined) {
+    parse(made, { ecmaVersion: "latest", sourceType: "module" });
+  }
+  return made;
+}
 
 /** `code` cut, on one line and without the functions around each value. */
 function short(code: string): string {
@@ -58,7 +74,7 @@ export const task = defineContract("taskService", {
   collections: { board: { describe: "A board.", scope: "projectId", item: "card", order: [["id", "asc"]], limit: 5, maxLimit: 9 } },
 });`;
     expect(short(code)).toMatchInlineSnapshot(
-      `"import { notHere as z } from "@fitzzero/quickdraw-core/page"; import { crud, defineContract, listOf, mutation, nullable, query, search } from "@fitzzero/quickdraw-core/page"; const card = z(); export const task = defineContract("taskService", { entity: z(), projections: { card }, methods: { get: query({ output: "entity", }), count: query({ watch: { collection: "board", scope: (input) => input.projectId } }), ...crud.contract({ list: { }, create: { } }), }, collections: { board: { scope: "projectId", item: "card", order: [["id", "asc"]], maxLimit: 9 } }, });"`,
+      `"import { notHere as z } from "@fitzzero/quickdraw-core/page"; import { crud, defineContract, listOf, mutation, nullable, query, search } from "@fitzzero/quickdraw-core/page"; const card = z(); export const task = defineContract("taskService", { entity: z(), projections: { card }, methods: { get: query({ output: "entity", }), count: query({ watch: { collection: "board", scope: (input) => input.projectId } }), ...crud.contract({ list: { }, create: { } }), }, collections: { board: { scope: "projectId", item: "card", order: [["id", "asc"]], limit: 5, maxLimit: 9 } }, });"`,
     );
   });
 
@@ -143,7 +159,64 @@ export const task = defineContract("taskService", {
       `describe: query({ output: "entity" }), input: mutation({ output: "entity" })`,
     );
     expect(made).toContain("events: { describe: { }, payload: {} }");
-    expect(made).toContain(`limit: { scope: "a", item: "entity", order: [["id", "asc"]], }`);
+    expect(made).toContain(
+      `limit: { scope: "a", item: "entity", order: [["id", "asc"]], limit: 3 }`,
+    );
+  });
+
+  it("leaves the numbers that a page may read, though the client doesn't", async () => {
+    const code = `${IMPORTS}
+export const game = defineContract("gameService", {
+  collections: { board: { scope: "a", item: "entity", order: [["id", "asc"]], limit: 25 } },
+  streams: { world: { item: z.string(), scope: "worldId", seed: 2, volatile: true } },
+  channels: { move: { payload: z.string(), ratePerSecond: 20, burst: 40 } },
+});`;
+    const { game } = await run(code);
+    expect(game).toMatchObject({
+      collections: { board: { limit: 25 } },
+      streams: { world: { seed: 2, volatile: true } },
+      channels: { move: { ratePerSecond: 20, burst: 40 } },
+    });
+  });
+
+  it.each([
+    ["a query", `query({ output: "entity", describe: "Reads.", })`],
+    ["a mutation", `mutation({ input: z.string(), })`],
+    ["a contract", `defineContract("a", { methods: {}, fields: { notes: "Admin", }, })`],
+    ["an event", `defineContract("a", { events: { over: { payload: z.string(), }, }, })`],
+    [
+      "a collection",
+      `defineContract("a", { collections: { board: { scope: "b", access: "Read", }, }, })`,
+    ],
+    [
+      "a stream",
+      `defineContract("a", { streams: { world: { scope: "b", item: z.string(), }, }, })`,
+    ],
+    [
+      "a channel",
+      `defineContract("a", { channels: { move: { payload: z.string(), requires: { room: "b", }, }, }, })`,
+    ],
+    ["the crud kit", `crud.contract({ get: { describe: "Reads.", }, entity: z.object({}), })`],
+    ["the search kit", `search.contract({ item: z.string(), fields: ["title",], })`],
+    ["the sharing kit", `sharing.contract({ mode: "acl", describe: { listShares: "Lists.", }, })`],
+    ["the admin kit", `admin.contract({ expose: ["adminList",], entity: z.object({}), })`],
+  ])("a comma behind the last option of %s", async (_what, made) => {
+    const code = `import { z } from "zod";
+import { admin, crud, defineContract, mutation, query, search, sharing } from "${CORE}";
+export const made = ${made};`;
+    expect(short(code)).not.toMatch(/,\s*,|\{\s*,/u);
+    expect((await run(code)).made).toBeTypeOf("object");
+  });
+
+  it.each([
+    ["a comment behind the comma", `describe: "Reads.", // one, two`],
+    ["a comment with a comma, and none behind the option", `describe: "Reads." // one, two`],
+    ["comments between the option and its comma", `describe: "Reads." /* one, */ // two,\n  ,`],
+    ["a line of slashes", `describe: "Reads."\n  ${"/".repeat(80)}`],
+  ])("%s", async (_what, last) => {
+    const code = `${IMPORTS}\nexport const get = query({\n  output: "entity",\n  ${last}\n});`;
+    expect((await run(code)).get).toMatchObject({ output: "entity", kind: "query" });
+    expect(cut(code)?.split("\n").length).toBe(code.split("\n").length);
   });
 
   it.each([
@@ -160,6 +233,14 @@ export const task = defineContract("taskService", {
     [
       "a field's .options",
       `const row = z.object({});\nexport const asked = row.shape.level.options;`,
+    ],
+    [
+      "whether it has a field",
+      `const row = z.object({});\nexport const asked = row.shape.hasOwnProperty("level");`,
+    ],
+    [
+      "what a registry knows",
+      `const labels = z.registry();\nexport const asked = labels.get(z.string());`,
     ],
     ["regexes", `export const asked = z.regexes.email.test("a");`],
     [
@@ -269,25 +350,48 @@ export const last = 1;`;
     }
   });
 
-  it("every option is a fact, or it's cut", () => {
+  it("every option is a fact, a number that only a page may read, or it's cut", () => {
     const { defineContract: contract, query: method } = NOT_READ;
     const cutOf = (rules: object): string[] => Object.keys(rules);
     // A new option stays red here until somebody has decided what a page does with it (`contract/facts.ts`, `cut.ts`)
-    const parts: [ReadonlySet<string>, readonly string[], readonly string[]][] = [
-      [METHOD_KEYS, FACTS.method, cutOf(method)],
-      // A collection's `access` goes, and a stream's is a fact
-      [COLLECTION_KEYS, FACTS.collection, cutOf(contract.collections["*"])],
-      [STREAM_KEYS, FACTS.stream, cutOf(contract.streams["*"])],
-      [CHANNEL_KEYS, FACTS.channel, cutOf(contract.channels["*"])],
-      [EVENT_KEYS, [], cutOf(contract.events["*"])],
-      [
-        DEFINITION_KEYS,
-        ["entity", "projections", "methods", "collections", "streams", "channels", "events"],
-        ["describe", "fields"],
-      ],
+    const parts: {
+      readonly options: ReadonlySet<string>;
+      readonly facts: readonly string[];
+      /** The client doesn't read it, but the page of an app can, and a wrong number there is worse than a few bytes. */
+      readonly numbers: readonly string[];
+      readonly cuts: readonly string[];
+    }[] = [
+      { options: METHOD_KEYS, facts: FACTS.method, numbers: [], cuts: cutOf(method) },
+      {
+        // A collection's `access` goes, and a stream's is a fact
+        options: COLLECTION_KEYS,
+        facts: FACTS.collection,
+        numbers: ["limit"],
+        cuts: cutOf(contract.collections["*"]),
+      },
+      {
+        options: STREAM_KEYS,
+        facts: FACTS.stream,
+        numbers: ["seed", "volatile"],
+        cuts: cutOf(contract.streams["*"]),
+      },
+      {
+        options: CHANNEL_KEYS,
+        facts: FACTS.channel,
+        numbers: ["ratePerSecond", "burst"],
+        cuts: cutOf(contract.channels["*"]),
+      },
+      { options: EVENT_KEYS, facts: [], numbers: [], cuts: cutOf(contract.events["*"]) },
+      {
+        options: DEFINITION_KEYS,
+        facts: ["entity", "projections", "methods", "collections", "streams", "channels", "events"],
+        numbers: [],
+        cuts: ["describe", "fields"],
+      },
     ];
-    for (const [options, facts, cuts] of parts) {
-      expect([...options].filter((one) => !facts.includes(one) && !cuts.includes(one))).toEqual([]);
+    for (const { options, facts, numbers, cuts } of parts) {
+      expect([...new Set([...facts, ...numbers, ...cuts])].sort()).toEqual([...options].sort());
+      expect(numbers.filter((one) => cuts.includes(one) || facts.includes(one))).toEqual([]);
       // Only what is cut on a condition stands on both sides
       const both = facts.filter((one) => cuts.includes(one));
       expect(["output", "access", "requires"]).toEqual(expect.arrayContaining(both));

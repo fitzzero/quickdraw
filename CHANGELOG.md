@@ -13,19 +13,25 @@ places of that change in an app, or makes the edit.
   bundlers take by themselves: each page with a contract has 13 KB less
   (minified, gzip). `defineContract` checks nothing in a page, because TypeScript
   and the server report a mistake there, as before. An app's own schemas are
-  still in the page and work. The schemas that `crud`, `search`, `sharing` and
-  `admin` make are not: asking one, `task.methods.update.input` for example,
-  throws "Contract schemas are not sent to the browser; check browser values with
-  a plain guard instead." Servers, tests in Node and jsdom, the generated docs and
-  the MCP tools have the whole contract as before. (note: page-asks-a-kit)
+  still in the page and work. The methods that `crud`, `search`, `sharing` and
+  `admin` make have no schemas and no descriptions there, also when the app wrote
+  them: `task.methods.get.describe` is `undefined`, and asking
+  `task.methods.create.input` throws "Contract schemas are not sent to the
+  browser; check browser values with a plain guard instead." The console has that
+  sentence, too, for whoever catches the error. Servers, tests in Vitest and in
+  Node, the generated docs and the MCP tools have the whole contract as before.
+  Jest with `jest-environment-jsdom` takes the page's file, unless its
+  configuration has `testEnvironmentOptions: { customExportConditions: [""] }`.
+  (note: page-asks-a-kit)
 - **A server that is bundled like a page says so and doesn't start.** `bun build`
   without `--target`, or esbuild without `--platform=node`, gives it the page's
   file of `@fitzzero/quickdraw-core`, whose contracts check nothing.
-  `defineService` and the `handlers` of the kits refuse such a contract. Bundle a
-  server for Node, or leave quickdraw-core out of its bundle. `defineHost` refuses
-  a contract whose host-served channels and streams have no schema, too: a page
-  that hosts a room needs the whole one. (note: none, an app that builds its
-  server for Node has nothing to change, and the others hear it from the error)
+  `defineService` and the `handlers` of the kits refuse such a contract, and name
+  the cause. Bundle a server for Node, or leave quickdraw-core out of its bundle.
+  `defineHost` refuses a contract whose host-served channels and streams have no
+  schema, too: a page that hosts a room needs the whole one. (note: none, an app
+  that builds its server for Node has nothing to change, and the others hear it
+  from the error)
 - **The methods of the admin kit and the search kit say what they are.** Each
   one has one more key, `"~admin"` or `"~search"`, which the client reads instead
   of loading the kits: a page with React has 6 KB less. `SearchTag`'s `"~search"`
@@ -38,11 +44,11 @@ places of that change in an app, or makes the edit.
   reads.** `forPages.esbuild({ contracts: "src/contracts" })` for esbuild and tsup,
   and the new `forPages.vite({ contracts: "src/contracts" })`, take the schemas and
   descriptions out of the modules in that folder, and zod with them. The types stay
-  as they are, and so do functions and constants that stand beside a contract.
-  Eight contracts with zod added 117 KB to a page and add less than 3. In that
-  build no schema of the folder works in a page: whoever asks one gets the
-  sentence above. `docs/clients.md`, "Contracts in a page", shows it, also for
-  Next.js.
+  as they are, and so do numbers such as a channel's `ratePerSecond`, and functions
+  and constants that stand beside a contract. Eight contracts with zod added 117 KB
+  to a page and add less than 3. In that build no schema of the folder works in a
+  page: whoever asks one gets the sentence above. `docs/clients.md`, "Contracts in
+  a page", shows it, also for Next.js.
 - **`factsOf(contract)`**, from `@fitzzero/quickdraw-core/testing`, is what the
   client reads of a contract, as a plain value. A test of an app can compare the
   contract of its pages with the whole one.

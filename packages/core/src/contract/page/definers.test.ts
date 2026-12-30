@@ -2,11 +2,12 @@
 // the same (`factsOf`).
 
 /// <reference types="vite/client" />
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import * as browser from "../../index.browser";
 import * as root from "../../index";
-import { factsOf, type ContractFacts } from "../facts";
+import { everyFactContract } from "../../../test/fixtures/contracts";
+import { FACTS, factsOf, type ContractFacts } from "../facts";
 import { admin, crud, defineContract, mutation, query, search, sharing } from "./definers";
 
 const contractsIn = (files: Readonly<Record<string, unknown>>): [string, ContractFacts][] =>
@@ -68,6 +69,22 @@ const both = (methods: (kits: Kits) => object): [unknown, unknown] => {
   ];
 };
 
+beforeEach(() => {
+  // A stand-in that is asked writes its sentence there, too
+  vi.spyOn(console, "error").mockReturnValue(undefined);
+  return () => vi.restoreAllMocks();
+});
+
+const SENTENCE = "Contract schemas are not sent to the browser";
+/** What a form reads of a schema, and what a check calls. */
+const READ =
+  `_def def _zod _cached type description format minLength maxLength minValue maxValue minDate maxDate isInt isEmail
+  discriminator options optionsMap items value values Values enum Enum`.split(/\s+/u);
+type Asked = Readonly<Record<string, unknown>> & {
+  readonly shape: Readonly<Record<string, Asked>>;
+  parse(value: unknown): unknown;
+};
+
 describe("a contract in a page", () => {
   it("has the same names as the root entry", () => {
     expect(Object.keys(browser).sort()).toEqual(Object.keys(root).sort());
@@ -84,6 +101,26 @@ describe("a contract in a page", () => {
   it("finds the contracts to compare", () => {
     expect(whole.length).toBeGreaterThanOrEqual(18);
     expect([...cut.keys()].sort()).toEqual(whole.map(([name]) => name).sort());
+  });
+
+  it("compares one that has every fact", () => {
+    const { methods, collections, streams, channels } = everyFactContract;
+    const keysOf = (defs: object): string[] =>
+      Object.values(defs).flatMap((def: object) => Object.keys(def));
+    expect(keysOf(methods)).toEqual(expect.arrayContaining([...FACTS.method]));
+    expect(keysOf(collections)).toEqual(expect.arrayContaining([...FACTS.collection]));
+    expect(keysOf(streams)).toEqual(expect.arrayContaining([...FACTS.stream]));
+    expect(keysOf(channels)).toEqual(expect.arrayContaining([...FACTS.channel]));
+    expect(factsOf(everyFactContract)).toMatchObject({
+      methods: {
+        best: { watch: "service" },
+        labels: { watch: { service: ["label"] } },
+        count: { watch: { collection: "board", scope: "a function" } },
+        adminMeta: { admin: "adminMeta" },
+        search: { search: { item: "card", scope: "projectId", minLength: 3 } },
+      },
+      collections: { board: { where: { status: "open" }, maxLimit: 75 } },
+    });
   });
 
   it.each(whole)("says the same as the whole contract, cut: %s", (name, contract) => {
@@ -170,8 +207,30 @@ describe("a contract in a page", () => {
     const { rename } = { rename: mutation({ input: row, output: "entity" }) };
     expect(rename.input).toBe(row);
     const { create } = crud.contract({ entity: row, create: { input: row } });
-    expect(() => create?.input["~standard"].validate({})).toThrow(
-      "Contract schemas are not sent to the browser",
-    );
+    expect(() => create?.input["~standard"].validate({})).toThrow(SENTENCE);
+  });
+
+  it.each([
+    ["a kit's method", crud.contract({ entity: row, list: { item: card } }).list],
+    [
+      "a kit's method that takes a schema of the app",
+      { ...query({}), input: crud.contract({ entity: row, create: { input: row } }).create?.input },
+    ],
+    ["a query", query({})],
+    ["a mutation", mutation({})],
+  ])("says so when somebody asks a schema that isn't there: of %s", (_what, method) => {
+    const { input, output } = method as unknown as {
+      readonly input: Asked;
+      readonly output: Asked;
+    };
+    for (const schema of [input, output]) {
+      for (const word of READ) {
+        expect(() => schema[word], word).toThrow(SENTENCE);
+        expect(() => schema.shape.status?.[word], `a field's ${word}`).toThrow(SENTENCE);
+      }
+      expect(() => schema.parse({})).toThrow(SENTENCE);
+      expect(() => Object.keys(schema.shape)).toThrow(SENTENCE);
+      expect(() => "status" in schema.shape).toThrow(SENTENCE);
+    }
   });
 });

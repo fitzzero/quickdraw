@@ -21,4 +21,4 @@ export function isWholeContract(value: unknown): value is AnyContract {
 }
 
 export const NEEDS_WHOLE_CONTRACT =
-  "the first argument must be a contract from defineContract, and a whole one: a page's contract checks nothing, so bundle a server for Node, or leave @fitzzero/quickdraw-core out of its bundle";
+  "the first argument must be a contract from defineContract, and a whole one. If it comes from there, this process got the package's file for a browser (the `browser` condition), whose contracts check nothing: bundle a server for Node, or leave @fitzzero/quickdraw-core out of its bundle";

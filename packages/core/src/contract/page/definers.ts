@@ -10,7 +10,7 @@ import {
   SHARING_METHODS,
 } from "../kits/constants";
 import { listOf, type MethodDef, type MethodKind } from "../methods";
-import { notHere } from "./notHere";
+import { noSchema } from "./notHere";
 
 type Options = Readonly<Record<string, unknown>>;
 type Methods = Readonly<Record<string, MethodDef>>;
@@ -21,7 +21,7 @@ const given = (options: Options): Options =>
 
 /** A schema that isn't there says so when somebody asks it, and not when the page loads. */
 const method = (kind: MethodKind, def: Options): MethodDef =>
-  ({ input: notHere, output: notHere, ...given(def), kind }) as unknown as MethodDef;
+  ({ input: noSchema, output: noSchema, ...given(def), kind }) as unknown as MethodDef;
 
 export const query = (def: Options): MethodDef => method("query", def);
 export const mutation = (def: Options): MethodDef => method("mutation", def);
