@@ -46,6 +46,17 @@ function matches(row: StorageRow, where: StorageRow, isSame: Same): boolean {
   });
 }
 
+/** What makes a text of a decimal. */
+const written = {
+  toString(this: { readonly digits: string }): string {
+    return this.digits;
+  },
+};
+
+/** A decimal as Prisma reads one: an object of a class, with a text. */
+const decimal = (digits: string): object =>
+  Object.assign(Object.create(written) as object, { digits });
+
 /** A database in memory. */
 class Store {
   readonly rows = new Map<string, StorageRow[]>();
@@ -588,6 +599,74 @@ describe("what a row says", () => {
     expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
   });
 
+  it.each([
+    ["a plain field that was sent as it is", undefined, "Same", "Same"],
+    ["a decimal as a number", decimal("12.5"), decimal("12.5"), 12.5],
+    ["a date as a text", new Date(0), new Date(0), new Date(0).toISOString()],
+    ["a number for a bigint", 100n, 100n, 100],
+    [
+      "JSON with a key that is undefined",
+      [{ userId: "di", level: "Read" }],
+      [{ userId: "di", level: "Read" }],
+      [{ userId: "di", level: "Read", note: undefined }],
+    ],
+  ])("a column that held the new value before proves nothing: %s", async (_name, old, held, x) => {
+    const { store, events, lose } = start(() => ({ writes: [], changes: [], users: new Set() }));
+    store.put("member", { ...ben, x: held });
+    const change = member("m1", {
+      fields: ["x", "role"],
+      before: { ...lowered.before, ...(old === undefined ? {} : { x: old }) },
+      after: { ...lowered.after, ...(old === undefined ? {} : { x }) },
+    });
+    const values = old === undefined ? { x } : {};
+    lose(remember(change, { values, counted: [] }));
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...ben, x: held, role: "reader" });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1"]);
+  });
+
+  it("nor does it when the write takes something from somebody", async () => {
+    const { store, events, lose } = start();
+    const row = { ...ben, seat: decimal("12.5") };
+    store.put("member", row);
+    lose(
+      member("m1", {
+        fields: ["seat", "role"],
+        before: { ...lowered.before, seat: row.seat },
+        after: { ...lowered.after, seat: 12.5 },
+      }),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...row, role: "reader" });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
+  });
+
+  it.each([
+    ["alone", {}, {}],
+    ["beside one whose old value is known", { role: "writer" }, { role: "reader" }],
+  ])(
+    "somebody else has written a column that keeps less than it's given: %s",
+    async (_name, old, given) => {
+      const { store, events, lose } = start();
+      const until = new Date("2026-12-30T00:00:00.000Z");
+      store.put("member", { ...ben, until: new Date("2027-03-01T00:00:00.000Z") });
+      const lost = lose(
+        member("m1", {
+          fields: ["until", ...Object.keys(given)],
+          before: { userId: "ben", until, ...old },
+          after: { userId: "ben", until: new Date("2026-12-30T15:45:00.000Z"), ...given },
+        }),
+      );
+      await pass(0);
+      expect(events).toEqual(["0s told: update m1", "0s reconnects: ben"]);
+      lost?.known();
+    },
+  );
+
   it("another row speaks when the first can't tell the new value from the old", async () => {
     const { store, events, lose } = start();
     store.put("member", { ...ben, role: "AB    " });
@@ -988,6 +1067,14 @@ describe("a write that takes nothing from anybody", () => {
       expect(events).toEqual(["0s told: update t1", "30s told: update t1"]);
     });
 
+    const refuse = (): never => {
+      throw new TypeError("no text");
+    };
+    /** An object of a class that has neither a text nor JSON. */
+    const unwritable = Object.create({ toString: refuse, toJSON: refuse }) as object;
+    const inItself: unknown[] = [];
+    inItself.push(inItself);
+
     const noon = new Date("2026-12-30T12:00:00.000Z");
 
     /** Columns that keep less of a value than they are given, or spell it another way. */
@@ -996,8 +1083,8 @@ describe("a write that takes nothing from anybody", () => {
       ["the time of a date", new Date("1970-01-01T12:00:00.000Z"), noon],
       ["a text of a fixed length", "AB    ", "AB"],
       ["a UUID", "aaaa-0b5c", "AAAA-0B5C"],
-      ["a decimal", { toString: () => "12.34" }, 12.344],
-      ["the same decimal, as a number", { toString: () => "12.5" }, 12.5],
+      ["a decimal", decimal("12.34"), 12.344],
+      ["the same decimal, as a number", decimal("12.5"), 12.5],
       [
         "JSON with a key that is undefined",
         [{ userId: "di", level: "Read" }],
@@ -1035,10 +1122,13 @@ describe("a write that takes nothing from anybody", () => {
 
     it.each([
       ["a date as a text", noon, noon.toISOString()],
-      ["a decimal as a text", { toString: () => "1.5" }, "1.50"],
+      ["a decimal as a text", decimal("1.5"), "1.50"],
       ["a number for a bigint", 7n, 7],
       ["a long number as a text", 9007199254740993n, "9007199254740993"],
       ["nothing", null, null],
+      ["the same bytes", new Uint8Array([7]), Buffer.from([7])],
+      ["zero", decimal("0"), "0.00"],
+      ["zero with an exponent", decimal("0e+400"), 0],
     ])("count when they are written another way: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));
       store.put("task", { id: "t1", x: holds });
@@ -1053,11 +1143,9 @@ describe("a write that takes nothing from anybody", () => {
       ["only the time", new Date("1970-01-01T12:00:00.000Z"), noon],
       ["a text of a fixed length", "ab  ", "ab"],
       ["its own spelling of a UUID", "0b5c-9e1f", "0B5C-9E1F"],
-      [
-        "fewer digits than a long number",
-        { toString: () => "9007199254740992" },
-        "9007199254740993",
-      ],
+      ["fewer digits than a long number", decimal("9007199254740992"), "9007199254740993"],
+      ["a number too big for JavaScript", decimal("1e+400"), "1.0e+400"],
+      ["a number too small for JavaScript", decimal("1e-400"), "1.0e-400"],
     ])("may be more than the column keeps: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));
       store.put("task", { id: "t1", x: holds });
@@ -1075,6 +1163,17 @@ describe("a write that takes nothing from anybody", () => {
       ["false for true", false, true],
       ["true for false", true, false],
       ["something", null, "x"],
+      ["bytes whose text is that of others", new Uint8Array([7]), Buffer.from("7")],
+      ["bytes whose text is the same number", Buffer.from("007"), Buffer.from("7")],
+      ["a byte for its number", new Uint8Array([0]), 0],
+      ["a number that is nearly 0", decimal("1e-400"), decimal("0")],
+      ["a bigint for a date", new Date(1), 1n],
+      ["a symbol for a date", new Date(1), Symbol("x")],
+      ["an object without a prototype for a date", new Date(1), Object.create(null)],
+      ["an object without a prototype for a number", 1, Object.create(null)],
+      ["an object whose text throws", unwritable, 1],
+      ["a list whose JSON throws", [1], [unwritable]],
+      ["a list that is in itself", [1], inItself],
     ])("aren't there when the row holds something else: %s", async (_name, holds, given) => {
       const { store, events } = lost(task("t1", {}, { values: { x: given } }));
       store.put("task", { id: "t1", x: holds });
@@ -1110,6 +1209,53 @@ describe("a write that takes nothing from anybody", () => {
       store.put("task", { id: "u2", email: "bob@example.com" });
       await pass(1_000);
       expect(events).toEqual(["4s told: create u1, update u2"]);
+    });
+  });
+
+  describe("a key that more than one row has", () => {
+    const byRole = nameOfKey({ role: "Read" }) ?? "";
+    const rename = task(byRole, {}, { values: { title: "New" } });
+
+    it.each([
+      ["alone", []],
+      ["among others", [task("t1", {}, { values: { title: "New" } })]],
+    ])("is no name for one of them: %s", async (_name, others) => {
+      const { store, events, lose, known } = lost(rename);
+      const ends = others.map((write) => lose(write));
+      store.put("task", { id: "u1", role: "Read", title: "New" });
+      store.put("task", { id: "u2", role: "Read", title: "New" });
+      await pass(3_000);
+      expect(events).toEqual([]);
+      known();
+      for (const end of ends) {
+        end?.known();
+      }
+    });
+
+    it.each([
+      ["alone", 1],
+      ["among others", 2],
+    ])("isn't one either when the column spells it its own way: %s", async (_name, count) => {
+      const { store, events, lose, known } = lost(rename);
+      const other = count === 1 ? undefined : lose(renamed);
+      store.isSame = (held, wanted) => String(held).toLowerCase() === String(wanted).toLowerCase();
+      store.put("task", { id: "u1", role: "READ", title: "New" });
+      store.put("task", { id: "u2", role: "read", title: "New" });
+      await pass(3_000);
+      expect(events).toEqual([]);
+      known();
+      other?.known();
+    });
+
+    it("leaves it open whether a deleted row is gone", async () => {
+      const { store, events, log, known } = lost(task(byRole, { op: "delete" }));
+      store.put("task", { id: "u1", role: "Read" });
+      store.put("task", { id: "u2", role: "Read" });
+      await pass(3_000);
+      expect(events).toEqual(['0s told: delete ?{"role":1}']);
+      // It isn't taken for stored: that would have been the end of it.
+      expect(log().at(-1)?.message).not.toContain("Nothing is in doubt any more");
+      known();
     });
   });
 

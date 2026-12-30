@@ -217,29 +217,34 @@ interface Named {
 /**
  * Reads a `where` with the unique `keys` of its model, or without the schema.
  * Prisma takes no `where` without such a key. So when the schema shows none in
- * there, it isn't all there, and doesn't count.
+ * there, it isn't all there. Then a key over several columns still counts, by its
+ * name or by being alone. A single column doesn't: the schema has it, and
+ * doesn't say that it's unique.
  */
 function namedRow(where: unknown, keys?: UniqueKeys): Named {
   const asked = Object.entries(isRecord(where) ? where : {}).flatMap(([name, value]) =>
     value === undefined ? [] : [[name, valueAsked(value)] as const],
   );
   const single = asked.filter(([, value]) => isValue(value));
-  const together = asked.flatMap(([name, value]) =>
-    isRecord(value) && isKey(name, value, keys, asked.length === 1) ? [value] : [],
-  );
-  const values = Object.assign(Object.fromEntries(single), ...together) as Row;
+  const togetherBy = (uniques: UniqueKeys | undefined): Row[] =>
+    asked.flatMap(([name, value]) =>
+      isRecord(value) && isKey(name, value, uniques, asked.length === 1) ? [value] : [],
+    );
   const finding = single.filter(([, value]) => isUnique(value));
+  const unique = finding.find(([name]) => keys?.has(name));
+  const declared = togetherBy(keys);
+  const together = declared.length > 0 || unique !== undefined ? declared : togetherBy(undefined);
+  const values = Object.assign(Object.fromEntries(single), ...together) as Row;
   const [key] = together;
   if (key !== undefined) {
     return { values, key };
   }
   if (keys !== undefined) {
-    const unique = finding.find(([name]) => keys.has(name));
-    return unique === undefined ? namedRow(where) : { values, key: Object.fromEntries([unique]) };
+    return { values, key: unique === undefined ? {} : Object.fromEntries([unique]) };
   }
   // One of the columns is unique, unless the key is among the rest, by a name of its own.
   const mayBeElsewhere = asked.some(
-    ([, value]) => isRecord(value) && Object.keys(value).length > 1,
+    ([, value]) => Array.isArray(value) || (isRecord(value) && Object.keys(value).length > 1),
   );
   return { values, key: mayBeElsewhere ? {} : Object.fromEntries(finding) };
 }

@@ -33,7 +33,9 @@
 // The same goes for an old value that a look can't tell from the new one: a
 // column that keeps only the day of a date held that day before, and holds it
 // afterwards. It says nothing, neither that the change is stored nor that it
-// isn't. So another column whose old value is known speaks instead, if any.
+// isn't. So another column whose old value is known speaks instead, if any. A
+// column whose old value nobody has read gives way to that one, too, as long as it
+// holds what it was given. When it holds something else, both speak.
 //
 // A flush tells of a deleted row without looking. So before it, one more read
 // for each table leaves out the deleted rows that are still there. The same read
@@ -231,7 +233,10 @@ const EXACT_DIGITS = 15;
 
 /** Two dates: a column may keep only the day of one, or only its time, on the first day of 1970. */
 function isSameDate(now: Date, value: unknown): boolean | undefined {
-  const given = new Date(value as string).getTime();
+  if (!(value instanceof Date) && typeof value !== "string" && typeof value !== "number") {
+    return false;
+  }
+  const given = new Date(value).getTime();
   const apart = Math.abs(now.getTime() - given);
   if (Number.isNaN(apart) || apart === 0) {
     return apart === 0 || undefined;
@@ -242,15 +247,40 @@ function isSameDate(now: Date, value: unknown): boolean | undefined {
 
 const NUMBER = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 
-/** The digits of a number, a bigint, a decimal or a text of one. `undefined` for anything else, such as JSON. */
+/** True for an object with braces, as JSON has it, and not one of a class, such as a decimal. */
+function isPlainObject(value: unknown): boolean {
+  return (
+    typeof value === "object" && value !== null && Object.getPrototypeOf(value) === Object.prototype
+  );
+}
+
+/** What `read` gives, or `undefined` when it throws: an object may have a `toString` or a `toJSON` that does. */
+function attempt<T>(read: () => T): T | undefined {
+  try {
+    return read();
+  } catch {
+    return undefined;
+  }
+}
+
+/** The digits of a number, a bigint, a decimal or a text of one. `undefined` for anything else, such as JSON or bytes. */
 function digitsOf(value: unknown): string | undefined {
-  // What somebody has stored as JSON may have a `toString` that is no function.
+  // Bytes have a text, too: that of `[7]` is "7", and so is that of a `Buffer` with the letter 7.
   const isWritten =
     typeof value === "object"
-      ? value !== null && !Array.isArray(value) && typeof value.toString === "function"
+      ? value !== null &&
+        !Array.isArray(value) &&
+        !ArrayBuffer.isView(value) &&
+        !(value instanceof Date) &&
+        !isPlainObject(value)
       : ["number", "bigint", "string"].includes(typeof value);
-  const text = isWritten ? String(value).trim() : "";
-  return NUMBER.test(text) ? text : undefined;
+  const text = isWritten ? attempt(() => String(value).trim()) : undefined;
+  return text !== undefined && NUMBER.test(text) ? text : undefined;
+}
+
+/** True for the digits of 0, and not for those of a number that is only too small for JavaScript. */
+function isZero(digits: string): boolean {
+  return !/[1-9]/.test(digits.replace(/e.*$/i, ""));
 }
 
 /** Two numbers, of which one may be a text, a bigint or a decimal. */
@@ -266,9 +296,17 @@ function isSameNumber(now: unknown, value: unknown): boolean | undefined {
     return false;
   }
   const apart = Math.abs(Number(held) - Number(given));
+  if (Number.isNaN(apart)) {
+    // Both are too big for JavaScript, which takes either for `Infinity`.
+    return undefined;
+  }
   if (apart === 0) {
+    if (isZero(held) !== isZero(given)) {
+      return false;
+    }
     const isExact = [held, given].every((one) => one.replace(/\D/g, "").length <= EXACT_DIGITS);
-    return isExact || undefined;
+    const isTooSmall = Number(held) === 0 && !isZero(held);
+    return (isExact && !isTooSmall) || undefined;
   }
   return apart < 1 && !Number.isInteger(Number(given)) ? undefined : false;
 }
@@ -284,11 +322,7 @@ function isSameText(now: string, value: string): boolean | undefined {
  * that drops a key which is `undefined`, and makes a text of a date.
  */
 function isSameJson(now: unknown, value: unknown): boolean {
-  const isJson = [now, value].every(
-    (one) =>
-      Array.isArray(one) ||
-      (typeof one === "object" && one !== null && Object.getPrototypeOf(one) === Object.prototype),
-  );
+  const isJson = [now, value].every((one) => Array.isArray(one) || isPlainObject(one));
   // A list of bigints is a column of its own kind, and JSON has none.
   const stored = (one: unknown): unknown =>
     JSON.parse(
@@ -296,7 +330,8 @@ function isSameJson(now: unknown, value: unknown): boolean {
         typeof part === "bigint" ? String(part) : part,
       ),
     );
-  return isJson && isDeepStrictEqual(stored(now), stored(value));
+  // JSON can't hold an object that is in itself.
+  return isJson && attempt(() => isDeepStrictEqual(stored(now), stored(value))) === true;
 }
 
 /**
@@ -307,6 +342,10 @@ function isSameJson(now: unknown, value: unknown): boolean {
 function isGiven(now: unknown, value: unknown): boolean | undefined {
   if (isDeepStrictEqual(now, value) || isSameJson(now, value)) {
     return true;
+  }
+  if (now instanceof Uint8Array && value instanceof Uint8Array) {
+    // A `Buffer` is stored as bytes, and read as a `Uint8Array`.
+    return Buffer.compare(now, value) === 0;
   }
   // `true` and `false` have one spelling, and no column keeps less of them.
   if ([now, value].some((one) => one === null || typeof one === "boolean") || now === undefined) {
@@ -328,10 +367,14 @@ function saidBy(sign: Sign, now: unknown): Found["finding"] {
   return isStored === false && isOld ? "not yet" : "unclear";
 }
 
-/** Those of `signs` that say something of `row`. One that can't is left out when there's a known one. */
+/**
+ * Those of `signs` that say something of `row`. Beside a known one, any other
+ * says something only when its column holds another value than the new one: it
+ * may have held the new one before.
+ */
 function telling(signs: readonly Sign[], row: StorageRow): readonly Sign[] {
   return signs.some(isKnown)
-    ? signs.filter((sign) => isKnown(sign) || isGiven(row[sign.column], sign.value) !== undefined)
+    ? signs.filter((sign) => isKnown(sign) || isGiven(row[sign.column], sign.value) === false)
     : signs;
 }
 
@@ -339,8 +382,12 @@ function telling(signs: readonly Sign[], row: StorageRow): readonly Sign[] {
 function judge(
   { speaker: { write, signs, isEnough }, hasDiffered }: InDoubt,
   row: StorageRow | undefined,
+  isAmbiguous: boolean,
 ): Found["finding"] {
   if (write.op === "delete") {
+    if (isAmbiguous) {
+      return "unclear";
+    }
     return row === undefined ? "stored" : "not yet";
   }
   if (row === undefined) {
@@ -400,16 +447,20 @@ function isAlike(row: StorageRow, key: StorageRow): boolean {
   return Object.entries(key).every(([column, value]) => isGiven(row[column], value) !== false);
 }
 
+/** The rows a read has found, by the ids and names of the writes to them. */
+interface ReadRows {
+  readonly found: ReadonlyMap<string, StorageRow>;
+  /** The names whose key finds rows, but not one that is the row for sure. None of those is in `found`. */
+  readonly ambiguous: ReadonlySet<string>;
+}
+
 /**
  * Reads rows of one table, whatever their number in one statement, but for a
  * key that a column spells its own way. Each is found by its id, or by the key
  * its write has named it with (`keys.ts`), and goes by that in the answer. Only
  * a delete is made in a table without an id, which is read by keys alone.
  */
-async function readRows(
-  storage: Reads,
-  asked: readonly Taking[],
-): Promise<ReadonlyMap<string, StorageRow>> {
+async function readRows(storage: Reads, asked: readonly Taking[]): Promise<ReadRows> {
   const names = [...new Set(asked.map(({ write }) => write.id))];
   const named = names.flatMap((name) => {
     const key = keyInName(name);
@@ -445,28 +496,41 @@ async function readRows(
   const found = new Map(
     rows.filter((row) => row.id !== undefined).map((row) => [String(row.id), row]),
   );
+  const ambiguous = new Set<string>();
   // Most often there is one kind of key, however many rows go by it.
   for (const kind of new Set(allKeys.map((key) => JSON.stringify(Object.keys(key))))) {
     const parts = JSON.parse(kind) as string[];
     for (const row of rows) {
-      found.set(nameOfKey(pick(row, parts)) ?? "", row);
+      const name = nameOfKey(pick(row, parts));
+      if (name !== undefined && found.has(name)) {
+        ambiguous.add(name);
+      } else if (name !== undefined) {
+        found.set(name, row);
+      }
     }
+  }
+  // A key that isn't unique after all says nothing of which row it was.
+  for (const name of ambiguous) {
+    found.delete(name);
   }
   // A column may spell a key its own way: a UUID, a text without upper and lower case, or one of a
   // fixed length. Among several rows one may only look like it, so the database says which it finds.
   const isOne = names.length === 1;
   await Promise.all(
     named
-      .filter(({ name }) => !found.has(name))
+      .filter(({ name }) => !found.has(name) && !ambiguous.has(name))
       .filter(({ key }) => isOne || rows.some((row) => isAlike(row, key)))
       .map(async ({ name, key }) => {
-        const [row] = isOne ? rows : await read([], [key]);
-        if (row !== undefined) {
+        const some = isOne ? rows : await read([], [key]);
+        const [row, ...others] = isOne ? some.filter((one) => isAlike(one, key)) : some;
+        if (row !== undefined && others.length === 0 && isAlike(row, key)) {
           found.set(name, row);
+        } else if (some.length > 0) {
+          ambiguous.add(name);
         }
       }),
   );
-  return found;
+  return { found, ambiguous };
 }
 
 /**
@@ -490,8 +554,8 @@ async function readOthers(storage: Reads, writes: readonly WriteRecord[]): Promi
     .filter(({ write, columns }) => write.op === "delete" || !hasId(write) || columns.length > 0);
   const tables = await Promise.all(
     byTable(asked, ({ write }) => write).map(async (table) => {
-      const rows = await readRows(storage, table);
-      return table.map(({ write }) => [rowKey(write), rows.get(write.id)] as const);
+      const { found } = await readRows(storage, table);
+      return table.map(({ write }) => [rowKey(write), found.get(write.id)] as const);
     }),
   );
   return new Map(tables.flat());
@@ -532,7 +596,7 @@ async function findInTable<D extends InDoubt>(
   storage: Reads,
   all: readonly D[],
 ): Promise<Map<D, Found>> {
-  const rows = await readRows(
+  const { found: rows, ambiguous } = await readRows(
     storage,
     all.map(({ speaker: { write, columns, signs } }) => ({
       write,
@@ -542,7 +606,7 @@ async function findInTable<D extends InDoubt>(
   const said = all.map((one) => {
     const { write, columns } = one.speaker;
     const row = rows.get(write.id);
-    const finding = judge(one, row);
+    const finding = judge(one, row, ambiguous.has(write.id));
     const values = row === undefined ? undefined : pick(row, columns);
     const isOther = one.told === undefined || !isDeepStrictEqual(one.told.values, values);
     const isOff = differs(one.speaker, row);

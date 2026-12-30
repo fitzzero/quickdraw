@@ -131,6 +131,34 @@ describe("a key that is null", () => {
   });
 });
 
+describe("a column that the schema doesn't call unique", () => {
+  const target = { ...member, keys: known };
+
+  it.each([
+    ["beside a key that is null", { token: null, role: "Read" }],
+    ["beside one that the schema doesn't show", { token: null, secondUnique: "x" }],
+    ["beside a list of conditions", { AND: [{ token: "t-1" }], role: "Read" }],
+    ["alone", { role: "Read" }],
+  ])("is no name for a row: %s", (_name, where) => {
+    expect(triedDelete(target, where, undefined)).toEqual([]);
+    expect(namesOfRow(target, where, {})).toEqual([]);
+  });
+
+  it("leaves it to one that is", () => {
+    const two = parsePrismaSchema(`
+      model Member {
+        id           String  @id
+        token        String? @unique
+        secondUnique String? @unique
+      }
+    `).keys("member");
+    const where = { token: null, secondUnique: "x" };
+    const name = nameOfKey({ secondUnique: "x" });
+    expect(namesOfRow({ ...member, keys: two }, where, {})).toEqual([name]);
+    expect(triedDelete({ ...member, keys: two }, where, undefined)).toMatchObject([{ id: name }]);
+  });
+});
+
 describe("without the schema", () => {
   const guess = (where: unknown) => {
     const [write] = triedDelete({ ...member, keys: undefined }, where, undefined);
@@ -156,6 +184,7 @@ describe("without the schema", () => {
     expect(guess({ token: { contains: "t" } })).toBeUndefined();
     expect(guess({ place, role: "Read" })).toBeUndefined();
     expect(guess({ token: "t-1", chat: { ownerId: "ada", isOpen: true } })).toBeUndefined();
+    expect(guess({ AND: [{ token: "t-1" }], role: "Read" })).toBeUndefined();
     expect(guess("nonsense")).toBeUndefined();
   });
 });
