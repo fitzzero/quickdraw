@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { defineConfig } from "tsup";
 
 // One entry per export in package.json. `splitting` puts code that several
@@ -37,8 +37,13 @@ const named = {
   "testing/mock": "src/testing/mock.ts",
 };
 
-/** The bins (package.json `bin`), not exports: nobody can import them, so they get no declarations. */
-const bins = {
+/**
+ * Entries whose declarations nobody has to make: the root's file for a page has those of `index`, `./page` takes its own
+ * from there too (`PAGE_TYPES`), and nobody can import the bins (`bin` in package.json).
+ */
+const untyped = {
+  "index.browser": "src/index.browser.ts",
+  page: "src/page.ts",
   "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
   "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
 };
@@ -51,11 +56,17 @@ const parts = [
   ...readFileSync("src/client/core.ts", "utf8").matchAll(/ from "\.\/(?<name>.+)";/gu),
 ].map(({ groups }) => `client/${groups?.name}`);
 
+/** Only `forPages` writes an import of `./page`, and into JavaScript. These are for whoever looks at the package. */
+const PAGE_TYPES = `export { admin, crud, defineContract, listOf, mutation, nullable, query, search, sharing, via } from "./index.js";
+export declare const notHere: unknown;
+export declare const refuse: unknown;
+`;
+
 export default defineConfig({
   entry: {
     ...Object.fromEntries(parts.map((name) => [name, `src/${name}.ts`])),
     ...named,
-    ...bins,
+    ...untyped,
   },
   format: ["esm"],
   // Only what an app can import: each entry more takes memory, and a pod builds with a heap of 2.2 GB.
@@ -63,4 +74,7 @@ export default defineConfig({
   sourcemap: true,
   clean: true,
   splitting: true,
+  onSuccess: async () => {
+    writeFileSync("dist/page.d.ts", PAGE_TYPES);
+  },
 });
