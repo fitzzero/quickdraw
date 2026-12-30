@@ -21,6 +21,8 @@ import {
   type AnyService,
   type ServiceMethod,
   type ServiceRuntime,
+  isWholeContract,
+  NEEDS_WHOLE_CONTRACT,
 } from "./service";
 import {
   checkAppKinds,
@@ -90,16 +92,10 @@ function isDuration(value: unknown, max: number): value is number {
 }
 
 function checkContract(contract: unknown): AnyContract {
-  const valid =
-    isRecord(contract) &&
-    typeof contract.name === "string" &&
-    contract.name.length > 0 &&
-    isRecord(contract.methods) &&
-    Object.isFrozen(contract);
-  if (!valid) {
-    throw new TypeError("defineService: the first argument must be a contract from defineContract");
+  if (!isWholeContract(contract)) {
+    throw new TypeError(`defineService: ${NEEDS_WHOLE_CONTRACT}`);
   }
-  return contract as unknown as AnyContract;
+  return contract;
 }
 
 function checkShare(owner: string, entry: UnknownRecord, fail: Fail): void {

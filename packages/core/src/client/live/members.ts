@@ -12,8 +12,7 @@
 // `qd.<service>.<search>.useSearch`. A contract with the admin kit also gets
 // `qd.<service>.admin`, its admin methods' members together (`../admin.ts`).
 
-import type { AnyContract } from "../../contract/defineContract";
-import type { MethodDef } from "../../contract/methods";
+import type { ContractFacts, MethodFacts } from "../../contract/facts";
 import { clientAdminNamespace } from "../adminMeta";
 import type { MethodTarget } from "../members";
 import type { CollectionTarget } from "./collectionLoads";
@@ -33,7 +32,7 @@ type UseSearchOptions = Parameters<typeof useSearch>[2];
  * member, never a prototype.
  */
 export function liveMembers(
-  contract: AnyContract,
+  contract: ContractFacts,
   methods: Readonly<Record<string, object>> = {},
 ): Readonly<Record<string, object>> {
   const service = contract.name;
@@ -73,8 +72,8 @@ export function liveMembers(
  */
 export function searchMember(
   target: MethodTarget,
-  definition: MethodDef,
-  contract: AnyContract,
+  definition: MethodFacts,
+  contract: ContractFacts,
 ): Readonly<Record<string, unknown>> {
   const search = searchTargetOf(target, definition, contract);
   if (search === undefined) {

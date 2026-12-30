@@ -16,12 +16,9 @@ import {
   type JsonSchema,
   type KitSchema,
 } from "./schemas";
+import { LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT } from "./constants";
 
-/** `list`'s page size when the caller gives none. */
-export const LIST_DEFAULT_LIMIT = 50;
-
-/** The largest page `list` returns: a larger `limit` is clamped to it. */
-export const LIST_MAX_LIMIT = 200;
+export { LIST_DEFAULT_LIMIT, LIST_MAX_LIMIT } from "./constants";
 
 /** The longest cursor `list` (and `search`) accepts. */
 export const MAX_CURSOR_LENGTH = 4096;

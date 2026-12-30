@@ -28,7 +28,8 @@
 // React-free, and TanStack-free.
 
 import { CLIENT_EVENTS } from "../../contract/names";
-import { isHostServed, type ChannelDef } from "../../contract/realtime";
+import type { ChannelFacts } from "../../contract/facts";
+import { isHostServed } from "../../contract/realtime";
 import { backedUp } from "../backlog";
 import { callHoldOf, type ConnectionState, type QuickdrawConnection } from "../connection";
 import { hostsOf } from "../host/hosts";
@@ -39,7 +40,7 @@ import { channelRoomOf } from "../host/rooms";
 export interface ChannelRoute {
   readonly service: string;
   readonly channel: string;
-  readonly def?: ChannelDef | undefined;
+  readonly def?: ChannelFacts | undefined;
 }
 
 /** True while a message may go out on `connection`'s socket: connected, and its own hello in. */

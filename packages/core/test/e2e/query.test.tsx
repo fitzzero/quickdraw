@@ -7,7 +7,8 @@
 import { describe, expect, it } from "vitest";
 import { createQuickdrawClient } from "../../src/client/index";
 import { renderWithQuickdraw } from "../../src/testing/client";
-import { as, e2eApp, projectContract, taskContract, tick } from "../fixtures/app";
+import { as, e2eApp, tick } from "../fixtures/app";
+import { projectContract, taskContract } from "../fixtures/forPages";
 
 const e2e = e2eApp();
 const qd = createQuickdrawClient({ task: taskContract, project: projectContract });

@@ -27,7 +27,13 @@ import {
 } from "../../../contract/kits/sharing";
 import { accessFormProblem } from "../../access/forms";
 import type { AccessForm } from "../../access/types";
-import { checkWhenDefined, dependsOnCaller, type AnyService } from "../../service";
+import {
+  checkWhenDefined,
+  dependsOnCaller,
+  type AnyService,
+  isWholeContract,
+  NEEDS_WHOLE_CONTRACT,
+} from "../../service";
 import { kitEntry, rowlessMethods } from "../rowless";
 import type { HandlerContext } from "./context";
 import { DEFAULT_ACCESS, handlerOf } from "./methods";
@@ -53,16 +59,11 @@ function fail(message: string): never {
 
 /** The sharing kit's methods in the contract, with what each was made for; at least one. */
 function kitMethods(contract: unknown): [string, SharingSpec][] {
-  const valid =
-    isRecord(contract) &&
-    typeof contract.name === "string" &&
-    isRecord(contract.methods) &&
-    Object.isFrozen(contract);
-  if (!valid) {
-    fail("the first argument must be a contract from defineContract");
+  if (!isWholeContract(contract)) {
+    fail(NEEDS_WHOLE_CONTRACT);
   }
   const found: [string, SharingSpec][] = [];
-  for (const [name, def] of Object.entries(contract.methods as UnknownRecord)) {
+  for (const [name, def] of Object.entries(contract.methods)) {
     const spec = sharingSpecOf(def);
     if (spec !== undefined) {
       found.push([name, spec]);

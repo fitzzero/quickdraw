@@ -11,7 +11,7 @@
 // the service grant, which the hello and `qd:access` carry.
 
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
-import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts } from "../contract/facts";
 import type { AdminServiceMeta } from "../contract/kits/admin";
 import { adminNamespace, type AdminMetaQuery, type AdminMetaState } from "./admin";
 import { grantOn, isRefusal, refusalsOf, useClientAdminGrants } from "./adminGrants";
@@ -86,7 +86,7 @@ const NOTHING_YET: AdminMetaState = Object.freeze({ data: undefined, error: null
 
 /** The typed client's `admin` member of a contract's service (`adminNamespace`). */
 export function clientAdminNamespace(
-  contract: AnyContract,
+  contract: ContractFacts,
   methods: Readonly<Record<string, object>>,
 ): Readonly<Record<string, object>> {
   return adminNamespace(contract, methods, {

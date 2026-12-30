@@ -31,7 +31,13 @@ import {
 } from "../../../contract/kits/search";
 import { accessFormProblem } from "../../access/forms";
 import type { AccessForm } from "../../access/types";
-import { checkWhenDefined, dependsOnCaller, type AnyService } from "../../service";
+import {
+  checkWhenDefined,
+  dependsOnCaller,
+  type AnyService,
+  isWholeContract,
+  NEEDS_WHOLE_CONTRACT,
+} from "../../service";
 import { everyRowProblem } from "../crud/access";
 import type { AnyStrategy } from "./context";
 import { searchHandler } from "./run";
@@ -55,16 +61,11 @@ function fail(message: string): never {
 
 /** The search kit's methods in the contract, with what each was made for; at least one. */
 function kitMethods(contract: unknown): [string, SearchSpec][] {
-  const valid =
-    isRecord(contract) &&
-    typeof contract.name === "string" &&
-    isRecord(contract.methods) &&
-    Object.isFrozen(contract);
-  if (!valid) {
-    fail("the first argument must be a contract from defineContract");
+  if (!isWholeContract(contract)) {
+    fail(NEEDS_WHOLE_CONTRACT);
   }
   const found: [string, SearchSpec][] = [];
-  for (const [name, def] of Object.entries(contract.methods as UnknownRecord)) {
+  for (const [name, def] of Object.entries(contract.methods)) {
     const spec = searchSpecOf(def);
     if (spec !== undefined) {
       found.push([name, spec]);

@@ -7,28 +7,17 @@
 // row that failed.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
-import { QuickdrawError, defineContract, mutation, query } from "../../src/index";
+import { QuickdrawError } from "../../src/index";
 import * as core from "../../src/client/core";
 import { deferred } from "../../src/server/__tests__/fixtures";
 import { initQuickdraw, type Principal } from "../../src/server/index";
-import { as, e2eApp, taskContract, tick } from "../fixtures/app";
+import { as, e2eApp, tick } from "../fixtures/app";
+import { noteContract } from "../fixtures/contracts";
+import { noteContract as notes, taskContract } from "../fixtures/forPages";
 import { bringBack, drop, holdAnswers, liveStores } from "./live";
 
 const e2e = e2eApp();
 const lives = liveStores();
-
-const line = z.object({ text: z.string() });
-/** A query whose answer the test gives, whatever it is. */
-const notes = defineContract("noteService", {
-  methods: {
-    read: query({
-      input: z.object({ about: z.string() }),
-      output: z.object({ lines: z.array(line) }),
-    }),
-    write: mutation({ input: z.object({ text: z.string() }), output: z.null() }),
-  },
-});
 
 type Notes = Readonly<{ lines: { text: string }[] }>;
 
@@ -45,7 +34,7 @@ afterEach(() => {
 async function start() {
   const readers: string[] = [];
   let answer = (_userId: string, _signal: AbortSignal): Promise<Notes> | Notes => ({ lines: [] });
-  const service = initQuickdraw<{ principal: Principal }>().defineService(notes, {
+  const service = initQuickdraw<{ principal: Principal }>().defineService(noteContract, {
     methods: {
       read: {
         access: "authenticated",

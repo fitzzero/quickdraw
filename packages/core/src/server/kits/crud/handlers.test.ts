@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { crud as contractCrud, defineContract, mutation, QuickdrawError } from "../../../index";
+import * as page from "../../../page";
 import { projectContract, qd } from "../../emit/__tests__/live";
 import { describeTools } from "../../mcp/index";
 import { custom, inherit, crud } from "../../index";
@@ -46,6 +47,15 @@ describe("crud.handlers", () => {
     expect(Object.keys(crud.handlers(renamed, { access: { fetch: "authenticated" } }))).toEqual([
       "fetch",
     ]);
+  });
+
+  it("refuses a page's contract", () => {
+    const contract = page.defineContract("pageService", {
+      methods: page.crud.contract({ entity: taskEntity, get: true }),
+    });
+    expect(() => crud.handlers(contract as never, { access: { get: "public" } })).toThrow(
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
+    );
   });
 
   it("refuses access that misses a kit method or names another, and a malformed form", () => {

@@ -15,7 +15,7 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { streamMaxOf, type StreamState } from "../client/live/streams";
 import type { UseEventOptions } from "../client/live/useEvent";
 import type { UseStreamOptions, UseStreamResult } from "../client/live/useStream";
-import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts } from "../contract/facts";
 import { isScopedStream } from "../contract/realtime";
 import type { QuickdrawError } from "../protocol/errors";
 import type { MockStore } from "./mockLive";
@@ -127,7 +127,7 @@ function mockEventMember(): object {
 }
 
 /** The stream, channel and event members of one contract's service on a mock client. */
-export function mockRealtimeMembers(store: MockStore, contract: AnyContract): [string, object][] {
+export function mockRealtimeMembers(store: MockStore, contract: ContractFacts): [string, object][] {
   const service = contract.name;
   return [
     ...Object.entries(contract.streams).map(([stream, def]): [string, object] => [

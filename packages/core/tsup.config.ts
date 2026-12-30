@@ -37,8 +37,13 @@ const named = {
   "testing/mock": "src/testing/mock.ts",
 };
 
-/** The bins (package.json `bin`), not exports: nobody can import them, so they get no declarations. */
-const bins = {
+/**
+ * Entries whose declarations nobody has to make: the root's file for a page has those of `index`, `./page` takes its own
+ * from there too (`scripts/page.d.ts`, which `bun run build` copies), and nobody can import the bins (`bin` in package.json).
+ */
+const untyped = {
+  "index.browser": "src/index.browser.ts",
+  page: "src/page.ts",
   "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
   "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
 };
@@ -55,7 +60,7 @@ export default defineConfig({
   entry: {
     ...Object.fromEntries(parts.map((name) => [name, `src/${name}.ts`])),
     ...named,
-    ...bins,
+    ...untyped,
   },
   format: ["esm"],
   // Only what an app can import: each entry more takes memory, and a pod builds with a heap of 2.2 GB.

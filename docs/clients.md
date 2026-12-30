@@ -94,6 +94,85 @@ names in each `import { ... }` from `./client` or `./client/core`. An
 showing a change before the server answers comes with `mutationOf`: a page
 that only shows data doesn't load it.
 
+### Contracts in a page
+
+A page needs the names in a contract, and a few facts such as a collection's
+order. A server needs the rest: the schemas, the descriptions, and who may do
+what. One line in the build leaves all of that out of the pages, and zod with
+it. It names the folder with the contracts, or a file. The types stay as they
+are.
+
+```ts
+import { forPages } from "@fitzzero/quickdraw-core/bundler";
+
+// esbuild
+plugins: [forPages.esbuild({ contracts: "src/contracts" })],
+// tsup, in the package that has the contracts: a second build, for pages
+esbuildPlugins: [forPages.esbuild({ contracts: "src" })],
+// Vite
+plugins: [forPages.vite({ contracts: "src/contracts" })],
+```
+
+Next.js takes for a page the file that a package names under `browser`. So the
+package with the contracts gets the second build above, and names it:
+
+```json
+".": {
+  "types": "./dist/index.d.ts",
+  "browser": "./dist/browser/index.js",
+  "import": "./dist/index.js"
+}
+```
+
+The plugin reads the modules in the folder and never runs them. It takes out
+the schemas of zod and the options that only a server reads. In a page
+`describe`, `access` and `requires`, a channel's or an event's `payload` and a
+stream's `item` are `undefined`, and `fields` is empty, though their types say
+otherwise. (A channel or a stream that a player hosts keeps its `requires` or
+`access`.) Numbers such as `limit` and `ratePerSecond` stay, and so do
+functions, constants and whatever the plugin doesn't know. A module elsewhere that makes a contract stays
+whole, and the build names it. So does one that takes quickdraw-core with
+`import * as`. What Vite builds for a server keeps the whole contract, and so
+does a test in Vitest.
+
+In that build no schema of the folder works in a page. Whoever asks one gets an
+error, and the console has the same sentence, also when somebody catches the
+error: "Contract schemas are not sent to the browser; check browser values with
+a plain guard instead." Some questions still get a wrong answer, such as
+`task.shape[key] !== undefined`, which is true for every key. (With `in`
+it throws.)
+
+- A form writes a plain check, or takes its schema from a file outside the
+  folder.
+- For `z.enum(["a", "b"]).options` in a select box, write the list first, and
+  give it to the schema.
+- A page that hosts a room checks what the others send, so it needs the whole
+  contract. Build that one without the plugin, and load it with `import()`.
+- A page that checks what another page sends over a peer link writes a plain
+  function beside the contract, as `isMove` in the README's
+  [Peer links](../README.md#peer-links).
+
+An app that writes nothing still sends its own schemas to a page, and they work
+there. What the kits make stays on the server in every app: the `input` and
+`output` of their methods, also the `input` that the app wrote for `create`, and
+the methods' descriptions, also those that the app wrote
+(`get: { describe: "…" }`). To use a schema that `create` takes, a page imports
+that schema itself, and not `task.methods.create.input`. With
+esbuild, `import * as z from "zod"` in the place of `import { z } from "zod"`
+makes such a page 65 KB smaller.
+
+To hold a build to it, compare the two contracts in a test:
+`expect(factsOf(pages.task)).toEqual(factsOf(task))`, with `factsOf` from
+`@fitzzero/quickdraw-core/testing`. It can't see that a function of the contract
+asks a schema, such as a `watch.scope` that parses its input: that one says so in
+the console when it runs.
+
+Jest with `jest-environment-jsdom` takes the page's file of quickdraw-core, so a
+test there has no schemas of the kits, and one that defines a service fails. For
+the whole contract, write this into Jest's configuration:
+`testEnvironmentOptions: { customExportConditions: [""] }`. Jest in Node, and
+Vitest with jsdom, have it without a line.
+
 ## 3. The wire
 
 [`protocol-v5.md`](protocol-v5.md) is the wire's specification: Socket.IO

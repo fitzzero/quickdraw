@@ -15,7 +15,7 @@ import type {
   UseEntityOptions,
   UseEntityResult,
 } from "../client/live/memberTypes";
-import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts } from "../contract/facts";
 import type { QuickdrawError } from "../protocol/errors";
 import { mockAdminNamespace } from "./mockAdmin";
 import { idle, mockCollectionMember } from "./mockCollections";
@@ -230,7 +230,7 @@ export function mockLiveMembers(
   store: MockStore,
   queryClient: Parameters<typeof mockAdminNamespace>[2],
 ): (
-  contract: AnyContract,
+  contract: ContractFacts,
   methods: Readonly<Record<string, object>>,
 ) => Readonly<Record<string, object>> {
   return (contract, methods) => {

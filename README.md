@@ -491,7 +491,9 @@ model TaskLabel {
 ## Contracts
 
 A contract is plain data plus schemas, so browser code imports it without
-any server code (design: `docs/rfcs/0003-v5.md`, section 2).
+any server code (design: `docs/rfcs/0003-v5.md`, section 2). One line in the
+build leaves the schemas and descriptions out of the pages:
+[Contracts in a page](docs/clients.md#contracts-in-a-page).
 
 <!-- example: packages/shared/src/contracts/examples.ts#outputs -->
 
@@ -3683,17 +3685,37 @@ export const matchService = qd.defineService(match, {
 });
 ```
 
+A page checks what a peer sends with a plain function that stands beside the
+contract. A schema of the contracts' folder is in no page once the build has
+`forPages` with `contracts` ([Contracts in a page](docs/clients.md#contracts-in-a-page)):
+
+<!-- example: packages/shared/src/kits/peers.ts#move -->
+
+```ts
+// what players send each other over their links: the server never sees it
+export interface Move {
+  readonly x: number;
+  readonly y: number;
+}
+
+// a page checks it, and has no schemas of the contracts: so this is a plain function
+export function isMove(value: unknown): value is Move {
+  const { x, y } = (value ?? {}) as Partial<Record<keyof Move, unknown>>;
+  // not only typeof: JSON's 1e999 arrives as Infinity
+  return Number.isFinite(x) && Number.isFinite(y);
+}
+```
+
 <!-- example: apps/web/src/components/kits/MatchLinks.tsx#hook -->
 
 ```tsx
 function track(links: Map<string, PeerLink>, link: PeerLink, onMove: { current: OnMove }): void {
   links.set(link.peer, link);
   link.on("message", (data) => {
-    // a peer's message is its word, never checked by the server: parse it as any input
-    const move = moveSchema.safeParse(data);
+    // a peer's message is its word, never checked by the server: check it as any input
     // userId: the peer's user, as the server named it (known once the link is open)
-    if (move.success && link.userId !== undefined) {
-      onMove.current(link.userId, move.data);
+    if (isMove(data) && link.userId !== undefined) {
+      onMove.current(link.userId, data);
     }
   });
   link.on("close", () => links.delete(link.peer));
@@ -3793,7 +3815,7 @@ export function useMatchLinks(matchId: string, onMove: OnMove): (move: Move) => 
   cluster adapter the node that holds a socket checks it, and the relay
   crosses nodes.
 - What a peer sends is the peer's word: the server checks who may link,
-  never what a link carries. Parse a link's messages as any input, and
+  never what a link carries. Check a link's messages as any input, and
   check on the server whatever a client reports there.
 - Tests: `createLoopbackPeerLink({ ms, jitter, loss })` (from `./testing`)
   links two ends in one process, with a delay and jitter per message and
@@ -5515,7 +5537,8 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
 | `./client/core`    | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
 | `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
-| `./bundler`        | for an app's build: `forPages.esbuild()`, an esbuild plugin that gives each page only the client functions it uses                                                                                                                                                           |
+| `./page`           | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                       |
+| `./bundler`        | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                          |
 | `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
 | `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |
 | `./testing/client` | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                    |

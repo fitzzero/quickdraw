@@ -103,6 +103,12 @@ Read the `Location` of `/auth/mock/start` and of the mock's picker as a path of 
 - [ ] `apps/api/test/sign-in.test.ts:7` `new URL` of a redirect; the code can't show whether it's one of the mock's
 - [ ] `apps/api/test/sign-in.test.ts:10` expects the API's address in a redirect of the mock's
 
+### A page has no schemas of the kits (`page-asks-a-kit`, 5.1.6)
+
+If a kit made the method (`crud`, `search`, `sharing` or `admin`), check the value in the page with a schema of the app's own, or with a plain condition. In a browser, asking the kit's schema throws "Contract schemas are not sent to the browser". A schema that the app wrote itself, for a method of `query` or `mutation`, works as before, and so does code that only runs on a server or in a test.
+
+- [ ] `apps/web/src/filter.ts:6` reads a schema of `list`; nothing shows that it's the app's own
+
 ### Lint asks which fields an admin may change (`admin-editable`, 5.1.6)
 
 Name them in `editable`, or write `editable: []` when there are none. Without the list, `adminCreate` and `adminUpdate` write every field that the kit shows but `id` and the timestamps, an owner or a foreign key too.

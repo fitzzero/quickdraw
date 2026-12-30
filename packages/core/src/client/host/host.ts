@@ -28,7 +28,9 @@ import type {
   HostStreamName,
   StreamItemOf,
 } from "../../contract/infer";
+import { PAGE_VENDOR } from "../../contract/page/vendor";
 import { isHostServed } from "../../contract/realtime";
+import { isStandardSchema } from "../../contract/standardSchema";
 import { isRoomName } from "../../protocol/peer";
 import { MAX_PEER_MESSAGE_BYTES } from "../../protocol/version";
 import type { QuickdrawConnection } from "../connection";
@@ -109,8 +111,22 @@ export interface HostDefinition<C extends AnyContract> {
   serve(connection: QuickdrawConnection, options: { readonly room: string }): Host<C>;
 }
 
+/** A page can have a contract without its schemas. A host can't: nobody else checks what its peers send. */
+function checkSchemas(owner: string, { channels, streams }: AnyContract): void {
+  for (const [name, def] of [...Object.entries(channels), ...Object.entries(streams)]) {
+    const schema: unknown = "payload" in def ? def.payload : def.item;
+    const isMissing = !isStandardSchema(schema) || schema["~standard"].vendor === PAGE_VENDOR;
+    if (isHostServed(def) && isMissing) {
+      throw new TypeError(
+        `${owner}: "${name}" has no schema here, so nothing would check what the peers send. A page that hosts needs the whole contract: build that one without forPages, and load it with import()`,
+      );
+    }
+  }
+}
+
 function checkImplementation(contract: AnyContract, implementation: AnyHostImplementation): void {
   const owner = `defineHost(${contract.name})`;
+  checkSchemas(owner, contract);
   const channels = implementation.channels ?? {};
   for (const [name, def] of Object.entries(contract.channels)) {
     const handler = Object.hasOwn(channels, name) ? channels[name] : undefined;

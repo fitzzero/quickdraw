@@ -24,8 +24,9 @@
 
 import { useMemo } from "react";
 import { ACCESS_LEVELS, type AccessLevel } from "../contract/access";
-import type { AnyContract } from "../contract/defineContract";
-import { adminSpecOf, type AdminMethodName, type AdminServiceMeta } from "../contract/kits/admin";
+import type { ContractFacts } from "../contract/facts";
+import type { AdminMethodName, AdminServiceMeta } from "../contract/kits/admin";
+import { adminKindOf } from "../contract/kits/marks";
 
 /** One service's `adminMeta` query, as `useAdminServices` runs it. */
 export interface AdminMetaQuery {
@@ -82,14 +83,14 @@ const NAMESPACES = new WeakMap<object, AdminNamespace>();
  * for `useAdminServices`.
  */
 export function adminNamespace(
-  contract: AnyContract,
+  contract: ContractFacts,
   methods: Readonly<Record<string, object>>,
   hooks: AdminHooks,
 ): Readonly<Record<string, object>> {
   const kit = Object.entries(contract.methods).flatMap(([name, definition]) => {
-    const spec = adminSpecOf(definition);
+    const kind = adminKindOf(definition);
     const member = Object.hasOwn(methods, name) ? methods[name] : undefined;
-    return spec === undefined || member === undefined ? [] : [{ name, kind: spec.method, member }];
+    return kind === undefined || member === undefined ? [] : [{ name, kind, member }];
   });
   if (kit.length === 0) {
     return {};

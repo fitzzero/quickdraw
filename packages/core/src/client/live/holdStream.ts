@@ -9,6 +9,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import type { IsScopedStream, StreamItemOf, StreamName } from "../../contract/infer";
 import { isHostServed, isScopedStream } from "../../contract/realtime";
 import { awaitingHelloOf } from "../cacheSession";
@@ -57,7 +58,8 @@ export function holdStream<C extends AnyContract, K extends StreamName<C>>(
   target: HoldStreamTarget<C, K>,
   listener: (snapshot: StreamSnapshot<StreamItemOf<C, K>>) => void,
 ): Holding<StreamSnapshot<StreamItemOf<C, K>>> {
-  const { contract, stream } = target;
+  const { stream } = target;
+  const contract: ContractFacts = target.contract;
   const scope: unknown = target.scope;
   const def = Object.hasOwn(contract.streams, stream) ? contract.streams[stream] : undefined;
   if (def === undefined) {

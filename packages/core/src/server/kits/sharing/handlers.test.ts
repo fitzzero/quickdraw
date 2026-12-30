@@ -7,6 +7,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PrismaClient } from "../../../../test/prisma/setup";
 import { consoleLogger, crud, defineContract } from "../../../index";
+import * as page from "../../../page";
 import { createTestApp, type TestApp } from "../../../testing/index";
 import { qd } from "../../access/__tests__/board";
 import { createContext } from "../../context";
@@ -43,6 +44,14 @@ const team = defineContract("teamService", {
 /** `defineService`, untyped: the definitions below are wrong on purpose. */
 const define = (contract: unknown, definition: unknown) =>
   qd.defineService(contract as never, definition as never);
+
+it("sharing.handlers refuses a page's contract", () => {
+  const methods = page.sharing.contract({ mode: "acl" });
+  const contract = page.defineContract("pageService", { methods });
+  expect(() => sharing.handlers(contract as never, {} as never)).toThrow(
+    /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
+  );
+});
 
 describe('share: "all" on the sharing kit\'s lists', () => {
   it("is refused on listShares and listMembers (ACCESS-2)", () => {

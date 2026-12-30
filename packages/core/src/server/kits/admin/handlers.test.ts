@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { admin as contractAdmin, defineContract, QuickdrawError } from "../../../index";
+import * as page from "../../../page";
 import { qd } from "../../emit/__tests__/live";
 import { describeTools } from "../../mcp/index";
 import { admin, owner } from "../../index";
@@ -39,6 +40,13 @@ describe("admin.handlers", () => {
     expect(Object.isFrozen(handlers)).toBe(true);
     // The server's admin carries the contract half too.
     expect(admin.contract).toBe(contractAdmin.contract);
+  });
+
+  it("refuses a page's contract", () => {
+    const contract = page.defineContract("pageService", { methods: page.admin.contract({}) });
+    expect(() => admin.handlers(contract as never)).toThrow(
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
+    );
   });
 
   it("gives a method the form access names, and the rest the default", () => {

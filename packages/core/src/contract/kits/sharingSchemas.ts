@@ -24,12 +24,12 @@ import {
   type JsonSchema,
   type KitSchema,
 } from "./schemas";
+import { SHARE_LEVELS } from "./constants";
+
+export { SHARE_LEVELS } from "./constants";
 
 /** A level an access list entry is given: `Public` grants nothing, so it is not one. */
 export type ShareLevel = Exclude<AccessLevel, "Public">;
-
-/** The levels `share` and `setLevel` grant, lowest first. */
-export const SHARE_LEVELS: readonly ShareLevel[] = Object.freeze(["Read", "Moderate", "Admin"]);
 
 /** The longest role, name or email the kit accepts. */
 const MAX_TEXT_LENGTH = 256;

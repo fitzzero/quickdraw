@@ -5,7 +5,7 @@
 // users would get. It reuses the board the access tests seed
 // (`src/server/access/__tests__/board.ts`) and the live-data tests' project
 // service (`src/server/emit/__tests__/live.ts`), and adds a task service
-// made for these tests:
+// made for these tests (its contract is in `contracts.ts`):
 //
 // - an entity with an `Admin`-only `notes` field;
 // - `countOnBoard`, a query that watches its project's board topic;
@@ -25,24 +25,10 @@
 // app small and its behavior stable.
 
 import { afterAll, afterEach, beforeAll, beforeEach } from "vitest";
-import { z } from "zod";
-import {
-  QuickdrawError,
-  crud,
-  defineContract,
-  mutation,
-  query,
-  search,
-  type Logger,
-} from "../../src/index";
+import { QuickdrawError, type Logger } from "../../src/index";
 import { createHarness, type Harness } from "../../src/prisma/__tests__/harness";
 import { findTask, seedBoard, type Board } from "../../src/server/access/__tests__/board";
-import {
-  projectContract,
-  projectService,
-  qd,
-  recordingStorage,
-} from "../../src/server/emit/__tests__/live";
+import { projectService, qd, recordingStorage } from "../../src/server/emit/__tests__/live";
 import {
   crud as crudKit,
   inherit,
@@ -53,85 +39,10 @@ import {
 } from "../../src/server/index";
 import { createTestApp, type TestApp } from "../../src/testing/index";
 import type { PrismaClient } from "../prisma/setup";
+import { projectContract, taskContract } from "./contracts";
 
 export { as } from "../../src/server/access/__tests__/board";
-export { projectContract };
-
-const id = z.object({ id: z.string() });
-const card = z.object({
-  id: z.string(),
-  projectId: z.string(),
-  title: z.string(),
-  status: z.string(),
-  ordinal: z.number(),
-  assigneeId: z.string().nullable(),
-});
-
-const entity = card.extend({ notes: z.string().nullable() });
-
-export const taskContract = defineContract("taskService", {
-  describe: "Tasks on a project's board.",
-  entity,
-  projections: { card },
-  fields: { notes: "Admin" },
-  methods: {
-    get: query({ input: id, output: "entity", describe: "Reads one task by its id." }),
-    /** How many tasks a project has: watches the project's board. */
-    countOnBoard: query({
-      input: z.object({ projectId: z.string() }),
-      output: z.number(),
-      watch: { collection: "board", scope: (input) => input.projectId },
-    }),
-    /** `id` is one the client made, which the server keeps: a second call with it fails `CONFLICT`. */
-    create: mutation({
-      input: z.object({
-        id: z.string().optional(),
-        projectId: z.string(),
-        title: z.string(),
-        ordinal: z.number().optional(),
-      }),
-      output: "entity",
-    }),
-    /** Waits for the test's gate, as `create` does; the title "conflict" is refused with CONFLICT. */
-    rename: mutation({ input: z.object({ id: z.string(), title: z.string() }), output: "entity" }),
-    reorder: mutation({
-      input: z.object({ id: z.string(), ordinal: z.number() }),
-      output: "entity",
-    }),
-    assign: mutation({
-      input: z.object({ id: z.string(), assigneeId: z.string().nullable() }),
-      output: "entity",
-    }),
-    /** Moves a task to another project; only the owner of its project may. */
-    move: mutation({
-      input: z.object({ id: z.string(), projectId: z.string() }),
-      output: "entity",
-    }),
-    setNotes: mutation({
-      input: z.object({ id: z.string(), notes: z.string() }),
-      output: "entity",
-    }),
-    remove: mutation({ input: id, output: z.null() }),
-    ...crud.contract({
-      entity,
-      list: { item: card, filter: ["projectId", "status"], sort: ["ordinal", "title"] },
-    }),
-    ...search.contract({ entity, item: card, fields: ["title"] }),
-  },
-  collections: {
-    board: {
-      describe: "A project's tasks, in board order.",
-      scope: "projectId",
-      item: "card",
-      order: [
-        ["ordinal", "asc"],
-        ["id", "asc"],
-      ],
-      index: ["status", "ordinal", "assigneeId"],
-      views: { mine: (row, who) => row.assigneeId === who.userId },
-    },
-  },
-});
+export { projectContract, taskContract };
 
 /** Holds `rename` and `create` before they write, until the returned function runs. */
 export interface Gate {

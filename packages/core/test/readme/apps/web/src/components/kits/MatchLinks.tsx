@@ -9,7 +9,7 @@ import {
   type PeerLink,
 } from "@fitzzero/quickdraw-core/client";
 import { useEffect, useRef, useState } from "react";
-import { match, moveSchema, type Move } from "../../../../../packages/shared/src/kits/peers";
+import { isMove, match, type Move } from "../../../../../packages/shared/src/kits/peers";
 
 const qd = createQuickdrawClient({ match });
 
@@ -19,11 +19,10 @@ type OnMove = (userId: string, move: Move) => void;
 function track(links: Map<string, PeerLink>, link: PeerLink, onMove: { current: OnMove }): void {
   links.set(link.peer, link);
   link.on("message", (data) => {
-    // a peer's message is its word, never checked by the server: parse it as any input
-    const move = moveSchema.safeParse(data);
+    // a peer's message is its word, never checked by the server: check it as any input
     // userId: the peer's user, as the server named it (known once the link is open)
-    if (move.success && link.userId !== undefined) {
-      onMove.current(link.userId, move.data);
+    if (isMove(data) && link.userId !== undefined) {
+      onMove.current(link.userId, data);
     }
   });
   link.on("close", () => links.delete(link.peer));

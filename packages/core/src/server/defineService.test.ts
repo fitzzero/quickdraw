@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineContract, query, todoSchema } from "../index";
+import * as page from "../page";
 import { z as z3 } from "zod3";
 import {
   project,
@@ -87,6 +88,16 @@ describe("defineService", () => {
     );
     expect(() => defineLoosely({ name: "taskService" }, { methods: {} })).toThrow(
       "the first argument must be a contract from defineContract",
+    );
+  });
+
+  it("refuses a page's contract", () => {
+    const method = page.query({ input: z.string(), output: z.string() });
+    const contract = page.defineContract("pageService", { methods: { say: method } });
+    expect(() =>
+      defineLoosely(contract, { methods: { say: { access: "public", handler: () => "hi" } } }),
+    ).toThrow(
+      /this process got the package's file for a browser \(the `browser` condition\).*: bundle a server for Node/,
     );
   });
 
