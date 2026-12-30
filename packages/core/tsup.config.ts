@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "tsup";
 
 // One entry per export in package.json. `splitting` puts code that several
@@ -12,32 +13,53 @@ import { defineConfig } from "tsup";
 // the mock's provider fills the very context `./client`'s hooks read, so
 // they must share it.
 // `scripts/dist-smoke.mjs` checks the built output.
+/** The exports of package.json. */
+const named = {
+  index: "src/index.ts",
+  "server/index": "src/server/index.ts",
+  "server/auth/index": "src/server/auth/index.ts",
+  "server/express/index": "src/server/express/index.ts",
+  "server/mcp/index": "src/server/mcp/index.ts",
+  "server/otel": "src/server/observability/otel.ts",
+  "client/index": "src/client/index.ts",
+  // React-free: nothing it reaches imports React or TanStack Query, and
+  // splitting puts the modules that do in chunks it never imports
+  // (dist-smoke checks its code and declarations).
+  "client/core": "src/client/core.ts",
+  "utils/index": "src/utils/index.ts",
+  // For an app's build, in Node.
+  "bundler/index": "src/bundler/index.ts",
+  parser: "src/protocol/parser.ts",
+  "prisma/index": "src/prisma/index.ts",
+  "testing/index": "src/testing/index.ts",
+  "testing/prisma": "src/testing/prisma.ts",
+  "testing/client": "src/testing/client.tsx",
+  "testing/mock": "src/testing/mock.ts",
+};
+
+/** The bins (package.json `bin`), not exports: nobody can import them, so they get no declarations. */
+const bins = {
+  "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
+  "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
+};
+
+/**
+ * The files that `./client/core` takes its functions from, each as an entry of its own: a bundler can only split an app
+ * between files. They're read from there, so a new function has its file without anybody thinking of it.
+ */
+const parts = [
+  ...readFileSync("src/client/core.ts", "utf8").matchAll(/ from "\.\/(?<name>.+)";/gu),
+].map(({ groups }) => `client/${groups?.name}`);
+
 export default defineConfig({
   entry: {
-    index: "src/index.ts",
-    "server/index": "src/server/index.ts",
-    "server/auth/index": "src/server/auth/index.ts",
-    "server/express/index": "src/server/express/index.ts",
-    "server/mcp/index": "src/server/mcp/index.ts",
-    "server/otel": "src/server/observability/otel.ts",
-    "client/index": "src/client/index.ts",
-    // React-free: nothing it reaches imports React or TanStack Query, and
-    // splitting puts the modules that do in chunks it never imports
-    // (dist-smoke checks its code and declarations).
-    "client/core": "src/client/core.ts",
-    "utils/index": "src/utils/index.ts",
-    parser: "src/protocol/parser.ts",
-    "prisma/index": "src/prisma/index.ts",
-    "testing/index": "src/testing/index.ts",
-    "testing/prisma": "src/testing/prisma.ts",
-    "testing/client": "src/testing/client.tsx",
-    "testing/mock": "src/testing/mock.ts",
-    // The bins (package.json `bin`), not exports.
-    "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
-    "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
+    ...Object.fromEntries(parts.map((name) => [name, `src/${name}.ts`])),
+    ...named,
+    ...bins,
   },
   format: ["esm"],
-  dts: true,
+  // Only what an app can import: each entry more takes memory, and a pod builds with a heap of 2.2 GB.
+  dts: { entry: named },
   sourcemap: true,
   clean: true,
   splitting: true,

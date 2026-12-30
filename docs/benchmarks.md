@@ -127,7 +127,7 @@ board query that every viewer reads again after each write (`MIGRATION.md`,
 
 ## The template's game, 4.1 against 5.0
 
-The quickdraw-chat template measures its game's netcode with a bench of its
+The quickdraw-starter template measures its game's netcode with a bench of its
 own (its `docs/netcode-bench.md`, tier 1): one Node process runs the API
 with the game loop, a seeded TCP latency proxy per bot, and bots that run
 ports of the Godot client's prediction and interpolation and record every

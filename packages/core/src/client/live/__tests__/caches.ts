@@ -7,6 +7,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import type { QuickdrawConnection } from "../../connection";
 import type { StoreInternals } from "../../optimistic";
+import { bringOverlays } from "../../bringOverlays";
 import { storeOf } from "../../queryOverlays";
 import type { LiveKey } from "../host";
 import { liveDataOf } from "../liveData";
@@ -62,7 +63,7 @@ export function liveStoreCache(): TestCache {
     drop(key) {
       liveCacheOf(opened()).release(key);
     },
-    overlays: () => liveOverlaysOf(opened()),
+    overlays: () => liveOverlaysOf(opened()).open(bringOverlays),
   };
 }
 

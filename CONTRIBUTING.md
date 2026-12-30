@@ -32,7 +32,7 @@ bun run format:check
 Husky runs `format:check` before each commit and `typecheck` plus `lint`
 before each push. It does not run the tests, so run them yourself.
 
-CI also tries a change to the packages on the template, `quickdraw-chat`. When its
+CI also tries a change to the packages on the template, `quickdraw-starter`. When its
 `template` job fails, the change needs work in an app
 ([docs/releasing.md](docs/releasing.md#trying-a-change-on-the-template)).
 

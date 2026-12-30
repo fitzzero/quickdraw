@@ -33,9 +33,9 @@
 
 import { cacheSessionOf, type CacheSession } from "../cacheSession";
 import type { QuickdrawConnection } from "../connection";
-import { createOverlays, type StoreInternals } from "../optimistic";
 import { listenToFrames } from "./demux";
 import { createMemoryCache, type MemoryCache } from "./memoryCache";
+import { createOverlaySlot, type OverlaySlot } from "./overlaySlot";
 import { claimLive } from "./owner";
 import { createStores, followConnection, type LiveData } from "./stores";
 
@@ -48,7 +48,7 @@ export interface LiveStore extends LiveData {
 /** What a live store works over: its cache, the overlays of its mutations, and its cache's session. */
 interface Backing {
   readonly cache: MemoryCache;
-  readonly overlays: StoreInternals;
+  readonly overlays: OverlaySlot;
   readonly session: CacheSession;
 }
 
@@ -57,7 +57,7 @@ const backings = new WeakMap<LiveStore, Backing>();
 
 function createLiveStore(connection: QuickdrawConnection): LiveStore {
   const cache = createMemoryCache();
-  const overlays = createOverlays((key) => cache.get(key));
+  const overlays = createOverlaySlot((key) => cache.get(key));
   const live = createStores({ connection, cache, overlays });
   listenToFrames(connection.socket, live);
   // Made once `followConnection` listens to the socket, and the same one after.
@@ -121,7 +121,7 @@ export function liveCacheOf(store: LiveStore): MemoryCache {
 }
 
 /** The overlays of `store`: what its mutations open, and its holdings show. Not on `./client/core`. */
-export function liveOverlaysOf(store: LiveStore): StoreInternals {
+export function liveOverlaysOf(store: LiveStore): OverlaySlot {
   return backingOf(store).overlays;
 }
 

@@ -6,9 +6,10 @@ fullstack services: contracts (`defineContract`), services
 writes that drive live entities, collections and change topics, kits
 (read/write, search, sharing, admin, presence and streams, auth routes),
 Socket.IO, HTTP, MCP and in-process transports, and a typed React client over
-TanStack Query. The reference consumer is the `quickdraw-chat` template
-(sibling checkout at `../quickdraw-chat`), migrated to 5.0 on the release
-candidates.
+TanStack Query. The reference consumer is the template,
+`fitzzero/quickdraw-starter`, migrated to 5.0 on the release candidates. It was
+`quickdraw-chat` until 29 December 2026: the CHANGELOG, the RFCs and the source
+comments that cite its migration and review keep that name.
 
 ## Branches and design
 
@@ -76,16 +77,21 @@ dependency-free), `./server`, `./server/auth`, `./server/express`,
 the connection, calls, auth helpers, peer links and host mode, the live
 store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `./utils`; `./client` re-exports it), `./utils` (isomorphic:
-`createServerCaller`, cache keys, formatting), `./parser` (the JSON-only
-Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
+`createServerCaller`, cache keys, formatting), `./bundler` (`forPages`, for an
+app's build in Node: an esbuild plugin that gives each page only the client
+functions it uses), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
-shared chunks (`splitting`), plus the `quickdraw-docs` and `quickdraw-stats`
-bins (`src/cli/`).
+shared chunks (`splitting`), an entry for each file that `src/client/core.ts`
+names (so a bundler can split an app between them; no exports), plus the
+`quickdraw-docs` and `quickdraw-stats` bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
 `./client/core` reaches no React or TanStack Query in its code or its
 declarations (it also runs `scripts/client-core-smoke.mjs`, which calls a
 built server through it with both refused).
+`packages/core/scripts/page-size.mjs` bundles small pages with the built
+package and fails when one is over its limit or has another page's code; CI
+runs both.
 Tests sit next to sources (`*.test.ts(x)`) and are typechecked. Core's vitest
 config has five projects: `node` (`*.test.ts`), `client-core`
 (`test/client-core`, run with React and TanStack Query refused), `dom`
@@ -140,7 +146,7 @@ Husky hooks: pre-commit runs `bun run format:check`; pre-push runs
 `bun run typecheck && bun run lint`. Node 24 (`.nvmrc`, `engines`).
 CI (`.github/workflows/ci.yml`) runs the `quickdraw-skills link --check --strict`,
 `protocol:check` (in `packages/core`), lint, format:check, typecheck, build
-(plus the dist smoke test, publint and arethetypeswrong), test and a secret
+(plus the dist smoke test, the page size check, publint and arethetypeswrong), test and a secret
 scan on every pull request, whatever its base branch, and on pushes to `main`
 and `dev`. Two more jobs are path-gated on pull requests (a `*-changes` job
 decides; on pushes they always run, and a skipped one counts as passed): the
@@ -154,7 +160,7 @@ root `package.json` or `tsconfig.base.json`, or the workflow.
 
 A third one, the `template` job, tries a change to shipped source on an app, on
 pull requests and on pushes to `dev`: it installs the packed packages in a clone
-of `fitzzero/quickdraw-chat` (its `dev`), with the packed `quickdraw-codemod
+of `fitzzero/quickdraw-starter` (its `dev`), with the packed `quickdraw-codemod
 upgrade`, and runs the template's own checks. It
 fails when one of them passes with the base commit and not with the change,
 unless the change adds an entry under `### Behavior changes` or
@@ -191,10 +197,10 @@ that all quickdraw apps should get, put it in `packages/lint/oxlint.base.jsonc`
 (or a new rule in `packages/lint/plugin/`, with a test under
 `packages/lint/plugin/test/`), not in downstream repos.
 
-## Developing against quickdraw-chat
+## Developing against the template
 
-quickdraw-chat depends on the published npm version. For local iteration,
-point the sibling checkout at this repo temporarily (e.g. `bun link`, or for
+The template depends on the published npm version. For local iteration, point a
+clone of the template beside this repository at it temporarily (e.g. `bun link`, or for
 lint-config work just extend `../quickdraw/packages/lint/oxlint.base.jsonc`), but always
 verify + commit against a published version. To try the packages on it as CI does,
 from their tarballs and in a scratch clone, run `scripts/try-template.sh`

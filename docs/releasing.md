@@ -258,7 +258,7 @@ release has in it.
 CI tries every change to shipped source on an app before it merges. The
 `template` job of `.github/workflows/ci.yml` packs the four packages as npm
 would, installs them in a clone of the template (the public
-`fitzzero/quickdraw-chat`, its `dev`) and runs the template's own `check`,
+`fitzzero/quickdraw-starter`, its `dev`) and runs the template's own `check`,
 `knip`, `build` and `test`. It runs on pull requests and on pushes to `dev`. A
 change that reaches no package, to documents or tests for example, skips it.
 
@@ -305,7 +305,7 @@ manifests, lockfile and generated files, and commits there:
 
 ```bash
 work="$(mktemp -d)"
-git clone --depth 1 --branch dev https://github.com/fitzzero/quickdraw-chat.git "$work/template"
+git clone --depth 1 --branch dev https://github.com/fitzzero/quickdraw-starter.git "$work/template"
 bash scripts/pack-packages.sh . "$work/tarballs"
 bash scripts/try-template.sh "$work/template" "$work/tarballs"
 ```

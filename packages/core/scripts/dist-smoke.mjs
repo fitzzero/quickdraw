@@ -357,6 +357,7 @@ const expectations = {
     ],
     client: false,
   },
+  "./bundler": { symbols: ["forPages"], client: false },
   "./parser": { symbols: ["createJsonParser"], client: false },
   "./prisma": { symbols: ["trackPrisma", "storageOf", "findNestedWrites"], client: false },
   "./testing": {

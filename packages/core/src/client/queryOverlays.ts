@@ -11,7 +11,8 @@ import { createOverlays, type OverlayStore, type StoreInternals } from "./optimi
 import type { ScopeEvidence } from "./additions";
 
 // For the hooks that show overlays (`queryHooks.ts` holds lint's ten imports).
-export { NO_OVERLAYS, type OverlayView } from "./optimistic";
+export { NO_OVERLAYS } from "./noOverlays";
+export type { OverlayView } from "./optimistic";
 
 const stores = new WeakMap<QueryClient, StoreInternals>();
 

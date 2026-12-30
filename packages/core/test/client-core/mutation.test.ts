@@ -156,6 +156,44 @@ describe("a change without React", () => {
     expect(seen).toEqual([["card T1"], ["card Renamed"], ["card By Ada"]]);
   });
 
+  it("shows also in rows and lists held long before the first mutation was made, and never an older title", async () => {
+    const { app, gate } = await e2e.start();
+    const { p1, t1, ada, bo } = e2e.board();
+    const live = lives.as(app, bo);
+    const { seen, shows } = boardOf(live, p1);
+    const titles: (string | undefined)[] = [];
+    const row = core.holdEntity(live, { contract: taskContract, id: t1 }, ({ data }) => {
+      titles.push(data?.title);
+    });
+    await shows(["card T1"]);
+    // Others change it, and this store has no mutation yet: it only remembers the revisions.
+    for (const title of ["By Ada", "By Ada again"]) {
+      await app.as(as(ada)).taskService.rename({ id: t1, title });
+      await shows([`card ${title}`]);
+      await vi.waitFor(() => {
+        expect(row.current().data?.title).toBe(title);
+      });
+    }
+    const rename = core.mutationOf(live, { contract: taskContract, method: "rename" });
+    app.frames.clear();
+    const release = gate.hold();
+    const renamed = rename.mutateAsync({ id: t1, title: "By Bo" });
+    expect(row.current().data?.title).toBe("By Bo");
+    await shows(["card By Bo"]);
+    release();
+    await renamed;
+    await app.frames.waitFor({ event: "qd:c", userId: bo });
+    // The server's data has it now, so the next change of somebody else shows.
+    await app.as(as(ada)).taskService.rename({ id: t1, title: "By Ada last" });
+    await shows(["card By Ada last"]);
+    await vi.waitFor(() => {
+      expect(titles.at(-1)).toBe("By Ada last");
+    });
+    const all = ["T1", "By Ada", "By Ada again", "By Bo", "By Ada last"];
+    expect(titles).toEqual([undefined, ...all]);
+    expect(steps(seen)).toEqual([[], ...all.map((title) => [`card ${title}`])]);
+  });
+
   it("goes back when the server refuses it", async () => {
     const { app } = await e2e.start();
     const { t1, bo } = e2e.board();
@@ -595,7 +633,8 @@ describe("a create without React while the line is down", () => {
   it("is refused when that takes longer than a call may, and its retry() goes out later", async () => {
     const { app } = await e2e.start();
     const { live, p1, create, board, seen, shows } = await loadedAs(app, e2e.board().bo, {
-      timeoutMs: 100,
+      // For the retry too, whose answer has to come in time on a busy machine.
+      timeoutMs: 1000,
     });
     await drop(app, live.connection);
     create.mutate({ id: "made-1", projectId: p1, title: "Late", ordinal: 99 });

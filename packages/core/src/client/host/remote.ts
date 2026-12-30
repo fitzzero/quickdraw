@@ -4,8 +4,9 @@
 // or at the first link, and nothing else imports it, so with a bundler that
 // splits dynamic imports by module (rollup, rolldown, webpack) an app whose
 // server serves no peer links never downloads them (WebRTC, the relay, the
-// lag simulator). esbuild's code splitting keeps them at startup:
-// `./client` re-exports `createPeerLink`.
+// lag simulator). esbuild's code splitting keeps them at startup, because
+// `./client` re-exports `createPeerLink`, unless the app's build uses
+// `forPages.esbuild()` (`../../bundler/clientParts.ts`).
 //
 // React-free.
 
