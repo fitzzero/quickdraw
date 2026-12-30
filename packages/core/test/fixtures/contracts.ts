@@ -3,7 +3,16 @@
 // those tests run once with whole contracts, and once with what a page gets.
 
 import { z } from "zod";
-import { crud, defineContract, mutation, query, search, via } from "../../src/index";
+import {
+  admin,
+  crud,
+  defineContract,
+  mutation,
+  query,
+  search,
+  sharing,
+  via,
+} from "../../src/index";
 
 const id = z.object({ id: z.string() });
 const card = z.object({
@@ -187,4 +196,69 @@ export const gameContract = defineContract("gameService", {
       serve: "host",
     },
   },
+});
+
+/**
+ * Every fact that the client reads of a contract (`src/contract/facts.ts`), and every option that a page doesn't have. No
+ * server serves it: it's here so that a cut that takes one of them away is noticed (`src/contract/page/definers.test.ts`).
+ */
+export const everyFactContract = defineContract("everyFactService", {
+  describe: "Has all of it.",
+  entity,
+  projections: { card },
+  fields: { notes: "Admin" },
+  methods: {
+    best: query({ input: z.undefined(), output: "entity", watch: "service" }),
+    labels: query({ input: z.undefined(), output: z.number(), watch: { service: ["label"] } }),
+    count: query({
+      input: z.object({ projectId: z.string() }),
+      output: z.number(),
+      watch: { collection: "board", scope: (input) => input.projectId },
+    }),
+    rename: mutation({ input: id, output: "card", describe: "Renames one." }),
+    ...crud.contract({
+      entity,
+      create: { input: card, describe: "Makes one." },
+      reorder: { column: "ordinal" },
+    }),
+    ...sharing.contract({ mode: "acl" }),
+    ...admin.contract({ entity, expose: ["adminList", "adminMeta"] }),
+    ...search.contract({ entity, item: card, scope: "projectId", minLength: 3, fields: ["title"] }),
+  },
+  collections: {
+    board: {
+      describe: "The open tasks of a project.",
+      access: "Read",
+      scope: "projectId",
+      item: "card",
+      order: [["id", "asc"]],
+      where: { status: "open" },
+      index: ["assigneeId"],
+      views: { mine: (row, who) => row.assigneeId === who.userId },
+      limit: 25,
+      maxLimit: 75,
+    },
+  },
+  streams: {
+    world: {
+      describe: "The world.",
+      item: snapshotSchema,
+      scope: "worldId",
+      seed: 2,
+      volatile: true,
+      access: { room: (worldId) => worldRoom(worldId) },
+      serve: "host",
+    },
+  },
+  channels: {
+    move: {
+      describe: "A step.",
+      payload: moveSchema,
+      ratePerSecond: 20,
+      burst: 40,
+      requires: { room: (move) => worldRoom(move.worldId) },
+      serve: "host",
+    },
+  },
+  events: { over: { describe: "The end.", payload: id } },
 });

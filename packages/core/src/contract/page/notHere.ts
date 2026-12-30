@@ -6,10 +6,14 @@
 import { PAGE_VENDOR } from "./vendor";
 import { isAsked, tells } from "./words";
 
+const SENTENCE =
+  "Contract schemas are not sent to the browser; check browser values with a plain guard instead.";
+
+/** Whoever catches the error may go on with a wrong value, and never say so. The console always hears it. */
 const fail = (): never => {
-  throw new Error(
-    "Contract schemas are not sent to the browser; check browser values with a plain guard instead.",
-  );
+  // oxlint-disable-next-line no-console -- a page has no other place where somebody looks
+  console.error(SENTENCE);
+  throw new Error(SENTENCE);
 };
 
 const standard = /* @__PURE__ */ Object.freeze({
@@ -29,20 +33,33 @@ const isNothing = (name: string | symbol): name is symbol =>
  */
 type StandsFor = "zod" | "schema" | "fields";
 
+/** Whether only what isn't here knows if it has a member `name`, as for `"title" in task.shape`. */
+const isUnknown = (name: string | symbol, is: StandsFor): boolean =>
+  typeof name === "string" &&
+  (is === "fields" || isAsked(name) || tells(name, is) || (is === "schema" && name === "shape"));
+
 function standIn(is: StandsFor): unknown {
   return new Proxy(fail, {
-    has: (_, name) => name === "~standard",
+    has: (_, name) => (isUnknown(name, is) ? fail() : name === "~standard"),
+    // Undefined for all else: also for `name` and `length`, which the function behind this has
+    getOwnPropertyDescriptor: (_, name) => (isUnknown(name, is) ? fail() : undefined),
+    // Nobody would get it back. A library that gives zod's classes a method of its own goes on
+    set: () => is === "zod" || fail(),
     ownKeys: fail,
     apply: () => standIn("schema"),
     get: (_, name): unknown => {
       if (name === "~standard") {
         return standard;
       }
+      if (name === Symbol.toPrimitive) {
+        // Whoever only prints it isn't asking
+        return () => "[a schema that is not sent to the browser]";
+      }
       if (isNothing(name)) {
         return undefined;
       }
       if (is === "fields") {
-        return standIn("schema");
+        return name === "hasOwnProperty" ? fail : standIn("schema");
       }
       if (tells(name, is)) {
         return fail();
@@ -60,6 +77,9 @@ function standIn(is: StandsFor): unknown {
 
 /** Takes the place of zod, or of something that zod exports. Called, it's a schema. */
 export const notHere: unknown = /* @__PURE__ */ standIn("zod");
+
+/** Takes the place of a schema that nobody wrote into the page, such as the `input` of a kit's method. */
+export const noSchema: unknown = /* @__PURE__ */ standIn("schema");
 
 /** Takes the place of what zod exports to ask a schema, such as `parse` of `zod/mini`. */
 export const refuse: unknown = /* @__PURE__ */ new Proxy(fail, {

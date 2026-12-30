@@ -125,15 +125,22 @@ package with the contracts gets the second build above, and names it:
 ```
 
 The plugin reads the modules in the folder and never runs them. It takes out
-the schemas of zod and the options that no page reads. Functions, constants and
-whatever it doesn't know stay. A module elsewhere that makes a contract stays
+the schemas of zod and the options that only a server reads. In a page
+`describe`, `access` and `requires`, a channel's or an event's `payload` and a
+stream's `item` are `undefined`, and `fields` is empty, though their types say
+otherwise. (A channel or a stream that a player hosts keeps its `requires` or
+`access`.) Numbers such as `limit` and `ratePerSecond` stay, and so do
+functions, constants and whatever the plugin doesn't know. A module elsewhere that makes a contract stays
 whole, and the build names it. So does one that takes quickdraw-core with
 `import * as`. What Vite builds for a server keeps the whole contract, and so
 does a test in Vitest.
 
 In that build no schema of the folder works in a page. Whoever asks one gets an
+error, and the console has the same sentence, also when somebody catches the
 error: "Contract schemas are not sent to the browser; check browser values with
-a plain guard instead."
+a plain guard instead." One question still gets a wrong answer:
+`task.shape[key] !== undefined` is true for every key. (`key in task.shape`
+throws.)
 
 - A form writes a plain check, or takes its schema from a file outside the
   folder.
@@ -141,15 +148,30 @@ a plain guard instead."
   give it to the schema.
 - A page that hosts a room checks what the others send, so it needs the whole
   contract. Build that one without the plugin, and load it with `import()`.
+- A page that checks what another page sends over a peer link writes a plain
+  function beside the contract, as `isMove` in the README's
+  [Peer links](../README.md#peer-links).
 
 An app that writes nothing still sends its own schemas to a page, and they work
-there. Only the schemas that the kits make stay on the server in every app. With
+there. What the kits make stays on the server in every app: the `input` and
+`output` of their methods, also the `input` that the app wrote for `create`, and
+the methods' descriptions, also those that the app wrote
+(`get: { describe: "…" }`). To use a schema that `create` takes, a page imports
+that schema itself, and not `task.methods.create.input`. With
 esbuild, `import * as z from "zod"` in the place of `import { z } from "zod"`
 makes such a page 65 KB smaller.
 
 To hold a build to it, compare the two contracts in a test:
 `expect(factsOf(pages.task)).toEqual(factsOf(task))`, with `factsOf` from
-`@fitzzero/quickdraw-core/testing`.
+`@fitzzero/quickdraw-core/testing`. It can't see that a function of the contract
+asks a schema, such as a `watch.scope` that parses its input: that one says so in
+the console when it runs.
+
+Jest with `jest-environment-jsdom` takes the page's file of quickdraw-core, so a
+test there has no schemas of the kits, and one that defines a service fails. For
+the whole contract, write this into Jest's configuration:
+`testEnvironmentOptions: { customExportConditions: [""] }`. Jest in Node, and
+Vitest with jsdom, have it without a line.
 
 ## 3. The wire
 
