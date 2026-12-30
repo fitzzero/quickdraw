@@ -24,8 +24,8 @@ export function sameRow(one: unknown, other: unknown): boolean {
   );
 }
 
-/** The same field of a snapshot: a list of the same rows in order, a set of the same ids, or the same row or value. */
-function sameField(one: unknown, other: unknown): boolean {
+/** The same field, of a snapshot or a row: a list of the same rows in order, a set of the same ids, or the same row or value. */
+export function sameField(one: unknown, other: unknown): boolean {
   if (Array.isArray(one) && Array.isArray(other)) {
     return one.length === other.length && one.every((row, at) => sameRow(row, other[at]));
   }

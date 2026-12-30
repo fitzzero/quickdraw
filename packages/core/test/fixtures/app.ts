@@ -154,14 +154,15 @@ export function tick(ms = 0): Promise<void> {
 /**
  * What a test adds to the app: services of its own (callable through
  * `app.as(...)` untyped, since the app's type covers the fixture's), a
- * sink that sees every flush, a logger that sees its warnings, and
- * `strictWarnings`.
+ * sink that sees every flush, a logger that sees its warnings,
+ * `strictWarnings`, and a rate limit for its sockets.
  */
 export interface StartOptions {
   readonly services?: readonly AnyService[];
   readonly flushSink?: FlushSink;
   readonly logger?: Logger;
   readonly strictWarnings?: boolean;
+  readonly rateLimit?: { readonly windowMs: number; readonly maxRequests: number };
 }
 
 /** Boots the app on `harness`'s database; `records` are its completed calls, `reads` its storage reads. */
@@ -178,6 +179,7 @@ async function startApp(harness: Harness, options: StartOptions = {}) {
     ...(options.flushSink === undefined ? {} : { flushSink: options.flushSink }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.strictWarnings === undefined ? {} : { strictWarnings: options.strictWarnings }),
+    ...(options.rateLimit === undefined ? {} : { rateLimit: options.rateLimit }),
   });
   /** Runs `fn` on the tracked client in a unit of work, as a job does: its writes send frames. */
   const write = <T>(fn: (db: PrismaClient) => Promise<T>): Promise<T> =>
