@@ -174,7 +174,9 @@ function speakerOf(all: readonly WriteRecord[], taking: readonly Taking[]): Spea
   }
   const there = all.find(isNew) ?? all.find(({ op }) => op === "delete");
   if (there !== undefined) {
-    return { write: there, columns: [], signs: [], isEnough: true, isSilent: false };
+    // Whether a row is gone can be unclear, and then no column shows it either.
+    const isSilent = there.op === "delete";
+    return { write: there, columns: [], signs: [], isEnough: true, isSilent };
   }
   const speakers = all.map((write): Speaker => {
     const signs = signsOf(write);
@@ -311,9 +313,13 @@ function isSameNumber(now: unknown, value: unknown): boolean | undefined {
   return apart < 1 && !Number.isInteger(Number(given)) ? undefined : false;
 }
 
-/** Two texts. A column may fill one up with blanks, or have its own spelling, as one of UUIDs does. */
+/** A text without what a column may spell its own way: it may fill one up with blanks, or have UUIDs in small letters. */
+function plain(text: string): string {
+  return text.trimEnd().toLowerCase();
+}
+
+/** Two texts, of which a column may have spelled one its own way. */
 function isSameText(now: string, value: string): boolean | undefined {
-  const plain = (text: string): string => text.trimEnd().toLowerCase();
   return plain(now) === plain(value) ? undefined : false;
 }
 
@@ -447,6 +453,18 @@ function isAlike(row: StorageRow, key: StorageRow): boolean {
   return Object.entries(key).every(([column, value]) => isGiven(row[column], value) !== false);
 }
 
+/** The name of `key`, the same for every spelling of the texts in it. */
+function plainName(key: StorageRow): string | undefined {
+  return nameOfKey(
+    Object.fromEntries(
+      Object.entries(key).map(([column, value]) => [
+        column,
+        typeof value === "string" ? plain(value) : value,
+      ]),
+    ),
+  );
+}
+
 /** The rows a read has found, by the ids and names of the writes to them. */
 interface ReadRows {
   readonly found: ReadonlyMap<string, StorageRow>;
@@ -497,11 +515,16 @@ async function readRows(storage: Reads, asked: readonly Taking[]): Promise<ReadR
     rows.filter((row) => row.id !== undefined).map((row) => [String(row.id), row]),
   );
   const ambiguous = new Set<string>();
+  /** How many rows there are for a key, however they spell it. */
+  const spelled = new Map<string | undefined, number>();
   // Most often there is one kind of key, however many rows go by it.
   for (const kind of new Set(allKeys.map((key) => JSON.stringify(Object.keys(key))))) {
     const parts = JSON.parse(kind) as string[];
     for (const row of rows) {
-      const name = nameOfKey(pick(row, parts));
+      const key = pick(row, parts);
+      const name = nameOfKey(key);
+      const plainly = plainName(key);
+      spelled.set(plainly, (spelled.get(plainly) ?? 0) + 1);
       if (name !== undefined && found.has(name)) {
         ambiguous.add(name);
       } else if (name !== undefined) {
@@ -515,17 +538,23 @@ async function readRows(storage: Reads, asked: readonly Taking[]): Promise<ReadR
   }
   // A column may spell a key its own way: a UUID, a text without upper and lower case, or one of a
   // fixed length. Among several rows one may only look like it, so the database says which it finds.
+  // It may find more than the one that is spelled as the key is, and then none is the row for sure.
   const isOne = names.length === 1;
+  const isOpen = (name: string, key: StorageRow): boolean => {
+    if (found.has(name)) {
+      return (isOne ? rows.length : (spelled.get(plainName(key)) ?? 0)) > 1;
+    }
+    return isOne || rows.some((row) => isAlike(row, key));
+  };
   await Promise.all(
     named
-      .filter(({ name }) => !found.has(name) && !ambiguous.has(name))
-      .filter(({ key }) => isOne || rows.some((row) => isAlike(row, key)))
+      .filter(({ name, key }) => !ambiguous.has(name) && isOpen(name, key))
       .map(async ({ name, key }) => {
-        const some = isOne ? rows : await read([], [key]);
-        const [row, ...others] = isOne ? some.filter((one) => isAlike(one, key)) : some;
+        const [row, ...others] = isOne ? rows : await read([], [key]);
         if (row !== undefined && others.length === 0 && isAlike(row, key)) {
           found.set(name, row);
-        } else if (some.length > 0) {
+        } else if (row !== undefined) {
+          found.delete(name);
           ambiguous.add(name);
         }
       }),
