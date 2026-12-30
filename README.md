@@ -3177,8 +3177,10 @@ export const taskService = qd.defineService(task, {
   null one is each caller's own. The rows it names are read through that
   same filter, so a policy whose filter matches no row (a `resolver` without
   `where`) moves nothing below a service-wide grant, as its lists show
-  nothing. Moves run SERIALIZABLE: two at
-  once into one gap fail one of them with `CONFLICT` (try again).
+  nothing. Moves run SERIALIZABLE: of two at
+  once into one gap the database fails one, and the server makes that one
+  again by itself, with the caller's rights and the list read anew. It is
+  `CONFLICT` (try again) only when three tries in a row met another write.
 - The generated inputs carry JSON Schema, so the kit's methods are MCP tools
   too. For hand-written handlers, `./server` has `requireRow(row, message?)`
   (`NOT_FOUND` for a missing row) and `nextOrdinal(db, model, where)`.
@@ -3504,8 +3506,11 @@ export const projectService = qd.defineService(project, {
   writes nothing.
 - Each change reads and writes in one SERIALIZABLE transaction, so two
   changes to one row at once cannot lose one or both remove the last two
-  Admins: the database fails the second, which answers `CONFLICT` (try
-  again). The writes go through the tracked client, so the flush revokes
+  Admins: the database fails the second. It also fails a change when
+  something else stored the same row in the same moment. The server then makes
+  the change again by itself, from its beginning: a caller who lost their
+  level meanwhile is refused. It is `CONFLICT` (try again) only when three
+  tries in a row met another write. The writes go through the tracked client, so the flush revokes
   the live subscriptions of whoever lost access (`qd:revoked`) and sends
   the `via` collections over the table `added` and `removed`; the kit sends
   nothing itself. The by-name methods tell a row's owner whether an account
@@ -3521,6 +3526,15 @@ export const projectService = qd.defineService(project, {
   commits: a join that runs before the commit (a check that still sees the
   old list) puts the user back until they disconnect, and a change whose
   commit fails has still taken them out until their next connection.
+- **`onChange` can run more than once for one change**, up to three times:
+  when another write was in the way, the transaction is rolled back and
+  begins again, `onChange` with it. What it writes with its `db` is stored
+  once, with the change. What it does elsewhere is not taken back: a mail, a
+  push, a call to another service or a room event sent there can go out
+  twice, or for a change that is refused in the end. So write down with `db`
+  what is to be sent (a row that a job sends from), or send it in the method,
+  once the kit's handler has returned. `ctx.rooms.leave` there is fine: doing
+  it twice does no harm.
 
 ### Admin kit
 

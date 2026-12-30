@@ -112,7 +112,8 @@ export interface SharingBoard extends Board {
   readonly gus: string;
 }
 
-async function seed(prisma: PrismaClient): Promise<SharingBoard> {
+/** Writes the board above with the untracked client. */
+export async function seed(prisma: PrismaClient): Promise<SharingBoard> {
   const board = await seedBoard(prisma);
   const [fay, gus] = await Promise.all(
     ["Fay", "Gus"].map(async (name) => {
