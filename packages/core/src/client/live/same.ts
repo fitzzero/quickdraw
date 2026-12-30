@@ -24,13 +24,20 @@ export function sameRow(one: unknown, other: unknown): boolean {
   );
 }
 
-/** The same field of a snapshot: a list of the same rows in order, a set of the same ids, or the same row or value. */
+/** The same field of a snapshot: a list of the same rows in order, a set of the same ids, a map of the same rows by id, or the same row or value. */
 function sameField(one: unknown, other: unknown): boolean {
   if (Array.isArray(one) && Array.isArray(other)) {
     return one.length === other.length && one.every((row, at) => sameRow(row, other[at]));
   }
   if (one instanceof Set && other instanceof Set) {
     return one.size === other.size && [...one].every((id) => other.has(id));
+  }
+  // A Map has no fields: `sameRow` would take any two for the same.
+  if (one instanceof Map && other instanceof Map) {
+    return (
+      one.size === other.size &&
+      [...one].every(([id, row]) => other.has(id) && sameRow(row, other.get(id)))
+    );
   }
   return sameRow(one, other);
 }

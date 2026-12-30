@@ -1,6 +1,6 @@
 import { projectContract } from "@project/shared";
 import { task } from "../../../../../packages/shared/src/kits/search";
-import { db } from "../../db";
+import { db } from "@project/db";
 import { qd } from "../../quickdraw";
 
 // #region service

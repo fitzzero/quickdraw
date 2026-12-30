@@ -3,7 +3,7 @@
 import { defineContract, mutation } from "@fitzzero/quickdraw-core";
 import { taskSchema } from "@project/shared";
 import { z } from "zod";
-import type { db as client } from "../../db";
+import type { db as client } from "@project/db";
 import { qd } from "../../quickdraw";
 
 const draft = defineContract("draftService", {

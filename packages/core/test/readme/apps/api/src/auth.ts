@@ -1,8 +1,7 @@
-// The app's sessions, token check and grants, for the README's server examples.
+// What a server that is put together by hand needs of its sign-in, for the
+// README's examples of `createServer` and of the MCP registry.
 
-import type { AccessLevel } from "@fitzzero/quickdraw-core";
 import { bearerAuth, createMemorySessionStore } from "@fitzzero/quickdraw-core/server/auth";
-import { db } from "./db";
 import type { AppPrincipal } from "./quickdraw";
 
 /** Signs the session JWTs: one secret for the auth routes and `socketAuth`, 32 characters or more. */
@@ -22,12 +21,3 @@ export const verifySession = bearerAuth({
   jwtSecret,
   loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "agent" }),
 });
-
-/** A user's service-wide grants, as stored in `User.serviceAccess`. */
-export async function loadGrants(userId: string): Promise<Record<string, AccessLevel>> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { serviceAccess: true } });
-  const stored: unknown = user?.serviceAccess;
-  return typeof stored === "object" && stored !== null
-    ? (stored as Record<string, AccessLevel>)
-    : {};
-}

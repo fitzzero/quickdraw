@@ -4,13 +4,13 @@
 // passes `prismaSessions(db.session)` (`./sessions.ts`).
 
 import type { AuthProfile } from "@fitzzero/quickdraw-core/server/auth";
+import { db } from "@project/db";
 import express, { type Express } from "express";
-import { loadGrants, sessions } from "../auth";
-import { db } from "../db";
+import { sessions } from "../auth";
 import { qd, type AppPrincipal } from "../quickdraw";
 import { projectService } from "../services/project";
 import { taskService } from "../services/task";
-import { listSeededUsers, upsertUser } from "./users";
+import { listSeededUsers, loadGrants, upsertUser } from "./users";
 
 const env = {
   CLIENT_URL: process.env.CLIENT_URL ?? "http://localhost:3000",
@@ -63,10 +63,10 @@ app.use(
         clientId: env.DISCORD_CLIENT_ID,
         clientSecret: env.DISCORD_CLIENT_SECRET,
       }),
-      mock({ listUsers: listSeededUsers }),
+      mock({ listUsers: () => listSeededUsers(db) }),
     ],
     // 4.x's callback tail: find or create the user (and its account row); null refuses
-    onLogin: (profile) => upsertUser(profile),
+    onLogin: (profile) => upsertUser(db, profile),
     allowedOrigins,
     publicUrl: env.API_URL,
     // the web app's pages: /auth/callback signed in, /auth/login?error=state|denied|failed
@@ -96,7 +96,7 @@ export const server = qd.createServer({
       // only when NODE_ENV is development or test: socketAuth refuses it otherwise
       devCredentials: env.ENABLE_DEV_CREDENTIALS === "true" ? devUser : undefined,
     }),
-    loadServiceAccess: (userId) => loadGrants(userId),
+    loadServiceAccess: (userId) => loadGrants(db, userId),
     serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
 });
@@ -115,7 +115,7 @@ app.post("/auth/discord/activity", express.json(), (req, res) => {
       res.status(422).json({ error: "VALIDATION", message: "Send the Activity's code" });
       return;
     }
-    const userId = await upsertUser(await activityProfile(code));
+    const userId = await upsertUser(db, await activityProfile(code));
     if (userId === null) {
       res.status(401).json({ error: "UNAUTHENTICATED", message: "Sign-in refused" });
       return;

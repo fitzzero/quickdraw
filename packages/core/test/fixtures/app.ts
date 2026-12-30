@@ -138,7 +138,8 @@ export interface E2EBoard extends Board {
   readonly p3: string;
 }
 
-async function seed(prisma: PrismaClient): Promise<E2EBoard> {
+/** Writes the board of this file's head comment, with an untracked client. */
+export async function seed(prisma: PrismaClient): Promise<E2EBoard> {
   const board = await seedBoard(prisma);
   const p3 = await prisma.project.create({ data: { name: "P3", ownerId: board.ada } });
   return { ...board, p3: p3.id };
@@ -166,7 +167,10 @@ export interface StartOptions {
 }
 
 /** Boots the app on `harness`'s database; `records` are its completed calls, `reads` its storage reads. */
-async function startApp(harness: Harness, options: StartOptions = {}) {
+export async function startApp(
+  harness: Pick<Harness, "db" | "storage">,
+  options: StartOptions = {},
+) {
   const gate = createGate();
   const records: CallRecord[] = [];
   const { storage, reads } = recordingStorage(harness.storage);

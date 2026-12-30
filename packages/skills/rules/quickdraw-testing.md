@@ -48,6 +48,13 @@ await app.frames.waitFor({ event: "qd:e", userId: bo.userId });
 await app.close();
 ```
 
+- An app that `defineApp` made is tested as it is:
+  `testServer(app, { database })`, from the same door, is `createTestApp` with its
+  services, grants and `server` options, strict, and without its limits.
+  `database` is what `testDatabase` gives. For a test over HTTP, or in a browser,
+  `await app.build({ database })` gives the whole server with the app's `routes`,
+  and the test listens itself (`server.httpServer.listen(0)`). Never put a server
+  together by hand for a test.
 - `createTestApp` takes `createServer`'s options plus `strictWarnings`. A
   socket acts as the principal it connects as, the rate limiter is off, and
   the server listens on a free port of 127.0.0.1 (`app.url`).
@@ -78,16 +85,15 @@ await app.close();
 - Each app runs the services' `onStart` before `createTestApp` resolves, and
   `app.close()` ends what they opened: a test opens and stores nothing by hand.
   A service that cannot start rejects `createTestApp`, which names it.
-- `db` is the tracked client over a test database, made exactly as in
-  production (`trackPrisma(new PrismaClient({ adapter }))`). The
-  `./testing/prisma` helpers give each worker a database:
-  `createPrismaTestGlobalSetup`, `workerDatabaseUrl` and `resetDatabase`
-  (PostgreSQL, or PGlite when no `TEST_DATABASE_URL` is set; each worker
-  boots its PGlite with `openPgliteFromTemplate`, which works under jsdom).
-  Wrap the PGlite adapter in `withSavepoints`
-  (`new PrismaClient({ adapter: withSavepoints(new PrismaPGlite(pglite)) })`),
-  or a nested `tx.$transaction(...)` is refused there while it passes on
-  PostgreSQL.
+- `db` is the tracked client over a test database. `testDatabase` from
+  `./testing/prisma` makes it, with the function that `openDatabase` takes:
+  `testDatabase((options) => new PrismaClient(options), { migrations, name })`
+  gives `db`, `prisma` (untracked), `setup` (vitest's `globalSetup`: it migrates
+  once for each run) and `eachTest({ beforeAll, beforeEach, afterAll })` for the
+  set-up file. Each worker has a database of its own, empty before each test:
+  PostgreSQL with `TEST_DATABASE_URL`, else PGlite, also under jsdom.
+- `reset()` empties the database that `open()` or `use()` gave it and no other.
+  Never call `resetDatabase` on a client that may be on `DATABASE_URL`.
 - Seed rows with the untracked client (`prisma`), or inside `qd.run` (before
   the app starts too, when its writes reach no one): a tracked write outside
   any unit of work flushes on its own with an `ambient-write` warning.
@@ -126,7 +132,7 @@ every cell once and let each change fail until someone accepts it:
 const report = await snapshotAccessMatrix(app, {
   principals: (seeded) => ({ owner: seeded.ada, member: seeded.bo, stranger: seeded.ed }),
   reset: async () => {
-    await resetDatabase(prisma); // from @fitzzero/quickdraw-core/testing/prisma
+    await reset(); // testDatabase's, or resetDatabase(prisma) from ./testing/prisma
     return await seed(); // the app's seed: users, a project, a task in it and one outside it
   },
   rows: (seeded) => ({

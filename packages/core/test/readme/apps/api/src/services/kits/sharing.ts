@@ -1,5 +1,5 @@
 import { project } from "../../../../../packages/shared/src/kits/sharing";
-import { db } from "../../db";
+import { db } from "@project/db";
 import { qd } from "../../quickdraw";
 import { removeFromBoard } from "./rooms";
 

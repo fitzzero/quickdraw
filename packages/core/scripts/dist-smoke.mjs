@@ -60,10 +60,19 @@
 // - the built OpenTelemetry bridge (`./server/otel`) records a completion
 //   record's metrics and span, runs a built dispatcher's call inside its span
 //   (`tracing`), ships in that entry only, and no other entry imports
-//   `@opentelemetry/api`;
+//   `@opentelemetry/api` (`./server/app` does once traces are on);
+// - the built app (`./server/app`) is the only entry that imports Express, loads
+//   the packages for traces and the MCP bridge only once they are wanted, and
+//   serves an app that `defineApp` made: its own route, its sign-in and a call;
+//   `./testing`'s `testServer` runs the same app, and neither its code nor its
+//   declarations name Express;
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
+// - the built line to PostgreSQL (`./prisma/postgres`) is the only entry that
+//   loads `pg` and `@prisma/adapter-pg` with itself (`./testing/prisma` loads
+//   them, and `pglite-prisma-adapter`, only once a database opens), opens
+//   nothing before it is used, and tracks with `./prisma`'s own code;
 // - the built client test helpers (`./testing/client`) carry no "use client"
 //   (while `dist/client/index.js` still opens with it), load Testing Library
 //   only lazily, import no jsdom and no server code, and the built mock
@@ -98,6 +107,8 @@ const expectations = {
   ".": {
     symbols: [
       "QUICKDRAW_VERSION",
+      "ACCESS_LEVELS",
+      "isAccessLevel",
       "consoleLogger",
       "validate",
       "isStandardSchema",
@@ -208,6 +219,21 @@ const expectations = {
     ],
     client: false,
   },
+  "./server/app": {
+    symbols: [
+      "defineApp",
+      "startMcp",
+      "createServerLogger",
+      "validateRequest",
+      "rawBodyOf",
+      "allowedOriginsFromEnv",
+      "apiUrl",
+      "defaultServiceAccess",
+      "isDevelopmentEnv",
+      "jwtSecretFromEnv",
+    ],
+    client: false,
+  },
   "./server/auth": {
     symbols: [
       "createJWT",
@@ -305,6 +331,7 @@ const expectations = {
       "call",
       "callData",
       "callMethod",
+      "whyOf",
       "isNotModified",
       "isUnknownOutcome",
       "shouldRetry",
@@ -328,6 +355,7 @@ const expectations = {
       "liveStoreOf",
       "holdCollection",
       "holdEntity",
+      "holdEntities",
       "holdQuery",
       "holdStream",
       "holdJoin",
@@ -366,10 +394,15 @@ const expectations = {
   },
   "./bundler": { symbols: ["forPages"], client: false },
   "./parser": { symbols: ["createJsonParser"], client: false },
-  "./prisma": { symbols: ["trackPrisma", "storageOf", "findNestedWrites"], client: false },
+  "./prisma": {
+    symbols: ["trackPrisma", "storageOf", "findNestedWrites", "isUnknownOutcome", "isTaken"],
+    client: false,
+  },
+  "./prisma/postgres": { symbols: ["openDatabase"], client: false },
   "./testing": {
     symbols: [
       "createTestApp",
+      "testServer",
       "emitWithAck",
       "waitForEvent",
       "createRecordingSink",
@@ -390,6 +423,7 @@ const expectations = {
       "createPrismaTestGlobalSetup",
       "openPgliteFromTemplate",
       "resetDatabase",
+      "testDatabase",
       "withSavepoints",
     ],
     client: false,
@@ -1331,7 +1365,11 @@ for (const [source, outputs] of emittedIn) {
     assert.deepEqual(outputs, ["server/otel.js"], `${source} must ship in ./server/otel only`);
   }
 }
-for (const exportPath of exportPaths.filter((path) => path !== "./server/otel")) {
+// ./server/app loads them once traces are on, which has a check of its own below.
+const withoutTraces = exportPaths.filter(
+  (path) => path !== "./server/otel" && path !== "./server/app",
+);
+for (const exportPath of withoutTraces) {
   const otelImports = importGraph(exportPath).externals.filter((imported) =>
     imported.endsWith(" imports @opentelemetry/api"),
   );
@@ -1553,6 +1591,118 @@ function staticGraph(entryFile) {
   }
   return { files, externals, dynamic };
 }
+
+// The built line to PostgreSQL: whoever imports another entry needs neither
+// `pg` nor Prisma's adapters, and the entry itself needs no DATABASE_URL.
+const DRIVERS = ["pg", "@prisma/adapter-pg", "pglite-prisma-adapter", "@electric-sql/pglite"];
+const driversOf = (exportPath) => {
+  const { externals } = staticGraph(join(packageDir, pkg.exports[exportPath].import));
+  return DRIVERS.filter((driver) => externals.includes(driver));
+};
+for (const exportPath of exportPaths) {
+  const expected = exportPath === "./prisma/postgres" ? ["pg", "@prisma/adapter-pg"] : [];
+  assert.deepEqual(driversOf(exportPath), expected, `${exportPath} loads other database drivers`);
+}
+const { openDatabase } = await import(`${pkg.name}/prisma/postgres`);
+let clientsMade = 0;
+const line = openDatabase(
+  (options) => {
+    clientsMade += 1;
+    assert.ok(options.adapter);
+    const client = { $extends: () => client };
+    return client;
+  },
+  { url: "postgresql://nobody@127.0.0.1:1/none" },
+);
+assert.equal(line.problem({}), null);
+assert.match(line.problem({ DB_POOL_MAX: "none" }), /^DB_POOL_MAX has to be a whole number/);
+assert.equal(clientsMade, 0, "openDatabase must open nothing before the first use");
+assert.equal(typeof line.prisma.$extends, "function");
+assert.equal(clientsMade, 1);
+await line.close();
+console.log(
+  `ok ${pkg.name}/prisma/postgres alone loads pg and Prisma's adapter, and opens with the first use`,
+);
+
+// The built app: the one entry that loads Express with itself. What only some
+// apps want, it loads once they do. And one that is as small as can be runs,
+// on the server of `build` and on `testServer`'s.
+for (const exportPath of exportPaths) {
+  const { externals } = staticGraph(join(packageDir, pkg.exports[exportPath].import));
+  assert.equal(
+    externals.includes("express"),
+    exportPath === "./server/app",
+    `./server/app and no other entry imports express: ${exportPath}`,
+  );
+}
+const appGraph = staticGraph(join(packageDir, pkg.exports["./server/app"].import));
+const FOR_TRACES = /^@opentelemetry\/|^@prisma\//;
+assert.deepEqual(
+  appGraph.externals.filter((imported) => FOR_TRACES.test(imported)),
+  [],
+  "./server/app must load what traces need only once they are on",
+);
+for (const lazy of ["server/mcp/index.js", "server/otel.js"]) {
+  const file = join(distDir, lazy);
+  assert.ok(!appGraph.files.has(file), `./server/app must not load ${lazy} with itself`);
+  assert.ok(appGraph.dynamic.includes(file), `./server/app must load ${lazy} once it is wanted`);
+}
+assert.deepEqual(
+  importGraph("./testing", { types: true }).externals.filter((line) => line.endsWith(" express")),
+  [],
+  "the declarations of ./testing must not import express",
+);
+const { defineApp } = await import(`${pkg.name}/server/app`);
+const { createMemorySessionStore: createSessions } = await import(`${pkg.name}/server/auth`);
+const smallDatabase = { db: undefined, close: () => Promise.resolve() };
+const smallApp = defineApp(app, {
+  name: "smoke",
+  version: "1.2.3",
+  database: smallDatabase,
+  services: [echoService],
+  signIn: () => ({
+    with: ["demo"],
+    sessions: createSessions(),
+    onLogin: () => null,
+    grants: () => ({}),
+    demoUsers: () => Promise.resolve([]),
+  }),
+  routes: (express) => express.get("/own", (_req, res) => res.json("the app's")),
+  logger: quiet,
+});
+const builtEnv = process.env.NODE_ENV;
+// The sign-in wants a secret anywhere but in development and in tests.
+process.env.NODE_ENV = "test";
+const builtApp = await smallApp.build({ database: smallDatabase });
+await new Promise((resolveListen) => {
+  builtApp.server.httpServer.listen(0, "127.0.0.1", resolveListen);
+});
+const builtUrl = `http://127.0.0.1:${builtApp.server.httpServer.address().port}`;
+const jsonOf = async (path, init) => (await fetch(`${builtUrl}${path}`, init)).json();
+assert.equal((await jsonOf("/api")).version, "1.2.3");
+assert.equal(await jsonOf("/own"), "the app's");
+assert.deepEqual(await jsonOf("/auth/providers"), { providers: [] });
+assert.deepEqual(
+  await jsonOf("/qd/echoService/say", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify("over HTTP"),
+  }),
+  { ok: true, d: "OVER HTTP" },
+);
+await builtApp.close();
+const testedApp = await testing.testServer(smallApp, { database: smallDatabase });
+assert.equal(await testedApp.as(null).echoService.say("in process"), "IN PROCESS");
+await testedApp.close();
+if (builtEnv === undefined) {
+  delete process.env.NODE_ENV;
+} else {
+  process.env.NODE_ENV = builtEnv;
+}
+console.log(
+  `ok ${pkg.name}/server/app alone loads Express, and serves the app that defineApp made, as ./testing's testServer does`,
+);
+
 const authGraph = staticGraph(join(packageDir, pkg.exports["./server/auth"].import));
 assert.deepEqual(
   authGraph.externals.filter((imported) => ["express", "express-rate-limit"].includes(imported)),

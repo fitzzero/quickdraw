@@ -1,6 +1,7 @@
 // The root export as a page gets it (the "browser" condition in package.json): the same names as `index.ts`, whose types it
 // has. A contract is made without its checks there, and the kits bring no schema of theirs (`contract/page/definers.ts`).
 export { QUICKDRAW_VERSION } from "./version";
+export { ACCESS_LEVELS, isAccessLevel } from "./contract/access";
 export { consoleLogger, createConsoleLogger } from "./contract/logger";
 export {
   hasJsonSchema,

@@ -456,6 +456,153 @@ users on those nodes are missing from presence until they are replaced.
   updates do not reach them. Until the subscription is back, presence reads
   and counts on that node hold its own users and sockets only.
 
+## When the database goes silent
+
+A database that is down refuses a query at once. But a line to it can also go
+dead without anybody saying so, for example when a proxy in between drops it.
+With a pool of an app's own, a request then waits for ever, or somebody hears
+that something is stored, and it never was. `openDatabase` from
+`@fitzzero/quickdraw-core/prisma/postgres` rules both out: a query fails after
+its limit, and new connections work as soon as the database does, without a
+restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
+
+| What happened                                    | What the app's code gets                                    | `isUnknownOutcome(error)` |
+| ------------------------------------------------ | ----------------------------------------------------------- | ------------------------- |
+| No answer within the limit, to a query or COMMIT | `QuickdrawError("TIMEOUT", "The database gave no answer")`  | `true`                    |
+| The line broke while a write or a COMMIT waited  | the same                                                    | `true`                    |
+| The line broke while a read waited               | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
+| There was no connection, so nothing was sent     | an error, often `No connection to the database: …`          | `false`                   |
+| The database said no                             | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
+
+The `cause` of a `TIMEOUT` is the error it came from: Prisma's, which names the
+call, or after a COMMIT what `pg` said. The log always has what `pg` said.
+
+**A write that says `TIMEOUT` may be stored all the same.** Look before you do
+it again, or before you say that it failed. `isUnknownOutcome` from
+`@fitzzero/quickdraw-core/prisma` tells, as the client's function of that name
+does in a page. A create that carries an id the page made fails `CONFLICT` the
+second time, and isn't there twice.
+
+A statement counts as a read when it begins with `SELECT`. So a raw `SELECT`
+that calls a function which writes says nothing of `TIMEOUT` when its line
+breaks: write `/* writes */ SELECT ...` there.
+
+### Settings
+
+An option of `openDatabase` goes before its variable.
+
+| Variable              | Option      | Default                       | What it is                                                         |
+| --------------------- | ----------- | ----------------------------- | ------------------------------------------------------------------ |
+| `DATABASE_URL`        | `url`       | none                          | The database's address, read when it first opens                   |
+| `DB_QUERY_TIMEOUT_MS` | `limitMs`   | `20000`                       | How long one query may take, from `1000` to `3600000` milliseconds |
+| `DB_POOL_MAX`         | `max`       | `20`                          | The most connections of one process                                |
+| `DB_POOL_MIN`         | `min`       | `5`, or `DB_POOL_MAX` if less | How many stay open without work                                    |
+|                       | `connectMs` | `10000`                       | How long a request waits for a connection, in milliseconds         |
+
+Ask `problem()` before the server listens: it says what is wrong with them as a
+sentence, or `null`. Otherwise the first query says it. `pg` would take a limit
+that it can't read for no limit.
+
+- **The limit has to fit the app's longest query.** A transaction with
+  `timeout: 20_000` can need all of that for one query. A caller hears `TIMEOUT`
+  after 30 seconds by default, so more helps nobody who waits. A transaction
+  whose query and ROLLBACK both get no answer takes twice the limit.
+- **With less, a slow query fails too,** also when the database is well. A
+  transaction that rests for longer than the limit is ended by the database.
+- **It needs PostgreSQL 12, `pg` 8.21, `@prisma/client` 7.8 and
+  `@prisma/adapter-pg` 7, or newer.** An older client refuses
+  `queryPlanCacheMaxSize`, one of the options that it is made with.
+  An older PostgreSQL doesn't know `tcp_user_timeout`, and then there is no
+  connection at all. An older `pg` is refused with a sentence, and so are two
+  copies of `pg`, one for the app and one for the adapter.
+- **Behind a pooler in transaction mode,** such as PgBouncer, the settings below
+  land on a connection that others get next, and a query of the app may run on
+  one without them. Then rows can stay locked after a silence. Set the limit for
+  the role there: `ALTER ROLE app SET idle_in_transaction_session_timeout = '20s'`.
+- **The log says why there was no answer,** on stderr, once a minute for each
+  reason: `[PG] The database gave no answer: Query read timeout` after a silence,
+  or what broke the line. `NODE_ENV=development` adds Prisma's warnings, and
+  `PRISMA_LOG_QUERIES=true` each statement there.
+- **A script calls `close()` in the end,** or it doesn't end: some connections
+  stay open. Migrations have no limit, because Prisma's own program runs them.
+
+### Why `query_timeout` alone loses data
+
+When a query and the ROLLBACK after it both get no answer, Prisma's adapter
+gives the connection back without an error, and its transaction is still open.
+The next write lands in there, its caller hears that it's stored, and nobody
+ever commits it. So these belong together, and a pool of an app's own needs all
+of them:
+
+- **A connection that comes back with something open is ended**
+  (`getTransactionStatus()` isn't `"I"`).
+- **`idle_in_transaction_session_timeout`:** the database doesn't hear that a
+  line is dead, and would keep the rows locked that the transaction has written.
+- **`tcp_keepalives_*` and `tcp_user_timeout`, for the database's side.** It
+  keeps a dead connection for two hours otherwise, and has no room for new ones
+  after a few silences. With them it lets go after a minute of one that rests.
+  One that works on something, or waits for a lock, notices later. A proxy that
+  answers for the dead side hides it from the database: `idle_session_timeout`
+  helps there (PostgreSQL 14), or `pg_terminate_backend`.
+- **`statement_timeout`, a moment after our own limit.** The database stops a
+  query that we have given up, or each new try would add one more. It has to come
+  second: its own word is an error like any other, after which a page asks the
+  same slow read once more. Not alone, since in a silence its word doesn't arrive.
+- **The other connections that have rested since then go too.** Each would cost
+  another request its time. Their sockets are destroyed, since a goodbye never
+  gets an answer.
+
+## The settings of an app
+
+What an app of `defineApp`'s (README, "An app in one file") reads from its
+environment. It looks at all of them as it starts, and says everything that is
+wrong at once, a line for each: `<what is wrong> — refusing to start`. Then it ends
+with 1.
+
+"Elsewhere" is any `NODE_ENV` but `development` and `test`: `production`, `staging`,
+and none at all.
+
+| Setting                                                                                    | What it is                                                                                                                                               | The server doesn't start                                                                                                              |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `NODE_ENV`                                                                                 | `development` and `test` have what makes a developer's life easy: fallbacks for some of these, and the sign-ins for development                          |                                                                                                                                       |
+| `DATABASE_URL`                                                                             | The database's address                                                                                                                                   | without it, elsewhere                                                                                                                 |
+| `DB_QUERY_TIMEOUT_MS`, `DB_POOL_MAX`, `DB_POOL_MIN`                                        | The line to it (above)                                                                                                                                   | when `problem()` of the database has a sentence                                                                                       |
+| `JWT_SECRET`                                                                               | Signs the sessions. A fixed one stands in for it in development and in tests                                                                             | without it, elsewhere; with fewer than 32 characters                                                                                  |
+| `ENCRYPTION_KEY`                                                                           | Encrypts what the sign-in providers hand out, where an app stores it (`encrypt`)                                                                         | without it, elsewhere; when it isn't 64 hexadecimal digits                                                                            |
+| `CLIENT_URL`                                                                               | The web app's address: where a sign-in returns, and the first page that may ask. Default: `http://localhost:3000`                                        | without it, elsewhere; when it's no web address                                                                                       |
+| `EXTRA_ALLOWED_ORIGINS`                                                                    | The web app's other addresses, with commas between them. In development and in tests any port of localhost may ask too                                   | when one of them is no web address                                                                                                    |
+| `API_URL`                                                                                  | The server's public address: Google and the others send people back there. Default: `http://localhost:<port>`                                            | without it, elsewhere, and in development too when a web app is on another machine; when it's no web address                          |
+| `BACKEND_PORT`, else `PORT`                                                                | The port. Default: 4000                                                                                                                                  | when it's no number from 0 to 65535                                                                                                   |
+| `SERVER_IP`                                                                                | What the log calls this machine when it says where the server runs. Default: `localhost`                                                                 |                                                                                                                                       |
+| `TRUST_PROXY`                                                                              | How many proxies stand in front, `0` or `false` for none ("Behind a proxy", below). Default: 1 in production and behind an `https:` `API_URL`, else none | when it's no number, and with `true` most of all: anybody could then name an address of their own and walk past every limit           |
+| `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, the same with `DISCORD_` and with `GITHUB_` | The keys of a sign-in that the app names. One without them isn't offered                                                                                 | when one of the two is missing; when all of them are and the app has no other way to sign in. `"demo"` is no way to sign in elsewhere |
+| `SERVICE_DEFAULT_ACCESS`                                                                   | What everybody who signs in may do: `taskService:Read,labelService:Read`. An app's `grants` begin with it (`defaultServiceAccess()`)                     | when it gives more than `Read`, elsewhere                                                                                             |
+| `ENABLE_MOCK_OAUTH`                                                                        | `true`: the sign-in `"demo"`, as anybody it shows                                                                                                        | with it, elsewhere                                                                                                                    |
+| `ENABLE_DEV_CREDENTIALS`                                                                   | `true`: a socket is whom it says by a user id alone (`signIn.devCredentials`)                                                                            | with it, elsewhere                                                                                                                    |
+| `COOKIE_DOMAIN`                                                                            | The domain whose hosts share the session's cookie. Default: this host alone                                                                              |                                                                                                                                       |
+| `LOG_LEVEL`                                                                                | `debug`, `info`, `warn` or `error`: the lowest that `createServerLogger()` writes. Default: `info`, and `warn` in `startMcp`                             |                                                                                                                                       |
+| `BUILD_VERSION`                                                                            | What `/api`, the traces and an agent say that runs here. A deploy sets it to its commit                                                                  |                                                                                                                                       |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`                                                              | Where the traces go. Without it there are none                                                                                                           | when it's no `http:` or `https:` address; when a package that traces need isn't installed                                             |
+| `OTEL_TRACES_SAMPLER_ARG`                                                                  | The share of traces to keep. Default: all of them in development and in tests, a tenth elsewhere                                                         | when it's no number from 0 to 1, once there are traces                                                                                |
+| `OTEL_SERVICE_NAME`                                                                        | What the app is called in its traces. Default: its `name`                                                                                                |                                                                                                                                       |
+| `DOTENV_CONFIG_PATH`                                                                       | The one file with settings, in the place of `envFiles`                                                                                                   |                                                                                                                                       |
+| `MCP_USER_ID`                                                                              | The person an agent acts for (`startMcp`). Without it nobody                                                                                             |                                                                                                                                       |
+| the app's own                                                                              |                                                                                                                                                          | when one of its `problems` has a sentence                                                                                             |
+
+- **Node reads the files with settings** (`envFiles`), and what is set already stays.
+  It ends a value at the next quotation mark, also behind a backslash: `"a \" b"`
+  is `a \`, where `dotenv` has `a \" b`. Quote such a value with the other kind,
+  `'a " b'`.
+- **`startMcp` asks less,** since no page is connected to it: `SERVICE_DEFAULT_ACCESS`,
+  and the database's. Its `LOG_LEVEL` comes from the environment alone, and never from
+  a file, which means the server's.
+- **Whoever reads a setting as a module is loaded reads it before the files.** Read
+  it in a function, as `apiUrl()`, `jwtSecretFromEnv()` and the others from
+  `@fitzzero/quickdraw-core/server/app` do.
+- **The end has to fit into what the platform gives.** Cloud Run ends a process ten
+  seconds after `SIGTERM`. `server: { shutdownTimeoutMs: 6_000 }` limits what the
+  services and the server take, and the last traces take up to three more.
+
 ## Cloud Run
 
 - **WebSocket only, or session affinity.** Connect clients with
@@ -480,7 +627,8 @@ users on those nodes are missing from presence until they are replaced.
   `onFlush: otelOnFlush({ meter })` (README, "Observability"; collection
   reads and live updates never reach `onCall`): a node whose event loop
   stalls delays every node's access changes.
-- **Shutdown.** On `SIGTERM`, `await server.close()`, then close the Valkey
+- **Shutdown.** An app of `defineApp`'s ends by itself, in the right order. By hand:
+  on `SIGTERM`, `await server.close()`, then close the Valkey
   clients (`redis.cleanup()`). What the services hold in memory comes first:
   `close()` calls the functions their `onStart` gave back, and waits for them.
   Cloud Run ends the process ten seconds after `SIGTERM`, whatever still runs,
@@ -495,7 +643,9 @@ users on those nodes are missing from presence until they are replaced.
 
 A hosted development or staging instance behind a TLS tunnel or a load
 balancer is behind a proxy as much as production is (the template's QA,
-findings F9.3 and F10.4). Three settings follow the proxy, not `NODE_ENV`:
+findings F9.3 and F10.4). Three settings follow the proxy, not `NODE_ENV`. An app
+of `defineApp`'s has them from `TRUST_PROXY` and `API_URL` ("The settings of an
+app"):
 
 - **`trust proxy`.** Express reads the client's address from
   `X-Forwarded-For` only when told to trust the proxy, and the rate
@@ -522,7 +672,9 @@ Number(process.env.TRUST_PROXY ?? 0))`, with `TRUST_PROXY=1` behind one.
 
 What every deployed process needs, whatever its size (the 5.1 audit's
 CLIENT-8 and TRANSPORT-2). Each item is a default an app inherits or a
-setting no default can make for it.
+setting no default can make for it. An app of `defineApp`'s has CORS, the limits
+for its callers and the log right by itself, and doesn't start when one of the
+first four is wrong.
 
 - **`NODE_ENV=production`** on every deployed process, staging included. It
   turns off the development warnings and the console logger's `debug`, makes
@@ -536,6 +688,8 @@ setting no default can make for it.
   warning when it mounts, and an error when it is switched on under another
   `NODE_ENV`; `socketAuth` throws at startup when given `devCredentials`
   under another `NODE_ENV`.
+- **The database's line has a limit.** Open it with `openDatabase`, and refuse to
+  start when its `problem()` has a sentence ("When the database goes silent").
 - **`JWT_SECRET`**: at least 32 random characters (the auth routes refuse a
   shorter one), from the platform's secret store, one per deployment.
   Rotating it signs everyone out.

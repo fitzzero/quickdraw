@@ -6,7 +6,9 @@
       "@fitzzero/quickdraw-core/client": ["../../src/client/index.ts"],
       "@fitzzero/quickdraw-core/client/core": ["../../src/client/core.ts"],
       "@fitzzero/quickdraw-core/prisma": ["../../src/prisma/index.ts"],
+      "@fitzzero/quickdraw-core/prisma/postgres": ["../../src/prisma/postgres/index.ts"],
       "@fitzzero/quickdraw-core/server": ["../../src/server/index.ts"],
+      "@fitzzero/quickdraw-core/server/app": ["../../src/server/app/index.ts"],
       "@fitzzero/quickdraw-core/server/auth": ["../../src/server/auth/index.ts"],
       "@fitzzero/quickdraw-core/server/express": ["../../src/server/express/index.ts"],
       "@fitzzero/quickdraw-core/server/mcp": ["../../src/server/mcp/index.ts"],
@@ -17,9 +19,10 @@
       "@fitzzero/quickdraw-core/testing/prisma": ["../../src/testing/prisma.ts"],
       "@fitzzero/quickdraw-core/utils": ["../../src/utils/index.ts"],
       "@project/db": ["./packages/db/src/index.ts"],
+      "@project/db/testing": ["./packages/db/src/testing.ts"],
       "@project/shared": ["./packages/shared/src/index.ts"]
     }
   },
   "include": ["./**/*"],
-  "exclude": []
+  "exclude": ["./packages/db/prisma"]
 }

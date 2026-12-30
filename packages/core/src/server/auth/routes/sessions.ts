@@ -42,6 +42,13 @@ export interface SessionStore {
   get(sessionId: string): MaybePromise<AuthSession | null | undefined>;
   revoke(sessionId: string): MaybePromise<unknown>;
   revokeAll(userId: string): MaybePromise<unknown>;
+  /**
+   * Deletes the sessions that are over at `now`, and answers how many. Nobody
+   * gets in with one of them, but without this they stay for ever. An app of
+   * `defineApp`'s asks for it as it starts and once an hour. A store may leave
+   * it out.
+   */
+  deleteExpired?(now: Date): MaybePromise<number>;
 }
 
 /** The in-memory store: a synchronous {@link SessionStore}, plus a count for tests. */
@@ -50,6 +57,7 @@ export interface MemorySessionStore extends SessionStore {
   get(sessionId: string): AuthSession | null;
   revoke(sessionId: string): void;
   revokeAll(userId: string): void;
+  deleteExpired(now: Date): number;
   /** How many sessions it holds, expired ones included until the next `create` drops them. */
   readonly size: number;
 }
@@ -61,16 +69,18 @@ export interface MemorySessionStore extends SessionStore {
  */
 export function createMemorySessionStore(): MemorySessionStore {
   const sessions = new Map<string, AuthSession>();
-  const dropExpired = (now: number): void => {
+  const deleteExpired = (now: Date): number => {
+    const before = sessions.size;
     for (const [id, session] of sessions) {
-      if (session.expiresAt.getTime() <= now) {
+      if (session.expiresAt.getTime() <= now.getTime()) {
         sessions.delete(id);
       }
     }
+    return before - sessions.size;
   };
   return {
     create(userId, meta) {
-      dropExpired(Date.now());
+      deleteExpired(new Date());
       const session = Object.freeze({ id: randomUUID(), userId, expiresAt: meta.expiresAt });
       sessions.set(session.id, session);
       return session;
@@ -86,6 +96,7 @@ export function createMemorySessionStore(): MemorySessionStore {
         }
       }
     },
+    deleteExpired,
     get size() {
       return sessions.size;
     },

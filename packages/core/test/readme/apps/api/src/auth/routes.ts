@@ -1,12 +1,11 @@
 // The README's auth routes kit example.
 
+import { db } from "@project/db";
 import express, { type Express } from "express";
-import { loadGrants } from "../auth";
-import { db } from "../db";
 import { qd, type AppPrincipal } from "../quickdraw";
 import { projectService } from "../services/project";
 import { taskService } from "../services/task";
-import { createGuestUser, listSeededUsers, upsertUser } from "./users";
+import { createGuestUser, listSeededUsers, loadGrants, upsertUser } from "./users";
 
 /** The app's settings, read once at startup. */
 function setting(name: string): string {
@@ -64,14 +63,14 @@ app.use(
       github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
-      mock({ listUsers: listSeededUsers }),
-      guest({ createUser: (input) => createGuestUser(input) }),
+      mock({ listUsers: () => listSeededUsers(db) }),
+      guest({ createUser: (input) => createGuestUser(db, input) }),
     ],
     sessions,
     // 32 characters or more
     jwtSecret: env.JWT_SECRET,
     // the user's id, or null to refuse
-    onLogin: (profile) => upsertUser(profile),
+    onLogin: (profile) => upsertUser(db, profile),
     allowedOrigins,
     // redirect URIs: {publicUrl}/auth/{provider}/callback
     publicUrl: env.API_URL,
@@ -94,7 +93,7 @@ export const server = qd.createServer({
       allowedOrigins,
       loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
     }),
-    loadServiceAccess: (userId) => loadGrants(userId),
+    loadServiceAccess: (userId) => loadGrants(db, userId),
   },
   // the HTTP transport has no limit of its own
   http: { rateLimit: createCallLimiter() },

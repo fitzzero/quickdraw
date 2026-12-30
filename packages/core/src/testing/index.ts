@@ -10,6 +10,7 @@ export {
   type TestCallerOptions,
   type TestConnection,
 } from "./createTestApp";
+export { testServer, type TestServerOptions } from "./testServer";
 export {
   eventFrames,
   streamFrames,

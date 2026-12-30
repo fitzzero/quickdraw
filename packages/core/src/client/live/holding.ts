@@ -2,7 +2,8 @@
 // 12.5): a row, a collection scope, a stream feed or a query, shown as the
 // hooks show it, with the overlays of the store's own optimistic mutations
 // (`../mutationOf.ts`), and told to a listener as it changes
-// (`holdCollection.ts`, `holdEntity.ts`, `holdStream.ts`, `holdQuery.ts`).
+// (`holdCollection.ts`, `holdEntity.ts`, `holdEntities.ts`, `holdStream.ts`,
+// `holdQuery.ts`).
 // The types of what is shown are here for both. A holding holds what it shows
 // in the store until `release`, which lets go of it (the store unsubscribes a
 // tick after its last holding ends) and calls the listener no more.
@@ -147,6 +148,20 @@ export interface EntitySnapshot<Row> {
 
 /** A row a script holds. */
 export interface EntityHolding<Row> extends Holding<EntitySnapshot<Row>>, Refreshable {}
+
+/** What is shown of several rows, by `holdEntities` and `useEntities` alike. */
+export interface EntitiesSnapshot<Row> {
+  /** One entry per id, in the order of `ids`: the row, or `undefined` while loading, once removed, or after an error. */
+  readonly data: readonly (Row | undefined)[];
+  /** The rows shown, by id. */
+  readonly byId: ReadonlyMap<string, Row>;
+  /** True while any of the rows waits for its first answer. */
+  readonly isLoading: boolean;
+  /** The first error among the rows, or `null`. */
+  readonly error: QuickdrawError | null;
+  /** Each failed row's error, by id. */
+  readonly errors: ReadonlyMap<string, QuickdrawError>;
+}
 
 /** What `holdQuery` shows of a query. */
 export interface QuerySnapshot<Output> {

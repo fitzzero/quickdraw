@@ -1684,7 +1684,9 @@ import type { SessionStore } from "@fitzzero/quickdraw-core/server/auth";
 interface SessionTable {
   create(args: { data: SessionMeta & { userId: string } }): Promise<AuthSession>;
   findUnique(args: { where: { id: string } }): Promise<AuthSession | null>;
-  deleteMany(args: { where: { id: string } | { userId: string } }): Promise<unknown>;
+  deleteMany(args: {
+    where: { id: string } | { userId: string } | { expiresAt: { lte: Date } };
+  }): Promise<{ count: number }>;
 }
 
 export function prismaSessions(sessions: SessionTable): SessionStore {
@@ -1693,6 +1695,8 @@ export function prismaSessions(sessions: SessionTable): SessionStore {
     get: (id) => sessions.findUnique({ where: { id } }),
     revoke: (id) => sessions.deleteMany({ where: { id } }),
     revokeAll: (userId) => sessions.deleteMany({ where: { userId } }),
+    deleteExpired: async (now) =>
+      (await sessions.deleteMany({ where: { expiresAt: { lte: now } } })).count,
   };
 }
 ```
@@ -1811,10 +1815,10 @@ app.use(
         clientId: env.DISCORD_CLIENT_ID,
         clientSecret: env.DISCORD_CLIENT_SECRET,
       }),
-      mock({ listUsers: listSeededUsers }),
+      mock({ listUsers: () => listSeededUsers(db) }),
     ],
     // 4.x's callback tail: find or create the user (and its account row); null refuses
-    onLogin: (profile) => upsertUser(profile),
+    onLogin: (profile) => upsertUser(db, profile),
     allowedOrigins,
     publicUrl: env.API_URL,
     // the web app's pages: /auth/callback signed in, /auth/login?error=state|denied|failed
@@ -1844,7 +1848,7 @@ export const server = qd.createServer({
       // only when NODE_ENV is development or test: socketAuth refuses it otherwise
       devCredentials: env.ENABLE_DEV_CREDENTIALS === "true" ? devUser : undefined,
     }),
-    loadServiceAccess: (userId) => loadGrants(userId),
+    loadServiceAccess: (userId) => loadGrants(db, userId),
     serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
 });
@@ -1876,7 +1880,7 @@ app.post("/auth/discord/activity", express.json(), (req, res) => {
       res.status(422).json({ error: "VALIDATION", message: "Send the Activity's code" });
       return;
     }
-    const userId = await upsertUser(await activityProfile(code));
+    const userId = await upsertUser(db, await activityProfile(code));
     if (userId === null) {
       res.status(401).json({ error: "UNAUTHENTICATED", message: "Sign-in refused" });
       return;

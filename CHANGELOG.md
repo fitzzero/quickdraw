@@ -4,6 +4,83 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Client
+
+- **Several rows at once, without React.**
+  `holdEntities(live, { contract, ids }, listener)` on `./client/core` shows what
+  `useEntities` returns: the rows in the order of the ids, `byId`, and each row's
+  error. `hold(ids)` holds others from then on, and asks only for who is new. An
+  app that kept a `Map` of `holdEntity` for people's names can delete it.
+- **`whyOf(error)`** says in a sentence for a person why something went wrong, by
+  the call's code, or with the text of the contract's schema for a wrong input.
+  After an answer that never came it says to look first, because trying again may
+  make two of it. `whyOf(error, { CONFLICT: "Somebody else was quicker." })` has an
+  app's own words, and `editsOf` takes it as `why`.
+- **`ACCESS_LEVELS` and `isAccessLevel`** leave through `@fitzzero/quickdraw-core`,
+  so no app writes the four levels down again. `z.enum(ACCESS_LEVELS)` knows them.
+
+### Server
+
+- **`isTaken(error)`** on `./prisma` says that a write failed because another row has
+  that value already, also when another service's method met it. Nobody looks for
+  `P2002` by hand any more.
+- **One file says what a server is: its name, its data, its services and how one
+  signs in.** `defineApp(qd, { name, database, services, signIn })` from the new
+  `@fitzzero/quickdraw-core/server/app` gives an app, and `await app.start()` runs
+  it. What every app had by hand comes with the package: files with settings, every
+  setting checked and everything wrong said at once (also that nobody could sign in,
+  where `"demo"` counts only in development and in tests), headers, CORS, limits, the
+  sign-in's routes, `/health`, the answer for errors, traces, sessions that are
+  over, a port that opens once every service has started, and an end in the right
+  order. What only one app has stands beside that: `routes`, `problems`,
+  `allowedOrigins`, `server`, `mcp`, `logger`. `app.build({ database })` is the same
+  server without the process, for tests. An app of its own `index.ts` goes on as it
+  is; one that moves needs no `helmet`, `cors`, `cookie-parser`, `dotenv` or
+  `winston` any more. The README's "An app in one file" has all of it, and
+  `docs/deploying.md` the settings in one table.
+- **`await startMcp(() => import("./app.js"))`** serves the same app to an agent. It
+  takes stdout from everybody before the app is loaded, so an app may write what it
+  likes. `mcp` in `defineApp` says what an agent doesn't get, and which tools the app
+  adds.
+- **`createServerLogger()`** writes JSON lines with Google's `severity` in production
+  and readable ones elsewhere. An error among an entry's fields becomes its name,
+  text, code and stack, where `winston` writes `{}`. One in the place of the fields,
+  as in `logger.error("Failed", error)`, is written the same way. No line throws: one
+  that can't be written has its text, and says why in `unwritten`. `quickdraw-stats`
+  reads both.
+- **`validateRequest(schema, req.body, res)` and `rawBodyOf(req)`,** for an app's own
+  routes: the first answers 400 with what is wrong with each field, the second has
+  the bytes that a webhook has signed.
+- **A session store may delete what is over:** `deleteExpired(now)`, which an app of
+  `defineApp`'s calls as it starts and once an hour. `createMemorySessionStore()` has
+  it.
+- **The line to PostgreSQL comes with the package.**
+  `openDatabase((options) => new PrismaClient(options))` from the new
+  `@fitzzero/quickdraw-core/prisma/postgres` gives `db` (tracked), `prisma`
+  (untracked), `close` and `problem`. No query waits for ever when the database
+  goes silent, and nothing that was called stored gets lost with a connection that
+  was dead or had something open. An app that has the template's `client.ts` and
+  `answers.ts` can delete them. It needs `pg` 8.21,
+  `@prisma/client` 7.8 and `@prisma/adapter-pg` 7.
+  `docs/deploying.md`, "When the database goes silent", has the settings and what
+  each kind of error means.
+- **`isUnknownOutcome(error)`** on `./prisma` says that nobody knows whether a
+  write is stored, as the client's function of that name does in a page.
+
+### Testing
+
+- **`testServer(app, { database })`** on `./testing` runs an app that `defineApp` made
+  over a test's own database: `createTestApp` with the app's services, grants and
+  `server` options, strict about development warnings.
+- **A test database in one call.** `testDatabase` on `./testing/prisma` takes the
+  same function and the migrations' folder, and gives `db`, `prisma`, `setup` for
+  vitest's `globalSetup` and `eachTest` for the set-up file. Each worker has a
+  database of its own, empty before each test: PostgreSQL with
+  `TEST_DATABASE_URL`, else PGlite. Its `reset` never opens `DATABASE_URL`. The
+  pieces it is made of are there as before.
+
 ## [5.5.1] - 2026-12-30
 
 ### Client

@@ -86,9 +86,15 @@ export const taskService = qd.defineService(task, {
   `kinds: ["user", "agent", "runner"]` with
   `defaultKinds: ["user", "agent"]`: every new service stays closed to
   runners, and only the runner's own service declares `kinds: ["runner"]`
-  (quickdraw-access.md). `db` is
-  `trackPrisma(new PrismaClient({ adapter }))` from
-  `@fitzzero/quickdraw-core/prisma`, applied as the last extension.
+  (quickdraw-access.md). `db` comes
+  from `openDatabase((options) => new PrismaClient(options))`
+  (`@fitzzero/quickdraw-core/prisma/postgres`), never from a pool of the app's
+  own: with `query_timeout` alone, writes get lost without a word when the
+  database goes silent. Another database, or a client with extensions, takes
+  `trackPrisma(client)` from `@fitzzero/quickdraw-core/prisma`, applied last.
+- A write that fails with `TIMEOUT` may be stored: `isUnknownOutcome(error)`
+  from `@fitzzero/quickdraw-core/prisma` says so. Look before writing it again,
+  and give a create an id that the page makes when twice would be too much.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
   quickdraw-access.md), `timeoutMs`, `slowMs`, and for queries `share`
@@ -129,6 +135,8 @@ export const taskService = qd.defineService(task, {
   `CONFLICT`, `VALIDATION`, `FORBIDDEN`, and so on. Anything else thrown
   reaches the caller as `INTERNAL`, except Prisma's unique violation
   (`CONFLICT`) and missing row (`NOT_FOUND`, as from `findUniqueOrThrow`).
+  To answer something else for a value that is taken, ask `isTaken(error)` from
+  `@fitzzero/quickdraw-core/prisma`, never for `P2002` by hand.
 - To use another service's method, call it through `ctx.services`, by
   service name: `await ctx.services.projectService.get({ id })`. It runs as
   the same principal with transport `"internal"`, checks that method's
@@ -140,6 +148,55 @@ export const taskService = qd.defineService(task, {
   too, so in an MCP call the method it reaches sees the token's fields. Its
   `ctx.transport` is `"internal"`: tell a token's call apart by `ctx.mcp`,
   never by `ctx.transport === "mcp"`.
+
+## The server is one file
+
+`apps/api/src/app.ts` says what the server is, and `index.ts` is
+`await app.start()`:
+
+```ts
+import { defineApp } from "@fitzzero/quickdraw-core/server/app";
+import * as database from "@project/db"; // what openDatabase gives
+
+export const app = defineApp(qd, {
+  name: "acme-books",
+  database,
+  services,
+  signIn, // ({ db, prisma }: typeof database): SignIn<AppTypes> => ({ with, sessions, onLogin, grants, … })
+  routes: (express, { keys }) => {
+    express.post("/webhooks/payments", takePayment);
+  },
+});
+```
+
+- Never write by hand what it brings: reading and checking settings, headers
+  (`helmet`), CORS, `trust proxy`, JSON, `/health`, the sign-in's routes, rate
+  limits, the answer for errors, traces, `ready` before `listen`, signals and the
+  order in which it all ends. `docs/deploying.md`, "The settings of an app", has
+  each setting. Do not add `helmet`, `cors`, `cookie-parser`, `dotenv` or `winston`.
+- What only this app has goes into its own word: `routes` (its addresses; an async
+  handler hands its error to `next`), `problems` (a sentence for each of its
+  settings that is wrong), `allowedOrigins` (a host's previews), `server` (whatever
+  else `createServer` takes, such as `peers: true`), `mcp`, `logger`.
+- `signIn`, `routes` and the tools of `mcp` get the database handed in. Use that one
+  and no import, so a test never reaches for the app's own.
+- `grants` answers what a user may do in each service. Begin with
+  `defaultServiceAccess()`, or the operator's `SERVICE_DEFAULT_ACCESS` does nothing.
+  An app whose principal has more than `userId` and `kind` gives `loadPrincipal`.
+- Read a setting in a function and never as a module is loaded: `start` reads
+  `envFiles` after that. `apiUrl()`, `jwtSecretFromEnv()`, `allowedOriginsFromEnv()`,
+  `isDevelopmentEnv()` and `defaultServiceAccess()` come from the same door.
+- What a service holds in memory it opens in `onStart` and never in `routes`.
+- Log with `createServerLogger()` and hand it in as `logger`. Put the error itself
+  among the fields: `logger.error("The mail didn't go out", { userId, error })`.
+- A webhook checks its signature over `rawBodyOf(req)`, and a route of the app's own
+  its input with `validateRequest(schema, req.body, res)`.
+- An agent's server is `await startMcp(() => import("./app.js"))` in `mcp.ts`. Keep
+  the function: what the app's modules write as they load would break the protocol.
+  `mcp: { without, exclude, tools }` says what an agent gets. Make each tool with the
+  `tool` that `tools` is handed, which types its `arguments`.
+- Only an app that needs another order of all this, or no Express, calls
+  `qd.createServer` itself.
 
 ## REST routes call the services
 
@@ -252,7 +309,8 @@ Both refuse rather than guess:
   through `prepare` or `onWrite`, or the app's own profile method) sets
   `emailVerified: false` in the same write, unless that write verifies the
   new address.
-- Boot refuses to start whenever `NODE_ENV` is neither `"development"` nor
+- `defineApp` does the rest of this by itself. Where `createServer` is called by
+  hand, boot refuses to start whenever `NODE_ENV` is neither `"development"` nor
   `"test"` (an unset `NODE_ENV` or `"staging"` is strict, never lenient)
   and any of these holds: `ENABLE_MOCK_OAUTH` or `ENABLE_DEV_CREDENTIALS`
   is on, `JWT_SECRET` is missing or a fallback, `API_URL` is missing while

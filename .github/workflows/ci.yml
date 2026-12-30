@@ -162,9 +162,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Postgres for the tracked client's real-PostgreSQL suites,
-    # packages/core/src/prisma/postgres.test.ts and the QD_PG_URL case of
-    # src/testing/prisma.test.ts, which skip without QD_PG_URL. Each creates
-    # and drops a database of its own on this server (the service's user is a
+    # packages/core/src/prisma/postgres.test.ts and postgres/silent.test.ts,
+    # and the QD_PG_URL cases of src/testing/prisma.test.ts and
+    # testDatabase.test.ts, which skip without QD_PG_URL. Each creates
+    # databases of its own on this server (the service's user is a
     # superuser); every other suite runs on PGlite. turbo.json lists QD_PG_URL
     # and DATABASE_URL in the test task's `env`, without which turbo's strict
     # env mode would hide them from vitest.
