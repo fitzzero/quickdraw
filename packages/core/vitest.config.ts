@@ -21,10 +21,9 @@ import { contractsOfPages } from "./test/fixtures/pagePlugin";
 // The README's example app (test/readme) is typechecked as a whole; its
 // component tests (`test/readme/apps/web/**/*.test.tsx`, which hold the
 // README's `renderWithQuickdraw` example) also run, in the `readme` project:
-// under jsdom, with the app's own test setup (a PGlite template migrated
-// once, a database per worker, the jsdom shims) and its imports resolved as
-// test/readme/tsconfig.json maps them, `@project/db` to the app's test
-// database. Its other tests (the services', with budgets) are typechecked only.
+// under jsdom, with the app's own test setup (`testDatabase`: migrated once, a
+// database per worker; the jsdom shims) and its imports resolved as
+// test/readme/tsconfig.json maps them. Its other tests (the services', with budgets) are typechecked only.
 //
 // With QD_CLUSTER=1 (`bun run test:cluster`), and only then, two more
 // projects run instead: `cluster` (node) and `cluster-dom` (jsdom). They run
@@ -66,7 +65,7 @@ function clusterProject(
 /** A file of this package, as an absolute path. */
 const local = (path: string): string => fileURLToPath(new URL(path, import.meta.url));
 
-/** The README app's imports, as test/readme/tsconfig.json maps them, but its db package: its test database. */
+/** The README app's imports, as test/readme/tsconfig.json maps them; of its db package only the test database runs. */
 const README_ALIASES = [
   ["@fitzzero/quickdraw-core", "./src/index.ts"],
   ["@fitzzero/quickdraw-core/client", "./src/client/index.ts"],
@@ -79,7 +78,7 @@ const README_ALIASES = [
   ["@fitzzero/quickdraw-core/testing/mock", "./src/testing/mock.ts"],
   ["@fitzzero/quickdraw-core/testing/prisma", "./src/testing/prisma.ts"],
   ["@fitzzero/quickdraw-core/utils", "./src/utils/index.ts"],
-  ["@project/db", "./test/readme/packages/db/src/testing.ts"],
+  ["@project/db/testing", "./test/readme/packages/db/src/testing.ts"],
   ["@project/shared", "./test/readme/packages/shared/src/index.ts"],
 ].map(([name, path]) => ({
   find: new RegExp(`^${(name ?? "").replaceAll("/", "\\/")}$`),

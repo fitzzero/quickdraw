@@ -7,10 +7,8 @@ import {
   expectBudget,
   snapshotAccessMatrix,
 } from "@fitzzero/quickdraw-core/testing";
-import { resetDatabase } from "@fitzzero/quickdraw-core/testing/prisma";
-import { prisma } from "@project/db";
+import { reset, testDb as db, testPrisma as prisma } from "@project/db/testing";
 import { beforeEach, expect, it } from "vitest";
-import { db } from "../db";
 import type { AppPrincipal } from "../quickdraw";
 import { taskService as assigningService } from "./examples/handlers";
 import { projectService } from "./project";
@@ -99,7 +97,7 @@ it("pins who may call what, for every method, subscribe and scope", async () => 
   const report = await snapshotAccessMatrix(app, {
     principals: { owner: ada, member: bo, stranger: ed },
     reset: async () => {
-      await resetDatabase(prisma); // at the start, and after each write access let through
+      await reset(); // at the start, and after each write access let through
       return await seed();
     },
     rows: (board) => ({ projectService: board.projectId, taskService: board.taskId }),

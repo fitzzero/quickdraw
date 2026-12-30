@@ -31,6 +31,8 @@ const named = {
   "bundler/index": "src/bundler/index.ts",
   parser: "src/protocol/parser.ts",
   "prisma/index": "src/prisma/index.ts",
+  // The only one that imports `pg` and Prisma's adapter (dist-smoke checks it).
+  "prisma/postgres": "src/prisma/postgres/index.ts",
   "testing/index": "src/testing/index.ts",
   "testing/prisma": "src/testing/prisma.ts",
   "testing/client": "src/testing/client.tsx",
@@ -63,7 +65,8 @@ export default defineConfig({
     ...untyped,
   },
   format: ["esm"],
-  // Only what an app can import: each entry more takes memory, and a pod builds with a heap of 2.2 GB.
+  // Only what an app can import: each entry more takes memory. All of them need more than the 2.2 GB that Node
+  // gives itself on a computer with less than 16, so the scripts in package.json say how much it may take.
   dts: { entry: named },
   sourcemap: true,
   clean: true,

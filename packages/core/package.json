@@ -79,6 +79,10 @@
       "types": "./dist/prisma/index.d.ts",
       "import": "./dist/prisma/index.js"
     },
+    "./prisma/postgres": {
+      "types": "./dist/prisma/postgres.d.ts",
+      "import": "./dist/prisma/postgres.js"
+    },
     "./testing": {
       "types": "./dist/testing/index.d.ts",
       "import": "./dist/testing/index.js"
@@ -101,8 +105,8 @@
     "access": "public"
   },
   "scripts": {
-    "build": "tsup && cp scripts/page.d.ts dist/page.d.ts",
-    "dev": "tsup --watch",
+    "build": "NODE_OPTIONS=--max-old-space-size=3072 tsup && cp scripts/page.d.ts dist/page.d.ts",
+    "dev": "NODE_OPTIONS=--max-old-space-size=3072 tsup --watch",
     "typecheck": "tsgo --noEmit && tsgo --noEmit -p test/readme",
     "lint": "oxlint -c ../../.oxlintrc.json src test",
     "test": "vitest run",
@@ -161,6 +165,7 @@
   "peerDependencies": {
     "@electric-sql/pglite": "^0.3.16 || ^0.4.0 || ^0.5.0",
     "@opentelemetry/api": "^1.7.0",
+    "@prisma/adapter-pg": "^7.0.0",
     "@prisma/client": "^7.0.0",
     "@socket.io/redis-adapter": "^8.0.0",
     "@tanstack/react-query": "^5.20.0",
@@ -168,6 +173,7 @@
     "express": "^4.18.0 || ^5.0.0",
     "express-rate-limit": "^8.0.0",
     "pg": "^8.13.0",
+    "pglite-prisma-adapter": "^0.7.2",
     "react": "^19.0.0",
     "redis": "^4.6.0 || ^5.0.0 || ^6.0.0",
     "socket.io": "^4.8.0",
@@ -179,6 +185,9 @@
       "optional": true
     },
     "@opentelemetry/api": {
+      "optional": true
+    },
+    "@prisma/adapter-pg": {
       "optional": true
     },
     "@prisma/client": {
@@ -200,6 +209,9 @@
       "optional": true
     },
     "pg": {
+      "optional": true
+    },
+    "pglite-prisma-adapter": {
       "optional": true
     },
     "react": {
