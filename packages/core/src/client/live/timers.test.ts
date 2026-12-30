@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineContract } from "../../contract/defineContract";
 import { mutation } from "../../contract/methods";
+import { bringOverlays } from "../bringOverlays";
 import { mutationOf } from "../mutationOf";
 import { CACHES } from "./__tests__/caches";
 import { fakeConnection } from "./__tests__/fakeSocket";
@@ -150,7 +151,8 @@ describe("a live store's mutations", () => {
     });
     fake.answer("qd:call", 0, { ok: true, d: { id: "m1", v: 2 } });
     await edited;
-    const shown = () => liveOverlaysOf(live).applyOverlay("chatService", { id: "m1", v: 1 });
+    const shown = () =>
+      liveOverlaysOf(live).open(bringOverlays).applyOverlay("chatService", { id: "m1", v: 1 });
     expect(shown()).toEqual({ id: "m1", v: 2 });
     // The edit is done, and waits 10 s at most for the server's data to have it.
     expect(vi.getTimerCount()).toBe(1);

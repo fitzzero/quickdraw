@@ -77,16 +77,21 @@ dependency-free), `./server`, `./server/auth`, `./server/express`,
 the connection, calls, auth helpers, peer links and host mode, the live
 store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `./utils`; `./client` re-exports it), `./utils` (isomorphic:
-`createServerCaller`, cache keys, formatting), `./parser` (the JSON-only
-Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
+`createServerCaller`, cache keys, formatting), `./bundler` (`forPages`, for an
+app's build in Node: an esbuild plugin that gives each page only the client
+functions it uses), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
-shared chunks (`splitting`), plus the `quickdraw-docs` and `quickdraw-stats`
-bins (`src/cli/`).
+shared chunks (`splitting`), an entry for each file that `src/client/core.ts`
+names (so a bundler can split an app between them; no exports), plus the
+`quickdraw-docs` and `quickdraw-stats` bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
 `./client/core` reaches no React or TanStack Query in its code or its
 declarations (it also runs `scripts/client-core-smoke.mjs`, which calls a
 built server through it with both refused).
+`packages/core/scripts/page-size.mjs` bundles small pages with the built
+package and fails when one is over its limit or has another page's code; CI
+runs both.
 Tests sit next to sources (`*.test.ts(x)`) and are typechecked. Core's vitest
 config has five projects: `node` (`*.test.ts`), `client-core`
 (`test/client-core`, run with React and TanStack Query refused), `dom`
@@ -141,7 +146,7 @@ Husky hooks: pre-commit runs `bun run format:check`; pre-push runs
 `bun run typecheck && bun run lint`. Node 24 (`.nvmrc`, `engines`).
 CI (`.github/workflows/ci.yml`) runs the `quickdraw-skills link --check --strict`,
 `protocol:check` (in `packages/core`), lint, format:check, typecheck, build
-(plus the dist smoke test, publint and arethetypeswrong), test and a secret
+(plus the dist smoke test, the page size check, publint and arethetypeswrong), test and a secret
 scan on every pull request, whatever its base branch, and on pushes to `main`
 and `dev`. Two more jobs are path-gated on pull requests (a `*-changes` job
 decides; on pushes they always run, and a skipped one counts as passed): the

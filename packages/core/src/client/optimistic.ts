@@ -58,6 +58,7 @@
 
 import type { Revision } from "../protocol/envelope";
 import { isRecord } from "../protocol/guards";
+import { rememberRevision, rowKey, type Revisions } from "./revisions";
 import {
   createAdditions,
   type AddedItem,
@@ -199,16 +200,6 @@ export interface OverlayView {
   refused(collection: string, scope: string): readonly RefusedAddition[];
 }
 
-/**
- * The overlays of nothing: what a server renders (no mutation runs there),
- * and so what the browser hydrates (`context.ts`).
- */
-export const NO_OVERLAYS: OverlayView = Object.freeze({
-  apply: <T>(row: T) => row,
-  added: () => Object.freeze([]),
-  refused: () => Object.freeze([]),
-});
-
 /** One layer of one mutation call. */
 export interface Layer {
   readonly key: string;
@@ -279,15 +270,8 @@ const MAX_LAYERS = 1000;
 /** The most additions a store keeps; past it the oldest go first. */
 const MAX_ADDITIONS = 1000;
 
-/** The most rows without a layer whose last revision a store remembers. */
-const MAX_REVISIONS = 1000;
-
 /** How long a finished layer stays when no frame and no read after its reply ends it. */
 const FINISHED_LAYER_MS = 10_000;
-
-function rowKey(service: string, id: string): string {
-  return `${service}\u0000${id}`;
-}
 
 function isRow(value: unknown): value is Row {
   return isRecord(value) && typeof value.id === "string";
@@ -325,7 +309,7 @@ interface Layers {
   /** The rows optimistic updates added, per scope (`additions.ts`). */
   readonly additions: Additions;
   /** The last revision of rows without a layer, the least recently seen first. */
-  readonly revisions: Map<string, Revision>;
+  readonly revisions: Revisions;
   /** The last revision of rows with a layer, kept out of `revisions` so that churn cannot evict it. */
   readonly pinned: Map<string, Revision>;
   /** Drops the finished layers that expire first. */
@@ -405,20 +389,13 @@ function knownRevision(layers: Layers, key: string): Revision | undefined {
 }
 
 function remember(layers: Layers, key: string, rev: Revision): void {
-  const known = knownRevision(layers, key);
-  const newest = known === undefined ? rev : Math.max(known, rev);
-  layers.revisions.delete(key);
-  if (layers.byRow.has(key)) {
-    layers.pinned.set(key, newest);
+  if (!layers.byRow.has(key)) {
+    rememberRevision(layers.revisions, key, rev);
     return;
   }
-  layers.revisions.set(key, newest);
-  for (const old of layers.revisions.keys()) {
-    if (layers.revisions.size <= MAX_REVISIONS) {
-      break;
-    }
-    layers.revisions.delete(old);
-  }
+  const known = knownRevision(layers, key);
+  layers.revisions.delete(key);
+  layers.pinned.set(key, known === undefined ? rev : Math.max(known, rev));
 }
 
 /**
@@ -648,12 +625,12 @@ function resetLayers(layers: Layers): void {
   changed(layers, services);
 }
 
-/** The overlays of a new cache; `read` reads its collection scopes. */
-export function createOverlays(read: ReadScope): StoreInternals {
+/** The overlays of a cache; `read` reads its collection scopes, and `seen` has the revisions seen before. */
+export function createOverlays(read: ReadScope, seen: Revisions = new Map()): StoreInternals {
   const layers: Layers = {
     byRow: new Map(),
     additions: createAdditions(read),
-    revisions: new Map(),
+    revisions: seen,
     pinned: new Map(),
     expiry: undefined,
     views: new Map(),

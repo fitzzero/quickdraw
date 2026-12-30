@@ -124,6 +124,11 @@ jobs:
       - name: Smoke-test the built core package
         run: node packages/core/scripts/dist-smoke.mjs
 
+      # Bundles nine small pages as an app would, and fails when one of them
+      # loads more of the client than its limit.
+      - name: Check what a page downloads
+        run: node packages/core/scripts/page-size.mjs
+
       # Checks what npm would receive from every package that is not
       # `"private": true`. publint runs on all of them. arethetypeswrong runs
       # only on packages that ship type declarations: @fitzzero/quickdraw-lint

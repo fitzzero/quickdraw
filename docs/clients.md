@@ -74,6 +74,26 @@ A React server component calls over HTTP instead, with
 `@fitzzero/quickdraw-core/utils`. The README's "Server components and other
 runtimes" section shows both.
 
+### Pages that only load what they use
+
+An app with more than one page loads on each page the functions of
+`./client/core` that this page uses, and none that only another page uses.
+With Vite, webpack and Next.js there is nothing to write. With esbuild, one
+line in the build does it:
+
+```ts
+import { forPages } from "@fitzzero/quickdraw-core/bundler";
+
+await build({ entryPoints, splitting: true, plugins: [forPages.esbuild()] });
+```
+
+Without that line the app works too, and each page loads what all pages
+together use. An app with one page has nothing to write. The plugin reads the
+names in each `import { ... }` from `./client` or `./client/core`. An
+`import * as` takes all of the entry, so that page is larger. Code for
+showing a change before the server answers comes with `mutationOf`: a page
+that only shows data doesn't load it.
+
 ## 3. The wire
 
 [`protocol-v5.md`](protocol-v5.md) is the wire's specification: Socket.IO

@@ -18,6 +18,7 @@
 import type { AnyContract } from "../contract/defineContract";
 import type { OutputOf } from "../contract/infer";
 import { QuickdrawError } from "../protocol/errors";
+import { bringOverlays } from "./bringOverlays";
 import { targetOf } from "./callMethod";
 import { checkTicket, ticketOf, type Ticket } from "./issuer";
 import { liveOverlaysOf, type LiveStore } from "./live/liveStore";
@@ -70,7 +71,7 @@ export function mutationOf<C extends AnyContract, M extends MutationName<C>>(
   target: MutationTarget<C, M>,
 ): LiveMutation<C, M> {
   const { connection } = store;
-  const overlays = liveOverlaysOf(store);
+  const overlays = liveOverlaysOf(store).open(bringOverlays);
   const method = targetOf("mutationOf", target.contract, target.method);
   if (method.kind !== "mutation") {
     throw new TypeError(`mutationOf: ${method.service}.${method.method} is a query`);

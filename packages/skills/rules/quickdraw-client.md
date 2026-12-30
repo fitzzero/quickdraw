@@ -285,7 +285,11 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   `callMethod(connection, { contract: task, method: "get", input })`, typed
   by the contract. `callData(connection, { service, method, input })` takes
   names, and nothing checks them: only for code without a contract.
-  `./client` re-exports the same functions.
+  `./client` re-exports the same functions. An app that builds several pages
+  with esbuild adds `forPages.esbuild()` from
+  `@fitzzero/quickdraw-core/bundler` to its plugins, so each page loads only
+  what it uses, and imports by name, never `import * as`; Vite, webpack and
+  Next.js need nothing.
 - React-free live data is a live store:
   `const live = liveStoreOf(connection)` (before `open()`, one per
   connection), then

@@ -11,7 +11,8 @@
 // React-free, and TanStack-free.
 
 import { awaitingHelloOf, userOf } from "../cacheSession";
-import { NO_OVERLAYS, type OverlayView } from "../optimistic";
+import { NO_OVERLAYS } from "../noOverlays";
+import type { OverlayView } from "../optimistic";
 import type { HoldingSource } from "./holding";
 import type { LiveKey } from "./host";
 import { liveCacheOf, liveOverlaysOf, type LiveStore } from "./liveStore";

@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Client
+
+- **An app that builds several pages with esbuild adds one line.** With
+  `plugins: [forPages.esbuild()]`, from the new entry
+  `@fitzzero/quickdraw-core/bundler`, each page loads the functions of `./client`
+  and `./client/core` that it uses, and none that only another page uses. Vite,
+  webpack and Next.js do that without a line. Eight small pages without React
+  had 54 KB each with esbuild (minified, gzip), and have 36 to 46 KB with it.
+  Without the line everything works as it did, and each such page is 1.6 KB
+  larger. `docs/clients.md`, "Pages that only load what they use", shows it.
+- **A page without React that changes nothing no longer loads the code for
+  changes.** It comes with the first `mutationOf`, and what was shown before
+  counts for it as if it had always been there. A page with React is 0.4 to 1.5 KB
+  larger with gzip, and 0.2 KB at most with brotli.
+
 ## [5.4.0] - 2026-12-29
 
 ### Behavior changes
