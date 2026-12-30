@@ -52,7 +52,7 @@ export async function createTestDatabase(
   for (const sql of readMigrationSql(migrationsDir)) {
     await pglite.exec(sql);
   }
-  const adapter = () => withSavepoints(new PrismaPGlite(pglite));
+  const adapter = (): PrismaPGlite => withSavepoints(new PrismaPGlite(pglite));
   const prisma = new PrismaClient({ adapter: adapter() });
   const served =
     line === undefined ? prisma : new PrismaClient({ adapter: line.through(adapter()) });

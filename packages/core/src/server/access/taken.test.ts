@@ -20,6 +20,7 @@ import { jsonAcl } from "./policies/jsonAcl";
 import { members } from "./policies/members";
 import { owner } from "./policies/owner";
 import { resolver } from "./policies/resolver";
+import { definePolicy } from "./policy";
 import { createFindTaken } from "./taken";
 
 const qd = initQuickdraw();
@@ -32,6 +33,15 @@ const chatMembers = members({
   user: "userId",
   level: "role",
   levels: { host: "Admin", writer: "Moderate", reader: "Read" },
+});
+
+const hosted = owner("hostId");
+/** A game is its host's, and only for as long as it's open. */
+const hostOfOpen = definePolicy({
+  ...hosted,
+  reads: { ...hosted.reads, columns: ["hostId", "isOpen"] },
+  names: ({ hostId, isOpen }) =>
+    new Map(isOpen === true && typeof hostId === "string" ? [[hostId, "Admin"]] : []),
 });
 
 /** Chats with members and an owner, documents with a list, users who own themselves, and what can't name anybody. */
@@ -54,6 +64,7 @@ const services = [
     ),
     methods: {},
   }),
+  qd.defineService(plain("gameService"), { model: "game", access: hostOfOpen, methods: {} }),
   qd.defineService(plain("userService"), {
     model: "user",
     access: anyOf(owner("id"), everyone("Read")),
@@ -269,6 +280,14 @@ describe("a row whose own columns give access", () => {
       after: { ...acl(["ben", "Admin"], ["cyd", "Read"]), ownerId: "ada" },
     });
     expect(taken(more)).toEqual(NOTHING);
+  });
+
+  it("whose policy needs a column that stays as it is, too, names whom both say", () => {
+    const closed = row("game", {
+      before: { isOpen: true },
+      after: { isOpen: false, hostId: "ada" },
+    });
+    expect(taken(closed).users).toEqual(["ada"]);
   });
 
   it("whose new owner only the database knows names the old one", () => {

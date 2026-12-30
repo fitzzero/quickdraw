@@ -111,8 +111,8 @@ const origin: FlushOrigin = {
   method: "takeOut",
 };
 
-/** A server's queue of flushes and its looks, with a list of what happened, and when. */
-function start(name: FindTaken = doubt) {
+/** A server's queue of flushes and its looks, with a list of what happened, and when. `leaves` is what an app does as a page leaves. */
+function start(name: FindTaken = doubt, leaves: () => void = () => undefined) {
   const store = new Store();
   const logger = captureLogger();
   const events: string[] = [];
@@ -135,7 +135,10 @@ function start(name: FindTaken = doubt) {
     inTurn: sink.inTurn,
     flush,
     doubt: name,
-    reconnect: ({ users }) => happens(`reconnects: ${[...users].join(", ")}`),
+    reconnect: ({ users }) => {
+      happens(`reconnects: ${[...users].join(", ")}`);
+      leaves();
+    },
   });
   return {
     store,
@@ -279,6 +282,19 @@ describe("the first look", () => {
     expect(events.slice(1)).toEqual(["0.5s reconnects: ben", "0.5s told: delete not for ben"]);
   });
 
+  it("has what an app writes as a page leaves wait for its turn", async () => {
+    const { events, lose, message } = start(doubt, () => message("somebody left"));
+    lose(out("m1", "ben"));
+    message("hello");
+    await pass(0);
+    expect(events).toEqual([
+      "0s told: delete m1",
+      "0s reconnects: ben",
+      "0s told: create hello",
+      "0s told: create somebody left",
+    ]);
+  });
+
   it("belongs to no call", async () => {
     const calls = new AsyncLocalStorage<string>();
     const { store, looks } = start();
@@ -358,18 +374,39 @@ describe("the looks after it", () => {
     expect(seconds(store.reads)).toEqual([0]);
   });
 
-  it("close the connections once more when the database falls silent again", async () => {
+  it("have what they tell late wait for its turn", async () => {
+    const { store, events, lose, message, hang } = start();
+    store.mood = "silent";
+    lose(out("m1", "ben"));
+    await pass(2_000);
+    const goOn = hang();
+    message("hangs");
+    await pass(0);
+    store.answer();
+    await pass(500);
+    expect(events).toEqual(["1s reconnects: ben", "2s told: create hangs"]);
+    goOn();
+    await pass(0);
+    expect(events.slice(2)).toEqual(["2.5s told: delete m1", "2.5s reconnects: ben"]);
+  });
+
+  it("close the connections once for each time that the database falls silent", async () => {
     const { store, events, lose } = start();
     store.put("member", ben);
+    store.mood = "silent";
     lose(out("m1", "ben"));
+    await pass(20_000);
+    expect(events).toEqual(["1s reconnects: ben"]);
+    // It isn't there, says the database. The page may be back by now.
+    store.answer();
     await pass(1_000);
     store.mood = "silent";
     await pass(MINUTE);
-    expect(events).toEqual(["3s reconnects: ben"]);
+    expect(events.slice(1)).toEqual(["23s reconnects: ben"]);
     store.remove("member", "m1");
     store.answer();
     await pass(0);
-    expect(events.slice(1)).toEqual(["61s told: delete m1", "61s reconnects: ben"]);
+    expect(events.slice(2)).toEqual(["81s told: delete m1", "81s reconnects: ben"]);
   });
 
   it("don't wait for a second when the database can't be reached", async () => {

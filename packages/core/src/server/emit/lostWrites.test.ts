@@ -2,23 +2,28 @@
 // answer to it gets lost (`../uow/lostWrites.ts`): through a real server, real
 // sockets and PGlite behind a line that loses answers
 // (`test/prisma/lossyLine.ts`). In the cluster projects the page is on another
-// server than the one that wrote.
+// server than the one that wrote. When the server looks, and how often, is in
+// `../uow/lostWrites.test.ts`.
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { LossyLine, stored } from "../../../test/prisma/lossyLine";
+import { LossyLine, noAnswer, notStored, stored, type Fate } from "../../../test/prisma/lossyLine";
 import type { PrismaClient } from "../../../test/prisma/setup";
-import { defineContract } from "../../index";
+import * as client from "../../client/core";
+import { defineContract, mutation, query } from "../../index";
 import { createHarness, type Harness } from "../../prisma/__tests__/harness";
+import { QuickdrawError } from "../../protocol/errors";
 import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
-import { as, seedBoard, type Board } from "../access/__tests__/board";
+import { as, findTask, seedBoard, type Board } from "../access/__tests__/board";
 import { inherit, type ServiceGrants } from "../index";
+import { peeredCluster } from "../transports/__tests__/harness";
 import { projectContract, projectService, qd } from "./__tests__/live";
 
 const line = new LossyLine();
 let h: Harness;
 let board: Board;
 const apps: TestApp[] = [];
+const connections: client.QuickdrawConnection[] = [];
 
 beforeAll(async () => {
   h = await createHarness({ line });
@@ -35,6 +40,9 @@ beforeEach(async () => {
 
 afterEach(async () => {
   line.reset();
+  for (const connection of connections.splice(0)) {
+    connection.close();
+  }
   await Promise.all(apps.splice(0).map(async (app) => await app.close()));
 });
 
@@ -43,7 +51,12 @@ const order = [["id", "asc"]] as const;
 /** A project's tasks: `board` for whoever may read them, `review` for whoever may change them. */
 const taskContract = defineContract("taskService", {
   entity: z.object({ id: z.string(), projectId: z.string(), title: z.string() }),
-  methods: {},
+  methods: {
+    get: query({ input: z.object({ id: z.string() }), output: "entity" }),
+    /** Into the project's room, as the app lets a member in. */
+    enter: mutation({ input: z.object({ projectId: z.string() }), output: z.null() }),
+  },
+  events: { rang: { payload: z.object({ bell: z.string() }) } },
   collections: {
     board: { scope: "projectId", item: "entity", order },
     review: { scope: "projectId", item: "entity", order, access: "Moderate" },
@@ -54,17 +67,44 @@ const taskService = qd.defineService(taskContract, {
   model: "task",
   access: inherit({ from: projectContract, via: "projectId" }),
   collections: { board: { anchor: projectContract }, review: { anchor: projectContract } },
-  methods: {},
+  methods: {
+    get: { access: { entry: "Read" }, handler: ({ input, db }) => findTask(db, input.id) },
+    enter: {
+      access: { scope: "Read", of: projectContract, id: "projectId" },
+      handler: ({ input, ctx }) => {
+        ctx.rooms.join(`project:${input.projectId}`);
+        return null;
+      },
+    },
+  },
 });
 
 type List = keyof (typeof taskContract)["collections"] & string;
 
-async function start() {
+interface StartOptions {
+  /** Several servers in one process: `peeredCluster`. */
+  readonly adapter?: ReturnType<typeof peeredCluster>["adapter"];
+  /** The server keeps what the policies have read, and hears of a write as one in a process of its own does. */
+  readonly keeps?: "with its writes" | "without its writes";
+}
+
+async function start({ adapter, keeps }: StartOptions = {}) {
   const app = await createTestApp({
     services: [projectService, taskService],
     db: h.db,
-    storage: h.storage,
+    storage:
+      keeps === "without its writes" ? { ...h.storage, onWrite: () => () => undefined } : h.storage,
+    ...(keeps === undefined ? {} : { access: { cacheMs: 60_000 } }),
+    ...(adapter === undefined ? {} : { socket: { adapter } }),
     auth: {
+      // Nobody gets in without an account.
+      authenticate: async ({ auth }) => {
+        const { userId } = (auth as { readonly principal: { readonly userId: string } }).principal;
+        if ((await h.prisma.user.findUnique({ where: { id: userId } })) === null) {
+          throw new QuickdrawError("UNAUTHENTICATED", "No such user");
+        }
+        return userId;
+      },
       loadServiceAccess: async (userId) => {
         const user = await h.prisma.user.findUnique({ where: { id: userId } });
         return (user?.serviceAccess ?? {}) as ServiceGrants;
@@ -91,6 +131,66 @@ async function start() {
       .filter(({ event }) => event === "qd:c" || event === "qd:e")
       .map(({ data }) => data);
   return { app, run, open, heard };
+}
+
+/** Bo is out of P1, by a transaction. */
+const takeBoOut = () =>
+  h.db.$transaction(
+    async (tx) =>
+      await tx.projectMember.deleteMany({ where: { projectId: board.p1, userId: board.bo } }),
+  );
+
+const rename = (title: string) => (db: PrismaClient) =>
+  db.task.update({ where: { id: board.t1 }, data: { title } });
+
+/** The COMMIT gets no answer, and neither does whatever comes after it, until the test has the database go on. */
+const silentAfter =
+  (isStored: boolean): Fate =>
+  async (commit, drop) => {
+    await (isStored ? commit() : drop());
+    line.goSilent();
+    throw noAnswer();
+  };
+
+/** Makes a call that the silent database holds back, and has the database go on once it's there. */
+async function heldBack<T>(call: () => Promise<T>): Promise<T> {
+  const before = line.waiting;
+  const answer = call();
+  answer.catch(() => undefined);
+  // It reads whether it may, unless the server has kept that. Then it reads the row.
+  await vi.waitFor(() => expect(line.waiting).toBeGreaterThan(before));
+  line.goOn();
+  return await answer;
+}
+
+/** A page as a browser has it, with P1's tasks: it comes back by itself when its connection is lost. */
+function browse(app: { readonly url: string }, userId: string) {
+  const connection = client.createQuickdrawConnection({
+    url: app.url,
+    auth: { principal: as(userId) },
+    transports: ["websocket"],
+    socketOptions: { reconnectionDelay: 20, reconnectionDelayMax: 50 },
+  });
+  connections.push(connection);
+  const sockets = new Set<string | undefined>();
+  connection.subscribe(() => {
+    if (connection.getState().status === "connected") {
+      sockets.add(connection.socket.id);
+    }
+  });
+  const tasks = client.holdCollection(
+    client.liveStoreOf(connection),
+    { contract: taskContract, collection: "board", scope: board.p1 },
+    () => undefined,
+  );
+  connection.open();
+  return {
+    status: () => connection.getState().status,
+    /** How many times it has connected. */
+    connected: () => sockets.size,
+    titles: () => tasks.current().items.map(({ title }) => title),
+    error: () => tasks.current().error?.code,
+  };
 }
 
 /** Somebody who loses something, by a write whose answer gets lost. */
@@ -176,5 +276,193 @@ describe("whoever is out hears nothing that is written afterwards, when the answ
         h.db.projectMember.delete(gone()),
       ]),
     );
+  });
+});
+
+describe("the page of whoever is out", () => {
+  it("leaves the rooms, too, that the app has let it join", async () => {
+    const { app, run, open } = await start();
+    const [his, hers] = [await open(board.bo), await open(board.cy)];
+    for (const page of [his, hers]) {
+      await page.call.taskService.enter({ projectId: board.p1 });
+    }
+    line.next("COMMIT", stored());
+    // What the app does once somebody is out never runs: `rooms.leave`.
+    await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.waitFor(() => expect(his.socket.connected).toBe(false));
+    app.server.rooms.emit(`project:${board.p1}`, taskContract, "rang", { bell: "door" });
+    await app.frames.waitFor({ event: "qd:event", userId: board.cy });
+    expect(app.frames({ event: "qd:event", userId: board.bo })).toEqual([]);
+    expect(hers.socket.connected).toBe(true);
+  });
+
+  it("comes back by itself, and isn't let in", async () => {
+    const { app, run } = await start();
+    const his = browse(app, board.bo);
+    await vi.waitFor(() => expect(his.titles()).toEqual(["T1"]));
+    line.next("COMMIT", stored());
+    await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.waitFor(() => {
+      expect(his.connected()).toBe(2);
+      expect(his.error()).toBe("FORBIDDEN");
+    });
+    expect(his.titles()).toEqual([]);
+  });
+
+  it("doesn't come back at all when the account is gone, though the app says nothing of it", async () => {
+    const { app, run } = await start();
+    const his = browse(app, board.bo);
+    await vi.waitFor(() => expect(his.titles()).toEqual(["T1"]));
+    line.next("COMMIT", stored());
+    const goAway = () =>
+      h.db.$transaction(async (tx) => await tx.user.delete({ where: { id: board.bo } }));
+    await expect(run(goAway)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.waitFor(() => expect(his.status()).toBe("refused"));
+    expect(his.connected()).toBe(1);
+  });
+
+  it("isn't let in from what the server has kept", async () => {
+    const { app, run } = await start({ keeps: "with its writes" });
+    const his = app.as(as(board.bo)).taskService;
+    await expect(his.get({ id: board.t1 })).resolves.toMatchObject({ title: "T1" });
+    line.next("COMMIT", silentAfter(true));
+    await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await expect(heldBack(() => his.get({ id: board.t1 }))).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+});
+
+describe("while nobody knows whether it's stored", () => {
+  it.each([
+    ["it was", true],
+    ["it wasn't", false],
+  ])("only the page of whoever is named connects anew: %s", async (_name, isStored) => {
+    const others = Array.from({ length: 20 }, (_, k) => `other-${k}`);
+    await h.prisma.user.createMany({
+      data: others.map((id) => ({ id, name: id, email: `${id}@example.com` })),
+    });
+    await h.prisma.projectMember.createMany({
+      data: others.map((userId) => ({ projectId: board.p1, userId, role: "Read" })),
+    });
+    const { app, run, open } = await start();
+    const pages = await Promise.all(others.map(async (id) => await open(id)));
+    const his = browse(app, board.bo);
+    await vi.waitFor(() => expect(his.titles()).toEqual(["T1"]));
+    app.frames.clear();
+
+    line.next("COMMIT", silentAfter(isStored));
+    await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.waitFor(() => expect(his.connected()).toBe(2), { timeout: 3_000 });
+    // It shows what it had, and says that it's reconnecting.
+    expect(his.titles()).toEqual(["T1"]);
+
+    line.goOn();
+    await vi.waitFor(() => expect(his.error()).toBe(isStored ? "FORBIDDEN" : undefined));
+    await run(rename("Later"));
+    await app.frames.waitFor({ event: "qd:c", userId: others[0] });
+    await vi.waitFor(() => expect(his.titles()).toEqual(isStored ? [] : ["Later"]));
+    // Nobody else noticed anything before that.
+    const heard = app.frames().filter(({ userId }) => others.includes(userId ?? ""));
+    expect(heard.every(({ data }) => JSON.stringify(data).includes("Later"))).toBe(true);
+    expect(pages.every(({ socket }) => socket.connected)).toBe(true);
+  });
+
+  it("goes on looking: a COMMIT that arrives late takes them out as well", async () => {
+    const { app, run, open, heard } = await start();
+    await open(board.bo);
+    await open(board.cy);
+    line.next("COMMIT", notStored());
+    await expect(run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    // Until it arrives he's a member.
+    await run(rename("Before"));
+    await app.frames.waitFor({ event: "qd:c", userId: board.bo });
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    await app.frames.waitFor({ event: "qd:revoked", userId: board.bo });
+    app.frames.clear();
+    await run(rename("After"));
+    await app.frames.waitFor({ event: "qd:c", userId: board.cy });
+    expect(heard(board.bo)).toEqual([]);
+  });
+});
+
+describe("when it isn't stored", () => {
+  it.each(["COMMIT", "write"] as const)(
+    "they go on reading, and nobody's page connects anew, after a lost %s",
+    async (picked) => {
+      const { app, run, open } = await start();
+      const pages = [await open(board.bo), await open(board.cy)];
+      line.next(picked, notStored());
+      const write =
+        picked === "COMMIT"
+          ? takeBoOut
+          : () =>
+              h.db.projectMember.deleteMany({
+                where: { projectId: board.p1, userId: board.bo },
+              });
+      await expect(run(write)).rejects.toMatchObject({ code: "TIMEOUT" });
+      // It leaves after the look.
+      await run(rename("They hear this"));
+      for (const userId of [board.bo, board.cy]) {
+        await app.frames.waitFor({ event: "qd:c", userId });
+      }
+      expect(app.frames({ event: "qd:revoked" })).toEqual([]);
+      expect(pages.every(({ socket }) => socket.connected)).toBe(true);
+    },
+  );
+});
+
+describe("on another server", () => {
+  /** The server that writes, and the one that has bo's page. */
+  async function startTwo() {
+    const cluster = peeredCluster();
+    const writer = await start({ adapter: cluster.adapter, keeps: "with its writes" });
+    const holder = await start({ adapter: cluster.adapter, keeps: "without its writes" });
+    cluster.servers.push(writer.app.server.io, holder.app.server.io);
+    return { writer, holder };
+  }
+
+  it("the page connects anew without an answer, and that server forgets what it has kept", async () => {
+    const { writer, holder } = await startTwo();
+    const his = await holder.open(board.bo);
+    const hers = await holder.open(board.cy);
+    const call = holder.app.as(as(board.bo)).taskService;
+    await expect(call.get({ id: board.t1 })).resolves.toMatchObject({ title: "T1" });
+    line.next("COMMIT", silentAfter(true));
+    await expect(writer.run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    await vi.waitFor(() => expect(his.socket.connected).toBe(false), { timeout: 3_000 });
+    expect(hers.socket.connected).toBe(true);
+    await expect(heldBack(() => call.get({ id: board.t1 }))).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+  });
+
+  it("the page connects anew when the server that wrote closes before it knows", async () => {
+    const { writer, holder } = await startTwo();
+    const his = await holder.open(board.bo);
+    line.next("COMMIT", silentAfter(true));
+    await expect(writer.run(takeBoOut)).rejects.toMatchObject({ code: "TIMEOUT" });
+    // Its second isn't over, and nobody else looks.
+    await writer.app.close();
+    await vi.waitFor(() => expect(his.socket.connected).toBe(false));
+  });
+
+  it("a message that makes no sense closes nothing", async () => {
+    const { writer, holder } = await startTwo();
+    const his = await holder.open(board.bo);
+    const say = (message: unknown): void => {
+      writer.app.server.io.serverSideEmit("quickdraw:reconnect", message);
+    };
+    for (const message of [undefined, null, 7, {}, { users: board.bo }, { users: [7, "", null] }]) {
+      say(message);
+    }
+    say({ users: [], changes: [null, {}, { service: 7 }, "projectService"] });
+    await holder.run(rename("Still here"));
+    await holder.app.frames.waitFor({ event: "qd:c", userId: board.bo });
+    expect(his.socket.connected).toBe(true);
+    say({ users: [board.bo] });
+    await vi.waitFor(() => expect(his.socket.connected).toBe(false));
   });
 });

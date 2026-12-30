@@ -71,6 +71,8 @@ type Transaction = Pick<Adapter, "queryRaw" | "executeRaw"> & {
 const WRITES = /^\s*(?:INSERT|UPDATE|DELETE)\b/i;
 
 export class LossyLine {
+  /** How much waits until the database goes on: statements, and what begins or ends a transaction. */
+  waiting = 0;
   private readonly fates = new Map<Picked, Fate>();
   /** Resolves once something gets through. */
   private open: Promise<void> = Promise.resolve();
@@ -84,7 +86,7 @@ export class LossyLine {
       this.carry(adapter, true);
       return Object.assign(adapter, {
         startTransaction: async (level?: never): Promise<Transaction> => {
-          await this.open;
+          await this.getThrough();
           return this.transaction(await start(level));
         },
       });
@@ -148,6 +150,12 @@ export class LossyLine {
     this.fates.clear();
   }
 
+  private async getThrough(): Promise<void> {
+    this.waiting += 1;
+    await this.open;
+    this.waiting -= 1;
+  }
+
   private take(picked: Picked): Fate | undefined {
     const fate = this.fates.get(picked);
     this.fates.delete(picked);
@@ -158,7 +166,7 @@ export class LossyLine {
   private carry(one: Pick<Adapter, "queryRaw" | "executeRaw">, alone: boolean): void {
     const [query, execute] = [one.queryRaw.bind(one), one.executeRaw.bind(one)];
     const pass = async <T>(sql: string, run: () => Promise<T>): Promise<T> => {
-      await this.open;
+      await this.getThrough();
       const fate = alone && WRITES.test(sql) ? this.take("write") : undefined;
       return await (fate === undefined ? run() : fate(run, () => Promise.resolve()));
     };
@@ -174,7 +182,7 @@ export class LossyLine {
     this.carry(transaction, false);
     return Object.assign(transaction, {
       commit: async (): Promise<void> => {
-        await this.open;
+        await this.getThrough();
         await (this.take("COMMIT")?.(commit, rollback) ?? commit());
       },
     });
