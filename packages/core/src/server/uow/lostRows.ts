@@ -280,12 +280,32 @@ function isSameText(now: string, value: string): boolean | undefined {
 }
 
 /**
+ * True for two lists or objects that are the same once they are stored as JSON:
+ * that drops a key which is `undefined`, and makes a text of a date.
+ */
+function isSameJson(now: unknown, value: unknown): boolean {
+  const isJson = [now, value].every(
+    (one) =>
+      Array.isArray(one) ||
+      (typeof one === "object" && one !== null && Object.getPrototypeOf(one) === Object.prototype),
+  );
+  // A list of bigints is a column of its own kind, and JSON has none.
+  const stored = (one: unknown): unknown =>
+    JSON.parse(
+      JSON.stringify(one, (_key, part: unknown) =>
+        typeof part === "bigint" ? String(part) : part,
+      ),
+    );
+  return isJson && isDeepStrictEqual(stored(now), stored(value));
+}
+
+/**
  * Whether a column that holds `now` was given `value`. A caller may write a
  * number, a date or a decimal as a text, and a column may keep less of it, or
  * spell it another way. `undefined` when it could be that.
  */
 function isGiven(now: unknown, value: unknown): boolean | undefined {
-  if (isDeepStrictEqual(now, value)) {
+  if (isDeepStrictEqual(now, value) || isSameJson(now, value)) {
     return true;
   }
   // `true` and `false` have one spelling, and no column keeps less of them.

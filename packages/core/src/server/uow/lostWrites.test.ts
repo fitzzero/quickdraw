@@ -550,6 +550,24 @@ describe("what a row says", () => {
     expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
   });
 
+  it("is stored once the row holds the new list, as JSON keeps it", async () => {
+    const { store, events, lose } = start();
+    const [old, given] = ["Write", "Read"].map((level) => [{ userId: "ben", level }]);
+    store.put("member", { ...ben, role: old });
+    lose(
+      member("m1", {
+        fields: ["role"],
+        before: { userId: "ben", role: old },
+        after: { userId: "ben", role: [{ userId: "ben", level: "Read", note: undefined }] },
+      }),
+    );
+    await pass(3_000);
+    expect(events).toEqual([]);
+    store.put("member", { ...ben, role: given });
+    await pass(MINUTE);
+    expect(events).toEqual(["4s told: update m1", "4s reconnects: ben"]);
+  });
+
   it("a column that can't tell the new value from the old leaves it to one that can", async () => {
     const { store, events, lose } = start();
     const day = new Date("2026-12-30T00:00:00.000Z");
@@ -980,6 +998,13 @@ describe("a write that takes nothing from anybody", () => {
       ["a UUID", "aaaa-0b5c", "AAAA-0B5C"],
       ["a decimal", { toString: () => "12.34" }, 12.344],
       ["the same decimal, as a number", { toString: () => "12.5" }, 12.5],
+      [
+        "JSON with a key that is undefined",
+        [{ userId: "di", level: "Read" }],
+        [{ userId: "di", level: "Read", note: undefined }],
+      ],
+      ["JSON with a date in it", { at: noon.toISOString() }, { at: noon }],
+      ["a list of bigints, as texts", ["1"], [1n]],
     ];
     it.each(kept)(
       "prove nothing when the column held them before, as it keeps them: %s",
