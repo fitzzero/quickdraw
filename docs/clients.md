@@ -49,8 +49,10 @@ query no `watch`. The kits' lists have none.
 | To                                                         | With React                                  | Without React                                           |
 | ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- |
 | call a method once                                         | `qd.<service>.<method>.call`                | `callMethod`                                            |
-| hold rows, lists and streams                               | `useEntity`, `useCollection`, `useStream`   | `holdEntity`, `holdCollection`, `holdStream`            |
+| hold a row, or several at once                             | `useEntity`, `useEntities`                  | `holdEntity`, `holdEntities`                            |
+| hold lists and streams                                     | `useCollection`, `useStream`                | `holdCollection`, `holdStream`                          |
 | read a row again after it failed                           | `refresh()` of `useEntity`                  | `refresh()` of `holdEntity`                             |
+| say in a sentence why a call failed                        | `whyOf`                                     | `whyOf`                                                 |
 | ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                                             |
 | show a change before the server answers                    | `useMutation`                               | `mutationOf`                                            |
 | let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                                               |

@@ -802,7 +802,12 @@ export const draftService = qd.defineService(draft, {
 Errors are `QuickdrawError(code, message, data?)`. Anything else a handler
 throws reaches the caller as `INTERNAL` with a generic message, and is
 logged; Prisma's unique violation becomes `CONFLICT` and its missing row
-`NOT_FOUND`.
+`NOT_FOUND`. A handler that answers something of its own for a name that
+somebody else has asks `isTaken(error)` from `@fitzzero/quickdraw-core/prisma`:
+it is true for that violation, also when another service's method met it
+(`ctx.services`), and false for a `CONFLICT` that a handler threw by itself.
+In a page, `whyOf(error)` makes a sentence for a person of each code ("Server
+components and other runtimes").
 
 | Code              | HTTP | Meaning                                                  |
 | ----------------- | ---- | -------------------------------------------------------- |
@@ -2865,6 +2870,20 @@ export function showCount(live: LiveStore, projectId: string, line: HTMLElement)
 `refresh()` asks once more and resolves when that is answered, or when no
 connection is coming. It never rejects: the snapshot shows the error. What
 `holdEntity` returns has it too, for a row that was refused or failed.
+
+Several rows at once, such as the names and faces of whoever has written
+something, are `holdEntities(live, { contract, ids }, listener)`, which shows
+what `useEntities` returns: `data` in the order of the ids, `byId`, `isLoading`,
+`error` and `errors`. `hold(ids)` holds other rows from then on: who is held
+already isn't asked for again, and who is missing there is let go.
+
+`whyOf(error)` says why a call failed, as a sentence for a person: "You don't
+have permission to do that." It picks the sentence by the code, and says a
+`VALIDATION`'s first issue, which is the text of the contract's schema. After a
+`TIMEOUT`, or when the line broke before the answer (`"LOST"`), it says to look
+first, since the server may have made the write. An app has its own words with
+`whyOf(error, { CONFLICT: "Somebody else was quicker." })`, and `editsOf` takes
+it as its `why`. It works with React too (`./client`).
 
 While a query is held, a second `holdQuery` of it shows the last answer,
 however old, and asks nothing; `useQuery` asks again once that is stale. Call
@@ -6017,27 +6036,27 @@ bunx @fitzzero/quickdraw-codemod v5 .
 
 ## Package exports
 
-| Export              | Holds                                                                                                                                                                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction` |
-| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                              |
-| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                 |
-| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
-| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
-| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
-| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
-| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                 |
-| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                    |
-| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
-| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
-| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
-| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                       |
-| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                          |
-| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
-| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                      |
-| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                    |
-| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                     |
-| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                     |
+| Export              | Holds                                                                                                                                                                                                                                                                                                             |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction` |
+| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                   |
+| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                      |
+| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers                                            |
+| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                        |
+| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                         |
+| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                |
+| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                           |
+| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                         |
+| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                     |
+| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`              |
+| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                                                           |
+| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                            |
+| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                               |
+| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                    |
+| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                           |
+| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                         |
+| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                          |
+| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                          |
 
 [Clients](https://github.com/fitzzero/quickdraw/blob/main/docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

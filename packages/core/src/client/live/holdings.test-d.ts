@@ -12,6 +12,7 @@ import { taskContract } from "../../server/collections/__tests__/fixture";
 import {
   channelOf,
   holdCollection,
+  holdEntities,
   holdEntity,
   holdJoin,
   holdPresence,
@@ -20,6 +21,8 @@ import {
   onEvent,
   type CollectionHolding,
   type CollectionSnapshot,
+  type EntitiesHolding,
+  type EntitiesSnapshot,
   type EntityHolding,
   type EntitySnapshot,
   type Holding,
@@ -97,6 +100,20 @@ describe("a script's holdings", () => {
     holdEntity(live, { contract: lobby, id: "t1" }, nothing);
     // @ts-expect-error an id is a string
     holdEntity(live, { contract: taskContract, id: 1 }, nothing);
+  });
+
+  test("holdEntities is typed by the contract's entity, and takes only a contract that has one", () => {
+    const rows = holdEntities(live, { contract: taskContract, ids: ["t1"] }, (shown) => {
+      expectTypeOf(shown).toEqualTypeOf<EntitiesSnapshot<Entity>>();
+      expectTypeOf(shown.data).toEqualTypeOf<readonly (Entity | undefined)[]>();
+      expectTypeOf(shown.byId).toEqualTypeOf<ReadonlyMap<string, Entity>>();
+    });
+    expectTypeOf(rows).toEqualTypeOf<EntitiesHolding<Entity>>();
+    expectTypeOf(rows.hold).toEqualTypeOf<(ids: readonly string[]) => void>();
+    // @ts-expect-error the lobby has no entity
+    holdEntities(live, { contract: lobby, ids: ["t1"] }, nothing);
+    // @ts-expect-error an id is a string
+    holdEntities(live, { contract: taskContract, ids: [1] }, nothing);
   });
 
   test("holdStream takes a scoped stream's scope, and none for a global stream", () => {

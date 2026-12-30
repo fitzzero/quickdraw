@@ -7,8 +7,8 @@
 // script against a built server with React and TanStack refused).
 //
 // A script holds live data here too: `liveStoreOf` runs the live stores the
-// hooks use over a cache of its own, and `holdCollection`, `holdEntity` and
-// `holdStream` read rows, collection scopes and stream feeds from it. What
+// hooks use over a cache of its own, and `holdCollection`, `holdEntity`,
+// `holdEntities` and `holdStream` read rows, collection scopes and stream feeds from it. What
 // `mutationOf` sends shows there at once, as `useMutation`'s does in the
 // hooks, and `editsOf` keeps what somebody types until the server has it.
 //
@@ -60,6 +60,8 @@ export {
   type CallRequest,
   type CallResult,
 } from "./call";
+// Why a call failed, as a sentence for a person (RFC 0003 section 11.2).
+export { whyOf, type Reason } from "./why";
 export { callMethod, type MethodInput, type MethodRequest } from "./callMethod";
 export { reloadOncePerSession } from "./reload";
 export { newId } from "./newId";
@@ -76,10 +78,12 @@ export {
 export { liveStoreOf, type LiveStore } from "./live/liveStore";
 export { holdCollection, type HoldCollectionTarget } from "./live/holdCollection";
 export { holdEntity, type HoldEntityTarget } from "./live/holdEntity";
+export { holdEntities, type EntitiesHolding, type HoldEntitiesTarget } from "./live/holdEntities";
 export { holdStream, type HoldStreamTarget } from "./live/holdStream";
 export type {
   CollectionHolding,
   CollectionSnapshot,
+  EntitiesSnapshot,
   EntityHolding,
   EntitySnapshot,
   Holding,

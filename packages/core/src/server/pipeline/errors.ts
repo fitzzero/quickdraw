@@ -36,11 +36,30 @@ export function abortError(signal: AbortSignal): QuickdrawError {
   return reason instanceof QuickdrawError && reason.code === "TIMEOUT" ? reason : cancelledError();
 }
 
+/** The code of a known request error of Prisma's, such as `P2002`. */
+function prismaCode(error: unknown): unknown {
+  return error instanceof Error && error.name === "PrismaClientKnownRequestError"
+    ? (error as Error & { readonly code?: unknown }).code
+    : undefined;
+}
+
+/**
+ * True when a write failed because another row has that value already: a name,
+ * an address, an id (Prisma's `P2002`). Also for the `CONFLICT` that another
+ * service's method, called through `ctx.services`, made of one. False for a
+ * `CONFLICT` that a handler throws by itself. In a transaction, catch it
+ * outside: PostgreSQL has ended that one.
+ *
+ * @example
+ * if (isTaken(error)) return { error: "name_taken" };
+ */
+export function isTaken(error: unknown): boolean {
+  const thrown = error instanceof QuickdrawError ? error.cause : error;
+  return prismaCode(thrown) === "P2002";
+}
+
 function prismaError(error: unknown): QuickdrawError | undefined {
-  if (!(error instanceof Error) || error.name !== "PrismaClientKnownRequestError") {
-    return undefined;
-  }
-  const { code } = error as Error & { readonly code?: unknown };
+  const code = prismaCode(error);
   if (code === "P2002") {
     return new QuickdrawError("CONFLICT", "A unique constraint failed");
   }

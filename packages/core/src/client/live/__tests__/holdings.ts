@@ -6,6 +6,7 @@ import { z } from "zod";
 import { defineContract } from "../../../contract/defineContract";
 import { query } from "../../../contract/methods";
 import { holdCollection } from "../holdCollection";
+import { holdEntities } from "../holdEntities";
 import { holdEntity } from "../holdEntity";
 import { holdQuery } from "../holdQuery";
 import { holdStream } from "../holdStream";
@@ -30,6 +31,14 @@ export const REFRESHED = [
     answer: { ok: true, r: [{ ok: true, rev: 1, d: mine }] },
     shown: { data: mine },
     nothing: { data: undefined, isLoading: true },
+  },
+  {
+    name: "several rows",
+    hold: (live: LiveStore) => holdEntities(live, { contract: chat, ids: ["m1"] }, nothing),
+    event: "qd:sub",
+    answer: { ok: true, r: [{ ok: true, rev: 1, d: mine }] },
+    shown: { data: [mine] },
+    nothing: { data: [undefined], isLoading: true },
   },
   {
     name: "a scope",

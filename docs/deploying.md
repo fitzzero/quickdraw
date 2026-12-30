@@ -472,7 +472,7 @@ restart. `packages/core/src/prisma/postgres/silent.test.ts` has each case.
 | The line broke while a write or a COMMIT waited  | the same                                                    | `true`                    |
 | The line broke while a read waited               | Prisma's error. A page hears `INTERNAL`, and asks once more | `false`                   |
 | There was no connection, so nothing was sent     | an error, often `No connection to the database: …`          | `false`                   |
-| The database said no                             | Prisma's error, such as `P2002`                             | `false`                   |
+| The database said no                             | Prisma's error, such as `P2002` (`isTaken`)                 | `false`                   |
 
 The `cause` of a `TIMEOUT` is the error it came from: Prisma's, which names the
 call, or after a COMMIT what `pg` said. The log always has what `pg` said.

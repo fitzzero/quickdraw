@@ -2,18 +2,19 @@
 // 11.5): the entry the live stores keep of it, with the overlays of
 // optimistic mutations laid over it. The hooks (`useCollection.ts`,
 // `useEntity.ts`) and a live store's holdings (`holdCollection.ts`,
-// `holdEntity.ts`) show exactly this, so an edit, an added item or a refused
+// `holdEntity.ts`, `holdEntities.ts`) show exactly this, so an edit, an added item or a refused
 // one looks the same to both.
 //
 // Pure functions, React-free, and TanStack-free.
 
 import type { CollectionFacts } from "../../contract/facts";
+import type { QuickdrawError } from "../../protocol/errors";
 import type { OverlayView } from "../optimistic";
 import type { RefusedItem } from "../refused";
 import type { CollectionEntry } from "./collectionLoads";
 import type { CollectionState } from "./collectionStore";
 import { EMPTY_ENTITY, type EntityEntry } from "./entities";
-import type { CollectionSnapshot, EntitySnapshot } from "./holding";
+import type { CollectionSnapshot, EntitiesSnapshot, EntitySnapshot } from "./holding";
 import { showCollection, type CollectionView, type RowPredicate } from "./views";
 
 const NO_IDS: ReadonlySet<string> = new Set();
@@ -108,4 +109,29 @@ export function shownRow<Row>(
     isRemoved: held.removed || (held.data !== undefined && data === undefined),
     error: held.error,
   };
+}
+
+/** What is shown of rows `ids`, in that order: `entries`' ones, under `overlays`. An empty id shows nothing. */
+export function shownEntities<Row>(
+  ids: readonly string[],
+  entries: readonly (EntityEntry<Row> | null | undefined)[],
+  overlays: OverlayView,
+  active = true,
+): EntitiesSnapshot<Row> {
+  const data: (Row | undefined)[] = [];
+  const byId = new Map<string, Row>();
+  const errors = new Map<string, QuickdrawError>();
+  let isLoading = false;
+  for (const [position, id] of ids.entries()) {
+    const row = shownRow(entries[position], overlays, active && id !== "");
+    data.push(row.data);
+    if (row.data !== undefined) {
+      byId.set(id, row.data);
+    }
+    if (row.error !== null) {
+      errors.set(id, row.error);
+    }
+    isLoading ||= row.isLoading;
+  }
+  return { data, byId, isLoading, error: errors.values().next().value ?? null, errors };
 }
