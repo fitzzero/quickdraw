@@ -38,6 +38,8 @@ import {
   checksRowsItself,
   dependsOnCaller,
   type AnyService,
+  isWholeContract,
+  NEEDS_WHOLE_CONTRACT,
 } from "../../service";
 import { kitEntry, rowlessMethods } from "../rowless";
 import { bulkFallback, everyRowProblem } from "./access";
@@ -57,16 +59,11 @@ function fail(message: string): never {
 
 /** The kit's methods in the contract, with what each was made for. */
 function kitMethods(contract: unknown): [string, CrudSpec][] {
-  const valid =
-    isRecord(contract) &&
-    typeof contract.name === "string" &&
-    isRecord(contract.methods) &&
-    Object.isFrozen(contract);
-  if (!valid) {
-    fail("the first argument must be a contract from defineContract");
+  if (!isWholeContract(contract)) {
+    fail(NEEDS_WHOLE_CONTRACT);
   }
   const found: [string, CrudSpec][] = [];
-  for (const [name, def] of Object.entries(contract.methods as UnknownRecord)) {
+  for (const [name, def] of Object.entries(contract.methods)) {
     const spec = crudSpecOf(def);
     if (spec !== undefined) {
       found.push([name, spec]);

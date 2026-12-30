@@ -63,6 +63,8 @@ import {
   markGrantsEditor,
   type AnyService,
   type ServedContext,
+  isWholeContract,
+  NEEDS_WHOLE_CONTRACT,
 } from "../../service";
 import { relationKeysOf } from "../columns";
 import { kitEntry, rowlessMethods } from "../rowless";
@@ -110,16 +112,11 @@ function fail(message: string): never {
 
 /** The admin kit's methods in the contract, with what each was made for; at least one. */
 function kitMethods(contract: unknown): [string, AdminSpec][] {
-  const valid =
-    isRecord(contract) &&
-    typeof contract.name === "string" &&
-    isRecord(contract.methods) &&
-    Object.isFrozen(contract);
-  if (!valid) {
-    fail("the first argument must be a contract from defineContract");
+  if (!isWholeContract(contract)) {
+    fail(NEEDS_WHOLE_CONTRACT);
   }
   const found: [string, AdminSpec][] = [];
-  for (const [name, def] of Object.entries(contract.methods as UnknownRecord)) {
+  for (const [name, def] of Object.entries(contract.methods)) {
     const spec = adminSpecOf(def);
     if (spec !== undefined) {
       found.push([name, spec]);
