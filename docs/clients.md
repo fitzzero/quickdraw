@@ -46,19 +46,20 @@ the last answer, however old, and asks nothing; `useQuery` asks again once
 that is stale. Call the second one's `refresh()` when the contract gives the
 query no `watch`. The kits' lists have none.
 
-| To                                                    | With React                                | Without React                                           |
-| ----------------------------------------------------- | ----------------------------------------- | ------------------------------------------------------- |
-| call a method once                                    | `qd.<service>.<method>.call`              | `callMethod`                                            |
-| hold rows, lists and streams                          | `useEntity`, `useCollection`, `useStream` | `holdEntity`, `holdCollection`, `holdStream`            |
-| read a row again after it failed                      | `refresh()` of `useEntity`                | `refresh()` of `holdEntity`                             |
-| ask a query again when what it watches changes        | `useQuery`                                | `holdQuery`                                             |
-| show a change before the server answers               | `useMutation`                             | `mutationOf`                                            |
-| stay in a room over every new connection              | `useJoin`                                 | `holdJoin`                                              |
-| send on a channel                                     | `useChannel`                              | `channelOf`                                             |
-| hear an event                                         | `useEvent`                                | `onEvent`                                               |
-| see who is in a room                                  | `usePresence`                             | `holdPresence`                                          |
-| search while somebody types                           | `useSearch`                               | `holdQuery` of the search kit's method, per text        |
-| see which services an admin may, and draw their pages | `useAdminServices`, `adminOf`             | `holdQuery` and `callMethod` of the admin kit's methods |
+| To                                                         | With React                                  | Without React                                           |
+| ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- |
+| call a method once                                         | `qd.<service>.<method>.call`                | `callMethod`                                            |
+| hold rows, lists and streams                               | `useEntity`, `useCollection`, `useStream`   | `holdEntity`, `holdCollection`, `holdStream`            |
+| read a row again after it failed                           | `refresh()` of `useEntity`                  | `refresh()` of `holdEntity`                             |
+| ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                                             |
+| show a change before the server answers                    | `useMutation`                               | `mutationOf`                                            |
+| let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                                               |
+| stay in a room over every new connection                   | `useJoin`                                   | `holdJoin`                                              |
+| send on a channel                                          | `useChannel`                                | `channelOf`                                             |
+| hear an event                                              | `useEvent`                                  | `onEvent`                                               |
+| see who is in a room                                       | `usePresence`                               | `holdPresence`                                          |
+| search while somebody types                                | `useSearch`                                 | `holdQuery` of the search kit's method, per text        |
+| see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdQuery` and `callMethod` of the admin kit's methods |
 
 The last two have no function of their own there yet: the app waits for a
 pause in the typing itself, and asks each service's `adminMeta` what it may
@@ -73,6 +74,90 @@ A React server component calls over HTTP instead, with
 `createServerCaller(contracts, { url, headers })` from
 `@fitzzero/quickdraw-core/utils`. The README's "Server components and other
 runtimes" section shows both.
+
+### Inputs that save
+
+`editsOf(live, { contract, method })` ties the inputs of a page to a mutation.
+It keeps what somebody changes until the server has it, and says for each field
+what to show. The page hands it the row that it has already, from `holdEntity`
+or `holdCollection`. So there is no second copy of the row, and a list of a
+thousand rows needs one `editsOf`. The README has a whole page with it.
+
+| `its = edits.of(row)`                                                      | What it gives                                          |
+| -------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `its.text("name")`, `its.long("note")` (many lines), `its.number("seats")` | `{ value, onType, onEnter, onEscape, onLeave, wrong }` |
+| `its.toggle("isPacked")`                                                   | `{ on, onToggle, wrong }`                              |
+| `its.choice("size", options)`, `its.choice("seats")` for a slider          | `{ value, options, onChoose, wrong }`                  |
+| `its.save`, `its.back`                                                     | a function, or `null` while there is nothing to do     |
+| `its.is`, and `edits.is` for all rows                                      | `"saving"`, `"saved"`, `"waiting"` or `null`           |
+| `its.wrong`                                                                | what is wrong with a whole form, or `undefined`        |
+
+`onType`, `onToggle` and `onChoose` are `null` while nobody can use the input:
+the row isn't there yet, or `edits.of(row, { mayChange: false })` says so. The
+fields and their types come from the contract. A field that the method doesn't
+take is a compile error, and so is an option that the contract doesn't know.
+Where the method takes `null`, the compiler asks what an emptied field is:
+`its.text("email", null)`.
+
+This is what one sees:
+
+| Somebody                                              | The input                                                                                                    | `is`                                       | Everything else that the live store holds |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------ | ----------------------------------------- |
+| reads                                                 | what the server has                                                                                          | `null`, or `"saved"` until the next change | the same                                  |
+| types                                                 | what they type                                                                                               | `null`                                     | still the old value                       |
+| presses Enter, leaves the field, or chooses something | that, and they can go on                                                                                     | `"saving"`                                 | the new value, at once                    |
+| is done                                               | what the server made of it                                                                                   | `"saved"`                                  | the same                                  |
+| gets a no                                             | a text stays as they typed it, a switch and a choice go back. `wrong` says why, until they change that field | `null`                                     | the old value again                       |
+| has no line                                           | what they typed or chose. It goes as soon as the line is back                                                | `"waiting"`                                | the old value until then                  |
+| types while somebody else changes the same field      | what they type. Escape shows the other's, and saving wins over it                                            | `null`                                     | the other's                               |
+
+**What saves, and when.** Enter and leaving save a field. A switch and a choice
+save at once, and a text of many lines after a pause of a second. Escape takes
+back what isn't on its way yet. The first change of a field goes at once. Each
+further one goes when nothing has happened in that field for 300 ms, so
+whoever pulls a slider makes two calls. While a call is on its way, the next
+change of that field waits for its answer.
+
+**With a button.** `saves: "together"` sends all changed fields of a row with
+`its.save()`, for values that only mean something together, such as the
+beginning and the end of a stay. `saves: "new"` sends the whole row, for a
+method that makes one: hand `edits.of` a blank row with an `id` from `newId()`,
+and `onSaved` says when it's there. In both, a refused switch stays as it was
+set, and Escape is left to the dialog.
+
+**What stands at a field.** The server's sentence, which stands once in the
+contract's schema: `z.string().min(1, "Give it a name")`. A handler that refuses
+one field throws the same,
+`new QuickdrawError("VALIDATION", "Taken", { issues: [{ path: ["name"], message: "That name is taken" }] })`.
+`why(error)` gives the words for every other error, and `refused(answer)` those
+for an answer that is a "no", `{ error: "name_taken" }` for example. With
+`check: { seats: (value, all) => ... }` the page itself says something before
+the server does. It never speaks first, only once somebody is done with the
+field. When the changes stand in one key of the input, `{ id, data: { name } }`,
+say `key: "data"`.
+
+**No word is lost.** What somebody was done with goes, whatever happens: a
+second change while the first is on its way, a line that breaks before the
+answer, a break that the server asks for, or a page that they leave. When the
+last listener has gone, a field that is typed and right is sent too. Two things
+are up to the app:
+
+- Whoever takes a field away while a listener stays, for a line at the top that
+  says "saved" for example, calls `its.save?.()` first. A field that goes with
+  its box tells nobody that it was left.
+- Two people in one field don't see each other's letters. The last one who saves
+  wins, without a word. What somebody else writes into a field shows once your
+  own change of it is done. For a text that two people write at once, use a
+  channel.
+
+A new row whose answer got lost isn't sent again by itself, since the server may
+have it: `its.wrong` says so, and the next press sends it with the same `id`.
+When somebody else signs in, all changes are gone, and none is ever sent as them.
+
+`edits.of(row)` gives back the same object, with the same inputs, until that row
+or one of its own changes is another one. So a list can leave out what hasn't
+changed (`memo` in React), and a letter costs one row. In React,
+`useSyncExternalStore(mine.subscribe, mine.current)` follows it.
 
 ### Pages that only load what they use
 
