@@ -407,9 +407,17 @@ describe("a user's own row", () => {
     });
   });
 
-  it("that changes names nobody", () => {
-    expect(taken({ model: "user", id: "ben", op: "update", fields: ["name"] })).toEqual(NOTHING);
-  });
+  it.each([
+    ["changed", { op: "update", fields: ["name"] }],
+    ["touched", { op: "update", fields: [ANY_FIELD] }],
+    ["written by an upsert that read nothing", { op: "create", mayHaveExisted: true }],
+    ["deleted and made anew", { op: "create", before: {} }],
+  ] as const)(
+    "that is %s names nobody, and isn't looked for: it's still there",
+    (_name, change) => {
+      expect(taken(row("user", { id: "ben", ...change }))).toEqual(NOTHING);
+    },
+  );
 });
 
 describe("a user's service-wide grants", () => {
@@ -421,6 +429,7 @@ describe("a user's service-wide grants", () => {
     ["touched", account({ fields: [ANY_FIELD] })],
     ["written by an upsert that read nothing", account({ op: "create", mayHaveExisted: true })],
     ["gone with the user", account({ op: "delete", fields: [] })],
+    ["gone, since the user is made anew", account({ op: "create", fields: ["name"], before: {} })],
   ])("name that user when they are %s", (_name, write) => {
     expect(taken(write)).toEqual({ users: ["ben"], looksFor: 1, changes: [] });
   });

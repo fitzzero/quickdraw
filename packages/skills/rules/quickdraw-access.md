@@ -370,6 +370,9 @@ channel `requires`.
   `ctx.rooms.leave`, `qd.disconnectUser`, an `onCommitted`. For the people
   concerned their closed connection makes up for it. Put anything else that
   has to happen in a `finally`, never after the `await` alone.
+- Delete a user by the `id`, or inside `db.$transaction(async (tx) => ...)`,
+  never with a lone `db.user.delete({ where: { email } })`: when the answer to
+  that one gets lost, nobody knows whose pages to close.
 
 ## Testing
 

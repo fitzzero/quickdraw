@@ -51,6 +51,11 @@ type Losers = readonly string[] | undefined;
 
 const NOBODY_KNOWS: readonly string[] = Object.freeze([]);
 
+/** True when a row is gone with all that hung on it, also when the same writes have made another one with its id. */
+function isGone({ op, before }: WriteRecord): boolean {
+  return op === "delete" || (op === "create" && before !== undefined);
+}
+
 /** The columns that a policy reads and whose old values don't say whom they gave what. */
 function silentColumns(policy: AnyAccessPolicy): readonly string[] {
   return policy.names === undefined
@@ -77,6 +82,10 @@ function byColumns({ policy, columns }: Binding, write: WriteRecord): Losers {
   if (write.op === "delete") {
     // Only `owner("id")` names somebody by that: the user whose own row it is.
     return hasId(write) ? [...(policy.names?.({ id: write.id }).keys() ?? [])] : NOBODY_KNOWS;
+  }
+  // It hangs on nothing but the row, and the row is there.
+  if (columns.length === 0) {
+    return undefined;
   }
   if (before === undefined || policy.names === undefined) {
     return NOBODY_KNOWS;
@@ -140,10 +149,8 @@ function losersBy(rule: Rule, write: WriteRecord, gone: ReadonlySet<string>): Lo
   if (rule.kind === "members") {
     return byMembership(rule, write, gone);
   }
-  // The row that memberships are on. As long as it's there, it has them all. One that the same
-  // writes have deleted and made anew has none.
-  const wasDeleted = write.op === "create" && write.before !== undefined;
-  return write.op === "delete" || wasDeleted ? NOBODY_KNOWS : undefined;
+  // The row that memberships are on. As long as it's there, it has them all.
+  return isGone(write) ? NOBODY_KNOWS : undefined;
 }
 
 /** The columns of a row that its service's access hangs on, by one rule: none for a row that memberships are on. */
@@ -172,9 +179,9 @@ function byGrants(source: GrantsSource | undefined, write: WriteRecord): Loss[] 
   if (source === undefined || modelKey(source.model) !== modelKey(write.model) || !hasId(write)) {
     return [];
   }
-  const { id, op, fields } = write;
+  const { id, fields } = write;
   const { column } = source;
-  return op === "delete" || fields.includes(column) || fields.includes(ANY_FIELD)
+  return isGone(write) || fields.includes(column) || fields.includes(ANY_FIELD)
     ? [{ users: [id], columns: [column] }]
     : [];
 }
