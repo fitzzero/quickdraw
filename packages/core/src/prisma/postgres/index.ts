@@ -54,7 +54,8 @@ interface Opened<C> {
  * the app's `PrismaClient`. Nothing opens before the first use, so importing
  * the module needs no `DATABASE_URL`.
  *
- * It needs PostgreSQL 12, `pg` 8.21 and `@prisma/adapter-pg` 7 or newer.
+ * It needs PostgreSQL 12, `pg` 8.21, `@prisma/client` 7.8 and
+ * `@prisma/adapter-pg` 7, or newer.
  * docs/deploying.md, "When the database goes silent", has all of it.
  *
  * @example

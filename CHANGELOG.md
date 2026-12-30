@@ -14,7 +14,8 @@ places of that change in an app, or makes the edit.
   (untracked), `close` and `problem`. No query waits for ever when the database
   goes silent, and nothing that was called stored gets lost with a connection that
   was dead or had something open. An app that has the template's `client.ts` and
-  `answers.ts` can delete them. It needs `pg` 8.21 and `@prisma/adapter-pg` 7.
+  `answers.ts` can delete them. It needs `pg` 8.21,
+  `@prisma/client` 7.8 and `@prisma/adapter-pg` 7.
   `docs/deploying.md`, "When the database goes silent", has the settings and what
   each kind of error means.
 - **`isUnknownOutcome(error)`** on `./prisma` says that nobody knows whether a

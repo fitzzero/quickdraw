@@ -509,7 +509,9 @@ that it can't read for no limit.
   whose query and ROLLBACK both get no answer takes twice the limit.
 - **With less, a slow query fails too,** also when the database is well. A
   transaction that rests for longer than the limit is ended by the database.
-- **It needs PostgreSQL 12, `pg` 8.21 and `@prisma/adapter-pg` 7, or newer.**
+- **It needs PostgreSQL 12, `pg` 8.21, `@prisma/client` 7.8 and
+  `@prisma/adapter-pg` 7, or newer.** An older client refuses
+  `queryPlanCacheMaxSize`, one of the options that it is made with.
   An older PostgreSQL doesn't know `tcp_user_timeout`, and then there is no
   connection at all. An older `pg` is refused with a sentence, and so are two
   copies of `pg`, one for the app and one for the adapter.

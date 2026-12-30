@@ -47,7 +47,7 @@ entries you import need.
 | `./server/express`                      | `express-rate-limit`                                                                    |
 | `./server/otel`                         | `@opentelemetry/api`                                                                    |
 | `./prisma`                              | `@prisma/client` 7                                                                      |
-| `./prisma/postgres`                     | `@prisma/client` 7, `@prisma/adapter-pg` 7, `pg` 8.21                                   |
+| `./prisma/postgres`                     | `@prisma/client` 7.8, `@prisma/adapter-pg` 7, `pg` 8.21                                 |
 | `./client`                              | `socket.io-client`, `@tanstack/react-query` 5, `react` 19                               |
 | `./client/core`                         | `socket.io-client`                                                                      |
 | `./utils`, `./parser`                   | nothing more                                                                            |
@@ -5257,6 +5257,7 @@ closes it in the end:
 eachTest({ beforeAll, beforeEach, afterAll });
 ```
 
+- It needs `@prisma/client` 7.8, as `openDatabase` does.
 - With `TEST_DATABASE_URL` it is a real PostgreSQL, on the same line as the
   server's. Its databases begin with `test_` and `name`: one that is migrated,
   and a copy for each worker. Say `workers` when `maxWorkers` is more than the
