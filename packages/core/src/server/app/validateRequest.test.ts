@@ -68,6 +68,18 @@ describe("validateRequest", () => {
     });
   });
 
+  it("refuses a field that has the name of what every object has", () => {
+    const { res, sent } = recordingResponse();
+    const source: unknown = JSON.parse('{"constructor":"x","toString":"x","own":"x"}');
+    expect(validateRequest(z.record(z.string(), z.number()), source, res)).toBeUndefined();
+    expect(sent.status).toBe(400);
+    expect(Object.entries((sent.body as { details: object }).details)).toEqual([
+      ["constructor", [expect.any(String)]],
+      ["toString", [expect.any(String)]],
+      ["own", [expect.any(String)]],
+    ]);
+  });
+
   it("takes a schema of another library, and refuses one that answers later", () => {
     const own = (answer: "now" | "later"): StandardSchemaV1<unknown, string> => ({
       "~standard": {

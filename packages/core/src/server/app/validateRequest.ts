@@ -14,16 +14,23 @@ interface JsonResponse {
   status(code: number): { json(body: unknown): unknown };
 }
 
-/** The messages for each field, by its name: `{ name: ["Too short"] }`. */
+/**
+ * The messages for each field, by its name: `{ name: ["Too short"] }`. The
+ * names can be the caller's own, `constructor` among them, so nothing is
+ * looked up in a plain object.
+ */
 function byField(issues: ReturnType<typeof toWireIssues>): Record<string, string[]> {
-  const fields: Record<string, string[]> = {};
+  const fields = new Map<string, string[]>();
   for (const { path, message } of issues) {
     const [field] = path;
     if (field !== undefined) {
-      (fields[field] ??= []).push(message);
+      const name = String(field);
+      const messages = fields.get(name) ?? [];
+      messages.push(message);
+      fields.set(name, messages);
     }
   }
-  return fields;
+  return Object.fromEntries(fields);
 }
 
 /**
