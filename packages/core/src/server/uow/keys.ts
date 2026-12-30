@@ -6,9 +6,17 @@
 // key as JSON. No row has that id. Two of them in one transaction stay two,
 // and whoever looks for the row finds the key in it (`lostRows.ts`).
 
+import { modelKey } from "../storage";
+import type { WriteRecord } from "./types";
+
 type Values = Readonly<Record<string, unknown>>;
 
 const MARK = "?";
+
+/** One row of one table, for a set or a map: its model, however it's spelled, and its id. */
+export function rowKey({ model, id }: Pick<WriteRecord, "model" | "id">): string {
+  return `${modelKey(model)}\u0000${id}`;
+}
 
 /** The name of the row `key` finds: its columns with their values. `undefined` for a value that JSON can't hold. */
 export function nameOfKey(key: Values): string | undefined {

@@ -295,6 +295,7 @@ export function resolveSettings(
   const { access, policies } = resolveAccess(options.access, registry, storage, {
     logger,
     warnings,
+    grantsSource: parts.grantsSource,
   });
   const outputValidation = options.outputValidation ?? development;
   const slowMs = options.slowMs ?? 1_000;
@@ -336,6 +337,7 @@ export function resolveSettings(
         revisions: live.revisions,
         observe: createFlushRecorder({ logger, onFlush: options.onFlush, listener, slowMs }),
         slowMs,
+        lost: { doubt: policies.doubt, reconnect: live.reconnect },
       },
     ),
     versions: options.versions ?? live.versions,

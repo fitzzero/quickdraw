@@ -9,8 +9,10 @@
 // | the role of a membership row changes        | its user, unless the new role is     |
 // |                                             | known to give at least as much       |
 // | the columns of `owner` or `jsonAcl` change  | whoever the old ones give more       |
-// | a row is deleted whose own id names its     | that user                            |
-// | user (`owner("id")`)                        |                                      |
+// | a user's service-wide grants are written    | that user                            |
+// | (`auth.serviceAccessSource`)                |                                      |
+// | a user's own row is deleted: the grants are | that user                            |
+// | in it, or a policy says `owner("id")`       |                                      |
 // | a membership row, with the row it's on      | nobody: nothing new can be written   |
 // | deleted by the same writes                  | there for anybody to read            |
 // | any other row is deleted, a column changes  | nobody, since nobody can say who. The |
@@ -22,7 +24,7 @@
 // leaves them reading, so what isn't known counts as less.
 
 import { modelKey } from "../storage";
-import { keyInName } from "../uow/keys";
+import { isNew, keyInName, rowKey } from "../uow/records";
 import { ANY_FIELD, type WriteRecord } from "../uow/types";
 import type { Binding } from "./bindings";
 import type { AccessCache } from "./cache";
@@ -35,6 +37,7 @@ import {
   type FindTaken,
   type Rule,
   type Taken,
+  type Taking,
 } from "./changes";
 import { meetsLevel } from "./levels";
 import { anyOfPolicies } from "./policies/anyOf";
@@ -45,10 +48,6 @@ import { roleLevel } from "./tools";
 type Losers = readonly string[] | undefined;
 
 const NOBODY_KNOWS: readonly string[] = Object.freeze([]);
-
-function rowKey(model: string, id: string): string {
-  return `${modelKey(model)}\u0000${id}`;
-}
 
 /** The columns that a policy reads and whose old values don't say whom they gave what. */
 function silentColumns(policy: AnyAccessPolicy): readonly string[] {
@@ -102,7 +101,7 @@ function byMembership(
     return NOBODY_KNOWS;
   }
   const [user, entry] = pair;
-  if (gone.has(rowKey(binding.model, entry))) {
+  if (gone.has(rowKey({ model: binding.model, id: entry }))) {
     return undefined;
   }
   const now = write.op === "delete" ? undefined : keyIn(read, after, undefined);
@@ -130,55 +129,89 @@ function losersBy(rule: Rule, write: WriteRecord, gone: ReadonlySet<string>): Lo
   return write.op === "delete" || write.before !== undefined ? NOBODY_KNOWS : undefined;
 }
 
-/** True for a row that is new for sure: nobody had anything of it. */
-function isNew({ op, before, mayHaveExisted }: WriteRecord): boolean {
-  return op === "create" && before === undefined && mayHaveExisted !== true;
+/** The columns of a row that its service's access hangs on, by one rule: none for a row that memberships are on. */
+function columnsOf(rule: Rule): readonly string[] {
+  if (rule.kind === "anchor") {
+    return [];
+  }
+  return rule.kind === "rows" ? rule.binding.columns : rule.columns;
+}
+
+/** Where users' service-wide grants are stored: `auth.serviceAccessSource`. */
+export interface GrantsSource {
+  readonly model: string;
+  readonly column: string;
+}
+
+/** What a write takes for one reason: from whom, and the columns this hangs on. */
+interface Loss {
+  readonly users: readonly string[];
+  readonly columns: readonly string[];
+}
+
+/** Finds whom a write concerns by nothing but the id of its row, which is a user's. */
+function createLossById(
+  bindings: ReadonlyMap<string, Binding>,
+  source: GrantsSource | undefined,
+): (write: WriteRecord) => Loss[] {
+  return ({ model, id, op, fields }) => {
+    const key = modelKey(model);
+    // A delete by another key: nobody knows whose row it was.
+    if (keyInName(id) !== undefined) {
+      return [];
+    }
+    const losses: Loss[] = [];
+    if (source !== undefined && modelKey(source.model) === key) {
+      const { column } = source;
+      if (op === "delete" || fields.includes(column) || fields.includes(ANY_FIELD)) {
+        losses.push({ users: [id], columns: [column] });
+      }
+    }
+    // The rules leave out a policy that reads no column but the id.
+    for (const binding of op === "delete" ? bindings.values() : []) {
+      const users = binding.model === key ? [...(binding.policy.names?.({ id }).keys() ?? [])] : [];
+      if (users.length > 0) {
+        losses.push({ users, columns: [] });
+      }
+    }
+    return losses;
+  };
 }
 
 /**
- * What writes may have taken, by the policies in `bindings`. The levels that
- * `cache` keeps of those rows are dropped at once, or a page could be let in
- * from memory.
+ * What writes may have taken, by the policies in `bindings` and the grants in
+ * `source`. The levels that `cache` keeps of those rows are dropped at once,
+ * or a page could be let in from memory.
  */
 export function createFindTaken(
   bindings: ReadonlyMap<string, Binding>,
   cache: AccessCache | undefined,
+  source?: GrantsSource,
 ): FindTaken {
   const rules = rulesByModel(bindings);
-  /** Whom a deleted row names by its id alone. The rules leave out a policy that reads no other column. */
-  const ownersOf = ({ op, model, id }: WriteRecord): string[] =>
-    op !== "delete" || keyInName(id) !== undefined
-      ? []
-      : [...bindings.values()]
-          .filter((binding) => binding.model === modelKey(model))
-          .flatMap(({ policy }) => [...(policy.names?.({ id }).keys() ?? [])]);
+  const lossById = createLossById(bindings, source);
 
   return (writes): Taken => {
     const changes = new Changes();
+    const gone = new Set(writes.filter(({ op }) => op === "delete").map(rowKey));
     const users = new Set<string>();
-    const gone = new Set(
-      writes.filter(({ op }) => op === "delete").map(({ model, id }) => rowKey(model, id)),
-    );
-    const taking = writes.filter((write) => {
-      if (isNew(write)) {
-        return false;
-      }
-      const owners = ownersOf(write);
-      let takes = owners.length > 0;
-      const losers = [...owners];
+    const taking: Taking[] = [];
+    for (const write of writes.filter((one) => !isNew(one))) {
+      const losses = lossById(write);
       for (const rule of rules.get(modelKey(write.model)) ?? []) {
-        const some = losersBy(rule, write, gone);
-        if (some !== undefined) {
-          takes = true;
-          losers.push(...some);
+        const losers = losersBy(rule, write, gone);
+        if (losers !== undefined) {
+          losses.push({ users: losers, columns: columnsOf(rule) });
           apply(rule, write, cache, changes);
         }
       }
-      for (const user of losers) {
+      for (const user of losses.flatMap((loss) => loss.users)) {
         users.add(user);
       }
-      return takes;
-    });
+      if (losses.length > 0) {
+        taking.push({ write, columns: [...new Set(losses.flatMap((loss) => loss.columns))] });
+      }
+    }
     return { writes: taking, changes: changes.all, users };
   };
 }

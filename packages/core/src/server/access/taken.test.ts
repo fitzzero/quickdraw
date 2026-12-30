@@ -74,7 +74,8 @@ const storage: StorageAdapter = {
   unitOfWork: untrackedUnitOfWork,
 };
 const bindings = bindPolicies(createRegistry(services), storage);
-const findTaken = createFindTaken(bindings, undefined);
+// The grants are in a table that no policy reads.
+const findTaken = createFindTaken(bindings, undefined, { model: "Account", column: "grants" });
 
 /** Who is named, how many of the writes the server looks for, and what their flush would report. */
 function taken(...writes: WriteRecord[]) {
@@ -319,6 +320,54 @@ describe("a user's own row", () => {
 
   it("that changes names nobody", () => {
     expect(taken({ model: "user", id: "ben", op: "update", fields: ["name"] })).toEqual(NOTHING);
+  });
+});
+
+describe("a user's service-wide grants", () => {
+  const account = (change: Partial<WriteRecord>): WriteRecord =>
+    row("account", { id: "ben", fields: ["grants"], ...change });
+
+  it.each([
+    ["written", account({ fields: ["name", "grants"] })],
+    ["touched", account({ fields: [ANY_FIELD] })],
+    ["written by an upsert that read nothing", account({ op: "create", mayHaveExisted: true })],
+    ["gone with the user", account({ op: "delete", fields: [] })],
+  ])("name that user when they are %s", (_name, write) => {
+    expect(taken(write)).toEqual({ users: ["ben"], looksFor: 1, changes: [] });
+  });
+
+  it.each([
+    ["another column is written", account({ fields: ["name"] })],
+    ["the user is new", account({ op: "create", after: {} })],
+    [
+      "the user is deleted by a key that doesn't say who it is",
+      account({ id: nameOfKey({ email: "ben@example.com" }), op: "delete", fields: [] }),
+    ],
+  ])("name nobody, and aren't looked for, when %s", (_name, write) => {
+    expect(taken(write)).toEqual(NOTHING);
+  });
+});
+
+describe("the columns that a look reads", () => {
+  it("are those that access hangs on, for every reason at once", () => {
+    const touched = [
+      member("m1", { fields: [ANY_FIELD] }),
+      row("chat", { fields: [ANY_FIELD] }),
+      row("document", { fields: [ANY_FIELD] }),
+      row("account", { fields: [ANY_FIELD] }),
+      row("user", { op: "delete" }),
+    ];
+    const columns = findTaken(touched).writes.map((one) => [
+      one.write.model,
+      [...one.columns].sort(),
+    ]);
+    expect(columns).toEqual([
+      ["chatMember", ["chatId", "role", "userId"]],
+      ["chat", ["ownerId"]],
+      ["document", ["acl", "ownerId", "visibility"]],
+      ["account", ["grants"]],
+      ["user", []],
+    ]);
   });
 });
 

@@ -32,8 +32,9 @@ import type { LateWatch } from "./lateWatch";
 import { mergeRecords } from "./records";
 import type { UnitOfWorkScope, WriteRecord } from "./types";
 
-// The dispatcher's tracked writes make it through this module, within their import budget.
+// The dispatcher's tracked writes make them through this module, within their import budget.
 export { createLateWatch } from "./lateWatch";
+export { createLostWrites, type LostWritesParts } from "./lostWrites";
 
 /** How many rows a failure's log entry names. */
 const LOGGED_ROWS = 20;

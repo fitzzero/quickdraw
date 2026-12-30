@@ -23,7 +23,11 @@
 //   delete records read, per junction, concatenated; none unless every one
 //   of them read that junction's.
 
+import { rowKey } from "./keys";
 import { ANY_FIELD, type WriteRecord } from "./types";
+
+// Whoever reads merged records asks these of their ids, from here within its import budget.
+export { keyInName, rowKey } from "./keys";
 
 type Values = Readonly<Record<string, unknown>>;
 
@@ -81,6 +85,11 @@ function sinceLastDelete(history: History): readonly WriteRecord[] {
 /** True when the row's first write certainly created it: not an upsert that read nothing. */
 function created(first: WriteRecord): boolean {
   return first.op === "create" && first.mayHaveExisted !== true;
+}
+
+/** True for a merged record of a row that is new for sure: nobody had anything of it before. */
+export function isNew(write: WriteRecord): boolean {
+  return created(write) && write.before === undefined;
 }
 
 /** The `links` of a row merged into a delete: every delete record's, per junction each read. */
@@ -153,4 +162,19 @@ export function mergeRecords(records: readonly WriteRecord[]): WriteRecord[] {
     }
   }
   return [...rows.values()].flatMap((history) => mergeRow(history) ?? []);
+}
+
+/**
+ * The records merged for whoever asks what they have taken from somebody
+ * (`lostWrites.ts`): a create that may have found its row goes on saying so,
+ * whatever else was done to the row. A flush has no use for that, since its
+ * sinks send a created row whole either way.
+ */
+export function mergeInDoubt(records: readonly WriteRecord[]): WriteRecord[] {
+  const found = new Set(records.filter((record) => record.mayHaveExisted === true).map(rowKey));
+  return mergeRecords(records).map((record) =>
+    record.op === "create" && found.has(rowKey(record))
+      ? { ...record, mayHaveExisted: true }
+      : record,
+  );
 }

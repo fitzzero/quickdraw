@@ -16,6 +16,7 @@ import {
 import {
   createDispatcher,
   detachDispatcher,
+  lastLook,
   loopsOf,
   withServerParts,
   type Dispatcher,
@@ -750,6 +751,8 @@ function startServer<const S extends readonly AnyService[]>(
     },
   );
   const { onClose, onClosing } = shutdown;
+  // What nobody knows the end of yet: the other nodes can still be told while `drain` waits.
+  onClose(() => liveOf(created)?.track(lastLook(created)));
   onClose(sockets.stop);
   onClose(stopUpgradeGuard);
   const close = closeOf(created, shutdown.close, parts.startStats?.(logger).stop);

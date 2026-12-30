@@ -57,10 +57,26 @@ export interface AccessChange {
   readonly userId?: string;
 }
 
+/** The access change another node has sent, or `undefined` for anything else. */
+export function readAccessChange(value: unknown): AccessChange | undefined {
+  const { service, id, userId } = (value ?? {}) as Readonly<Record<string, unknown>>;
+  const isName = (part: unknown): part is string => typeof part === "string" && part.length > 0;
+  if (!isName(service)) {
+    return undefined;
+  }
+  return { service, ...(isName(id) ? { id } : {}), ...(isName(userId) ? { userId } : {}) };
+}
+
+/** A write that may take something from somebody, with the columns of its row that this hangs on. */
+export interface Taking {
+  readonly write: WriteRecord;
+  readonly columns: readonly string[];
+}
+
 /** What writes may have taken from somebody, as long as nobody knows whether they are stored (`taken.ts`). */
 export interface Taken {
-  /** Those that do: they take something, or nobody can say from whom. The server looks for one of them. */
-  readonly writes: readonly WriteRecord[];
+  /** Those that do, also when nobody can say from whom. The server looks for one of them. */
+  readonly writes: readonly Taking[];
   /** What their flush would report. */
   readonly changes: readonly AccessChange[];
   /** The users who have less by them, as far as the writes themselves say. */

@@ -54,7 +54,7 @@ function countRegrant(io: QuickdrawIo): void {
 type Changed = ReadonlySet<QuickdrawServerSocket>;
 
 /** This process's sockets of `userId`. */
-function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
+export function socketsOf(io: QuickdrawIo, userId: string): QuickdrawServerSocket[] {
   return [...(io.sockets.adapter.rooms.get(userRoom(userId)) ?? [])]
     .map((socketId) => io.sockets.sockets.get(socketId))
     .filter((socket) => socket !== undefined)
