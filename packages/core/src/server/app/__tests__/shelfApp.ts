@@ -134,6 +134,9 @@ export const app = defineApp(qd, {
         },
       },
     ],
+    ...(process.env.AGENTS === "robots" && {
+      loadPrincipal: (userId: string) => (userId === "ada" ? { userId, kind: "robot" } : null),
+    }),
   },
   logger,
 });

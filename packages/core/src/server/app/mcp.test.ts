@@ -122,6 +122,24 @@ describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
     expect(agent.stderr()).toContain("the database is closed");
   });
 
+  it("acts as whoever the app says it is, and refuses whom the app refuses", async () => {
+    const settings = { AGENTS: "robots", LOG_LEVEL: "debug" };
+    const robot = client({ ...settings, MCP_USER_ID: "ada" });
+    const nobody = client({ ...settings, MCP_USER_ID: "eve" });
+    expect(await robot.call("shelfService_reader")).toEqual({
+      userId: "ada",
+      kind: "robot",
+      serviceAccess: { shelfService: "Read" },
+    });
+    expect(await nobody.call("shelfService_count")).toMatchObject({ code: "UNAUTHENTICATED" });
+    // The agent isn't told why. Whoever reads the log is
+    await nobody.says("MCP_USER_ID names nobody who may sign in");
+    for (const agent of [robot, nobody]) {
+      agent.end();
+      expect(await agent.ended).toBe(0);
+    }
+  });
+
   it("answers whoever has asked all and closed stdin before it was up", async () => {
     const agent = client({ MCP_USER_ID: "bo" });
     const asked = [

@@ -27,6 +27,15 @@ export interface McpRunning<S extends readonly AnyService[] = readonly AnyServic
   readonly tool: <I extends McpToolInputSchema>(own: McpCustomTool<S, I>) => McpCustomTool<S>;
 }
 
+/**
+ * Open until the app's principal is known. Said right away, TypeScript would
+ * take the `kind: "agent"` of a function that is written inside `defineApp`
+ * for any text, and refuse it.
+ */
+type LoadAgent<P extends Principal> = [P] extends [Principal]
+  ? (userId: string) => MaybePromise<P | null>
+  : never;
+
 /** What an agent gets of an app: a tool for each method of each service, unless this says otherwise. */
 export interface McpDefinition<
   P extends Principal = Principal,
@@ -56,5 +65,5 @@ export interface McpDefinition<
    * that person's grants, unless this gives it `serviceAccess`. Default: who
    * the sign-in's `loadPrincipal` says the person is, with the kind `"agent"`.
    */
-  readonly loadPrincipal?: (userId: string) => MaybePromise<P | null>;
+  readonly loadPrincipal?: LoadAgent<P>;
 }

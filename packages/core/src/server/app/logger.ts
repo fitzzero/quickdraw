@@ -88,24 +88,23 @@ function lineOf(
   return `${timestamp} [${shown}]: ${text}${extras}`;
 }
 
-function loggerWith(own: Fields): Logger {
-  const at =
-    (level: LogLevel) =>
-    (message: string, fields?: Fields): void => {
-      if (!isWritten(level)) {
-        return;
-      }
-      // An MCP server speaks its protocol on stdout
-      const stream = process.env.MCP_MODE === "true" ? process.stderr : process.stdout;
-      stream.write(`${lineOf(level, message, { ...own, ...fields }, stream)}\n`);
-    };
-  return Object.freeze({
-    debug: at("debug"),
-    info: at("info"),
-    warn: at("warn"),
-    error: at("error"),
-    child: (more: Fields) => loggerWith({ ...own, ...more }),
-  });
+/** Where a logger keeps what it puts into each of its lines. */
+const FIELDS = Symbol("fields");
+
+interface ServerLogger extends Logger {
+  readonly [FIELDS]: Fields;
+}
+
+/** Writes at `level`, with the fields of the logger it is called on, and with none when it's called on its own. */
+function at(level: LogLevel) {
+  return function write(this: ServerLogger | undefined, message: string, fields?: Fields): void {
+    if (!isWritten(level)) {
+      return;
+    }
+    // An MCP server speaks its protocol on stdout
+    const stream = process.env.MCP_MODE === "true" ? process.stderr : process.stdout;
+    stream.write(`${lineOf(level, message, { ...this?.[FIELDS], ...fields }, stream)}\n`);
+  };
 }
 
 /**
@@ -123,5 +122,19 @@ function loggerWith(own: Fields): Logger {
  * logger.error("The mail didn't go out", { userId, error });
  */
 export function createServerLogger(): Logger {
-  return loggerWith({});
+  const logger: ServerLogger = {
+    [FIELDS]: {},
+    debug: at("debug"),
+    info: at("info"),
+    warn: at("warn"),
+    error: at("error"),
+    // A child has its parent's own functions, as winston's has: a test that
+    // listens in on the app's logger (`vi.spyOn(logger, "error")`) hears the
+    // loggers of its services too
+    child(more) {
+      const fields = { value: { ...this[FIELDS], ...more } };
+      return Object.create(this, { [FIELDS]: fields }) as ServerLogger;
+    },
+  };
+  return logger;
 }

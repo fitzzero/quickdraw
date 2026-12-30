@@ -195,6 +195,31 @@ describe("createServerLogger", () => {
     logger.warn("Refused", { message: "by ada" });
     expect(out).toEqual(["2026-12-30 09:05:07 [warn]: Refused by ada\n"]);
   });
+
+  it("lets a test listen in on the app's logger, and hear its services' loggers too", () => {
+    const logger = createServerLogger();
+    const boards = logger.child({ service: "boardService" });
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    logger.warn("Slow");
+    boards.warn("A board wasn't stored", { board: "b1" });
+    boards.child({ page: 2 }).warn("Nor was this page");
+    expect(warn.mock.calls).toEqual([
+      ["Slow"],
+      ["A board wasn't stored", { board: "b1" }],
+      ["Nor was this page"],
+    ]);
+    expect(out).toEqual([]);
+
+    warn.mockRestore();
+    boards.warn("Again");
+    expect(out).toEqual(['2026-12-30 09:05:07 [warn]: Again {"service":"boardService"}\n']);
+  });
+
+  it("writes when a function of it is called on its own", () => {
+    const { error } = createServerLogger();
+    error("Not sent", { to: "ada" });
+    expect(out).toEqual(['2026-12-30 09:05:07 [error]: Not sent {"to":"ada"}\n']);
+  });
 });
 
 describe("quickdraw-stats", () => {

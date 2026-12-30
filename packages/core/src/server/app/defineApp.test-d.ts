@@ -86,9 +86,11 @@ describe("defineApp", () => {
             },
           }),
         ],
-        loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "agent" }),
+        loadPrincipal: async (userId) => (userId === "" ? null : { userId, kind: "agent" }),
       },
     });
+    // @ts-expect-error -- none of this app's kinds
+    defineApp(qd, { ...app, mcp: { loadPrincipal: (userId) => ({ userId, kind: "robot" }) } });
     // @ts-expect-error -- no such service
     defineApp(qd, { ...app, mcp: { without: ["taksService"] } });
     // @ts-expect-error -- no such method
