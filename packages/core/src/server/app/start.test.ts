@@ -40,7 +40,11 @@ const PRODUCTION = {
   CLIENT_URL: "https://app.example.com",
   API_URL: "https://api.example.com",
   ENCRYPTION_KEY: "0".repeat(64),
+  GOOGLE_CLIENT_ID: "id",
+  GOOGLE_CLIENT_SECRET: "secret",
 };
+/** Its app has Google and the demo. */
+const NOBODY = "Nobody could sign in: it takes GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET";
 const DEVELOPMENT = { NODE_ENV: "development", PORT: "0" };
 
 /** An app in a process of its own, with `env` for all its settings. */
@@ -102,7 +106,13 @@ describe.concurrent("an app doesn't start", { timeout: TIMEOUT_MS }, () => {
       {},
       [
         "Missing required environment variables: DATABASE_URL, JWT_SECRET, CLIENT_URL, API_URL, ENCRYPTION_KEY",
+        NOBODY,
       ],
+    ],
+    [
+      "in production when only the demo could sign anybody in",
+      { ...PRODUCTION, GOOGLE_CLIENT_ID: "", GOOGLE_CLIENT_SECRET: "" },
+      [NOBODY],
     ],
     [
       "with a development sign-in under NODE_ENV staging",

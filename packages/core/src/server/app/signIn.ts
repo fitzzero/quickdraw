@@ -126,13 +126,18 @@ function settingsOf(id: HostedSignIn): readonly [id: string, secret: string] {
 
 /**
  * What is wrong with the settings of `signIn`'s ways: a key without the other,
- * or not one key at all where there is no way without.
+ * or not one key at all where there is no way without. `"demo"` is such a way
+ * only in development and in tests, since nobody is offered it elsewhere.
  */
 export function signInProblems(
-  { with: ways }: Pick<SignIn, "with">,
+  { with: named }: Pick<SignIn, "with">,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const isSet = (name: string): boolean => (env[name] ?? "") !== "";
+  const ways = isDevelopmentEnv(env) ? named : named.filter((way) => way !== "demo");
+  if (ways.length === 0 && named.length > 0) {
+    return ['Nobody could sign in: "demo" is only there in development and in tests'];
+  }
   const pairs = ways.filter(isHosted).map(settingsOf);
   const halves = pairs.filter(([id, secret]) => isSet(id) !== isSet(secret));
   if (halves.length === 0 && pairs.length === ways.length && !pairs.flat().some(isSet)) {

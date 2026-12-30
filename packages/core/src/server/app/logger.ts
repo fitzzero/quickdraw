@@ -35,16 +35,16 @@ function timeOf(now: Date): string {
   return `${date} ${[now.getHours(), now.getMinutes(), now.getSeconds()].map(two).join(":")}`;
 }
 
-/** `fields` as JSON, with what is worth knowing of an error, a bigint as text, and `[Circular]` for a ring. */
-function stringify(fields: Fields): string {
+/** `value` as JSON, with what is worth knowing of an error, a bigint as text, and `[Circular]` for a ring. */
+function stringify(value: object): string {
   /** The objects around the one that is written now, each as it came and as it is written. */
   const around: { readonly own: unknown; readonly written: unknown }[] = [];
-  return JSON.stringify(fields, function replace(this: Fields, key: string, value: unknown) {
+  return JSON.stringify(value, function replace(this: Fields, key: string, inner: unknown) {
     const own = this[key];
     if (typeof own === "bigint") {
       return String(own);
     }
-    const written = own instanceof Error ? describeError(own) : value;
+    const written = own instanceof Error ? describeError(own) : inner;
     if (typeof written !== "object" || written === null) {
       return written;
     }
@@ -59,33 +59,58 @@ function stringify(fields: Fields): string {
   });
 }
 
-/** `fields` as JSON. What can't be written is said in its place: whoever logs must never hear of it. */
-function jsonOf(fields: Fields, safe: Fields = {}): string {
+/** `value` as text: anything that isn't a primitive or a function as JSON. */
+function textOf(value: unknown): string {
+  return typeof value === "object" && value !== null ? stringify(value) : String(value);
+}
+
+/** What `error` says. Anything can be thrown, also what can't be made text. */
+function reasonOf(error: unknown): string {
   try {
-    return stringify(fields);
-  } catch (error) {
-    return JSON.stringify({ ...safe, unwritten: String(error) });
+    return String(error);
+  } catch {
+    return "an error without a text";
   }
 }
 
+/** An error in the place of the fields, as `.catch((error) => logger.error("Failed", error))` has it, is one of them. */
+function fieldsOf(given: Fields | undefined): Fields | undefined {
+  return given instanceof Error ? { error: given } : given;
+}
+
+/** One entry of the log, in the form that `NODE_ENV` asks for. */
+function entryOf(level: LogLevel, message: string, rest: Fields, stream: NodeJS.WriteStream) {
+  const timestamp = timeOf(new Date());
+  if (process.env.NODE_ENV === "production") {
+    const own = { severity: SEVERITY[level], timestamp, level, message };
+    // First, so they stand in front, and last, so no field takes their place
+    return stringify(Object.assign({}, own, rest, own));
+  }
+  const shown = styleText(COLOR[level], level, { stream });
+  const extras = Object.keys(rest).length === 0 ? "" : ` ${stringify(rest)}`;
+  return `${timestamp} [${shown}]: ${message}${extras}`;
+}
+
+/** The line of an entry. What can't be written is said in its place: whoever logs must never hear of it. */
 function lineOf(
   level: LogLevel,
   message: string,
-  fields: Fields,
+  { always, given }: { readonly always: Fields | undefined; readonly given: Fields | undefined },
   stream: NodeJS.WriteStream,
 ): string {
-  const timestamp = timeOf(new Date());
-  // A field of that name stands behind the text, as winston has it, so nothing is lost
-  const { message: more, ...rest } = fields;
-  const text = more === undefined ? message : `${message} ${String(more)}`;
-  if (process.env.NODE_ENV === "production") {
-    const own = { severity: SEVERITY[level], timestamp, level, message: text };
-    // First, so they stand in front, and last, so no field takes their place
-    return jsonOf(Object.assign({}, own, rest, own), own);
+  let text = "";
+  try {
+    text = textOf(message);
+    // Reading a field can throw as well
+    const { message: more, ...rest } = { ...always, ...fieldsOf(given) };
+    if (more !== undefined) {
+      // A field of that name stands behind the text, as winston has it, so nothing is lost
+      text = `${text} ${textOf(more)}`;
+    }
+    return entryOf(level, text, rest, stream);
+  } catch (error) {
+    return entryOf(level, text, { unwritten: reasonOf(error) }, stream);
   }
-  const shown = styleText(COLOR[level], level, { stream });
-  const extras = Object.keys(rest).length === 0 ? "" : ` ${jsonOf(rest)}`;
-  return `${timestamp} [${shown}]: ${text}${extras}`;
 }
 
 /** Where a logger keeps what it puts into each of its lines. */
@@ -103,7 +128,7 @@ function at(level: LogLevel) {
     }
     // An MCP server speaks its protocol on stdout
     const stream = process.env.MCP_MODE === "true" ? process.stderr : process.stdout;
-    stream.write(`${lineOf(level, message, { ...this?.[FIELDS], ...fields }, stream)}\n`);
+    stream.write(`${lineOf(level, message, { always: this?.[FIELDS], given: fields }, stream)}\n`);
   };
 }
 
@@ -115,7 +140,9 @@ function at(level: LogLevel) {
  * read with each line. `child({ service })` puts its fields into each line.
  *
  * An `Error` among the fields becomes its name, text, code and stack, and one
- * of Prisma's only what shows no values. `quickdraw-stats` reads both forms.
+ * of Prisma's only what shows no values. One in the place of the fields is
+ * their `error`. No line throws: one that can't be written has its text, and
+ * says why in `unwritten`. `quickdraw-stats` reads both forms.
  *
  * @example
  * export const logger = createServerLogger();
@@ -132,7 +159,7 @@ export function createServerLogger(): Logger {
     // listens in on the app's logger (`vi.spyOn(logger, "error")`) hears the
     // loggers of its services too
     child(more) {
-      const fields = { value: { ...this[FIELDS], ...more } };
+      const fields = { value: { ...this[FIELDS], ...fieldsOf(more) } };
       return Object.create(this, { [FIELDS]: fields }) as ServerLogger;
     },
   };
