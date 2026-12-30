@@ -15,11 +15,13 @@ import {
   encryptionKeyProblem,
   isDevelopmentEnv,
   jwtSecretFromEnv,
+  jwtSecretProblem,
   missingProblem,
   portFromEnv,
   portProblem,
   settingsProblems,
   trustProxyFromEnv,
+  versionFromEnv,
 } from "./settings";
 
 const CODESPACE = "https://someone-else-3000.app.github.dev";
@@ -388,6 +390,26 @@ describe("missingProblem", () => {
     }
     expect(missingProblem(PRODUCTION)).toBeNull();
     expect(missingProblem({ NODE_ENV: "test" })).toBeNull();
+  });
+});
+
+describe("jwtSecretProblem", () => {
+  it("refuses a secret that is easily guessed, wherever it's set", () => {
+    expect(jwtSecretProblem({ JWT_SECRET: "x".repeat(31), NODE_ENV: "development" })).toBe(
+      "JWT_SECRET must have at least 32 characters (openssl rand -hex 32)",
+    );
+    expect(jwtSecretProblem({ JWT_SECRET: "x".repeat(32) })).toBeNull();
+    // Whether it may be missing is another question
+    expect(jwtSecretProblem({ JWT_SECRET: "" })).toBeNull();
+    expect(jwtSecretProblem({})).toBeNull();
+  });
+});
+
+describe("versionFromEnv", () => {
+  it("has the deploy's word before the app's", () => {
+    expect(versionFromEnv("1.2.3", { BUILD_VERSION: "f00ba4" })).toBe("f00ba4");
+    expect(versionFromEnv("1.2.3", { BUILD_VERSION: "" })).toBe("1.2.3");
+    expect(versionFromEnv(undefined, {})).toBeUndefined();
   });
 });
 

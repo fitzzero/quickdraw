@@ -10,6 +10,7 @@ import { isAccessLevel, type AccessLevel } from "../../contract/access";
 import { meetsLevel } from "../access/levels";
 import { developmentSignInsAllowed } from "../auth/devSignIns";
 import type { AllowedOrigin } from "../auth/routes/origins";
+import { MIN_JWT_SECRET_LENGTH } from "../auth/routes/tokens";
 
 type Env = NodeJS.ProcessEnv;
 
@@ -57,6 +58,13 @@ export function jwtSecretFromEnv(env: Env = process.env): string {
     throw new Error("JWT_SECRET environment variable is required outside development and test");
   }
   return DEV_JWT_SECRET;
+}
+
+/** Whether a set `JWT_SECRET` is too short: whoever guesses it can sign in as anybody. */
+export function jwtSecretProblem({ JWT_SECRET: secret = "" }: Env = process.env): string | null {
+  return secret === "" || secret.length >= MIN_JWT_SECRET_LENGTH
+    ? null
+    : `JWT_SECRET must have at least ${MIN_JWT_SECRET_LENGTH} characters (openssl rand -hex 32)`;
 }
 
 /** The sign-ins for development: a socket that names its user, and the demo accounts. */
@@ -147,6 +155,14 @@ export function addressProblems(env: Env = process.env): string[] {
     .map(
       ([what, value]) => `${what} a web address such as https://app.example.com, not "${value}"`,
     );
+}
+
+/** What runs here: `BUILD_VERSION`, which a deploy sets to its commit, else what the app says of itself. */
+export function versionFromEnv(
+  said: string | undefined,
+  env: Env = process.env,
+): string | undefined {
+  return setting(env, "BUILD_VERSION") ?? said;
 }
 
 /** The port a server listens on: `BACKEND_PORT`, else `PORT`, else 4000. */
@@ -280,6 +296,7 @@ export function settingsProblems(env: Env = process.env): string[] {
   const trustProxy = trustProxyFromEnv(env);
   return [
     missingProblem(env),
+    jwtSecretProblem(env),
     ...devAuthFlagProblems(env),
     defaultAccessProblem(env),
     encryptionKeyProblem(env.ENCRYPTION_KEY),
