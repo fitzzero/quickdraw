@@ -377,6 +377,52 @@ describe("reorder's transactions", () => {
     ]);
   });
 
+  it("renumber with the rights that a further try has read, not those from before it", async () => {
+    const board = kit.board();
+    const prisma = kit.harness().prisma;
+    const [a = "", b = ""] = await addTasks(prisma, board.p1, [1, 2]);
+    // One list across projects, whose filter names the projects that Bo may write now.
+    const tasks = defineContract("taskService", {
+      entity: taskEntity,
+      methods: {
+        ...contractCrud.contract({
+          entity: taskEntity,
+          reorder: { column: "ordinal", within: "parentTaskId" },
+        }),
+      },
+    });
+    let writes = [board.p1, board.p2];
+    const everyList = qd.defineService(tasks, {
+      model: "task",
+      access: resolver({
+        levelsFor: (_principal, ids) => new Map(ids.map((id) => [id, "Moderate"])),
+        where: () => ({ projectId: { in: writes } }),
+        reads: "none",
+      }),
+      methods: { ...crud.handlers(tasks, { access: { reorder: { entry: "Moderate" } } }) },
+    });
+    let refused = false;
+    const { db } = watchedDb(() => {
+      if (refused) {
+        return undefined;
+      }
+      // Bo loses P2 while the first try runs, which the database then refuses.
+      refused = true;
+      writes = [board.p1];
+      return Object.assign(new Error("P2034"), {
+        name: "PrismaClientKnownRequestError",
+        code: "P2034",
+      });
+    });
+    const app = await createTestApp({ services: [everyList], db });
+    kit.track(app as unknown as TestApp);
+    const before = await order(board.p2);
+    // No gap between A (1) and B (2): the second try finds none, and the list is renumbered.
+    await app.as(as(board.bo)).taskService.reorder({ id: board.t1, beforeId: a, afterId: b });
+    expect((await order(board.p1)).map(([id]) => id)).toEqual([a, board.t1, b]);
+    expect(await order(board.p2)).toEqual(before);
+  });
+
   it("cost what they did when nothing is in the way", async () => {
     const { app } = await kit.start();
     const board = kit.board();

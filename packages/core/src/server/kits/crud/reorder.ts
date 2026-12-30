@@ -308,12 +308,17 @@ export function reorderHandler(spec: ReorderSpec, form: AccessForm): KitHandler 
       const writable = await rowsWhere(call, form, level, "write");
       return { call, spec, move: asked, writable, select };
     };
-    const move = await allowed();
+    let move = await allowed();
     // A further try asks for the caller's rights again: they may be what the other write changed.
+    // A renumbering after it goes by the ones it read.
     const attempt =
       (mayRenumber: boolean) =>
-      async (tx: unknown, again: boolean): ReturnType<typeof moveIn> =>
-        await moveIn(tx, again ? await allowed() : move, mayRenumber);
+      async (tx: unknown, again: boolean): ReturnType<typeof moveIn> => {
+        if (again) {
+          move = await allowed();
+        }
+        return await moveIn(tx, move, mayRenumber);
+      };
     const how = { owner: OWNER, conflict: CONFLICT, signal: ctx.signal };
     const first = await inKitTransaction(db, attempt(false), how);
     if ("row" in first) {
