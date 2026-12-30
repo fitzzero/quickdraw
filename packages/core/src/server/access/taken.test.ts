@@ -1,0 +1,388 @@
+// Who loses something by a write (`taken.ts`): from the write's own old and new
+// values, without a statement. One case for each line of the table at the top
+// of that file.
+
+import { describe, expect, it } from "vitest";
+import { defineContract } from "../../index";
+import { initQuickdraw } from "../init";
+import { createRegistry } from "../registry";
+import type { StorageAdapter } from "../storage";
+import { nameOfKey } from "../uow/keys";
+import { mergeRecords } from "../uow/records";
+import { ANY_FIELD, type WriteRecord } from "../uow/types";
+import { untrackedUnitOfWork } from "../uow/untracked";
+import { bindPolicies } from "./bindings";
+import { createAccessCache } from "./cache";
+import { anyOf } from "./policies/anyOf";
+import { everyone } from "./policies/everyone";
+import { inherit } from "./policies/inherit";
+import { jsonAcl } from "./policies/jsonAcl";
+import { members } from "./policies/members";
+import { owner } from "./policies/owner";
+import { resolver } from "./policies/resolver";
+import { createFindTaken } from "./taken";
+
+const qd = initQuickdraw();
+const plain = (name: string) => defineContract(name, { methods: {} });
+
+const chat = plain("chatService");
+const chatMembers = members({
+  model: "chatMember",
+  entry: "chatId",
+  user: "userId",
+  level: "role",
+  levels: { host: "Admin", writer: "Moderate", reader: "Read" },
+});
+
+/** Chats with members and an owner, documents with a list, users who own themselves, and what can't name anybody. */
+const services = [
+  qd.defineService(chat, {
+    model: "chat",
+    access: anyOf(owner("ownerId"), chatMembers),
+    methods: {},
+  }),
+  qd.defineService(plain("messageService"), {
+    model: "message",
+    access: inherit({ from: chat, via: "chatId" }),
+    methods: {},
+  }),
+  qd.defineService(plain("documentService"), {
+    model: "document",
+    access: anyOf(
+      jsonAcl("acl", { owner: "ownerId" }),
+      resolver({ levelsFor: () => ({}), reads: { columns: ["visibility"] } }),
+    ),
+    methods: {},
+  }),
+  qd.defineService(plain("userService"), {
+    model: "user",
+    access: anyOf(owner("id"), everyone("Read")),
+    methods: {},
+  }),
+];
+
+const unused = (): never => {
+  throw new Error("what a write takes is known without the database");
+};
+const storage: StorageAdapter = {
+  findMany: unused,
+  count: unused,
+  onWrite: unused,
+  countStatements: unused,
+  registerInterest: () => undefined,
+  interestOf: () => [],
+  unitOfWork: untrackedUnitOfWork,
+};
+const bindings = bindPolicies(createRegistry(services), storage);
+const findTaken = createFindTaken(bindings, undefined);
+
+/** Who is named, how many of the writes the server looks for, and what their flush would report. */
+function taken(...writes: WriteRecord[]) {
+  const { writes: taking, changes, users } = findTaken(mergeRecords(writes));
+  return { users: [...users], looksFor: taking.length, changes };
+}
+const NOTHING = { users: [], looksFor: 0, changes: [] };
+
+const member = (id: string, change: Partial<WriteRecord>): WriteRecord => ({
+  model: "chatMember",
+  id,
+  op: "update",
+  fields: [],
+  ...change,
+});
+const row = (model: string, change: Partial<WriteRecord>): WriteRecord => ({
+  model,
+  id: `${model}-1`,
+  op: "update",
+  fields: Object.keys(change.before ?? {}),
+  ...change,
+});
+const ben = { chatId: "chat-1", userId: "ben", role: "writer" };
+const benInChat = { service: "chatService", id: "chat-1", userId: "ben" };
+
+describe("a membership row", () => {
+  it("that is deleted names its user", () => {
+    expect(taken(member("m1", { op: "delete", before: ben }))).toEqual({
+      users: ["ben"],
+      looksFor: 1,
+      changes: [benInChat],
+    });
+  });
+
+  it("that is deleted by its key names its user, though nobody knows its id", () => {
+    const key = { chatId: "chat-1", userId: "ben" };
+    expect(taken(member(nameOfKey(key) ?? "", { op: "delete", before: key }))).toEqual({
+      users: ["ben"],
+      looksFor: 1,
+      changes: [benInChat],
+    });
+  });
+
+  it("that is deleted by nothing but its id names nobody, and is looked for", () => {
+    expect(taken(member("m1", { op: "delete" }))).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "chatService" }],
+    });
+  });
+
+  it.each([
+    ["another chat", { chatId: "chat-2" }],
+    ["another user", { userId: "cyd" }],
+  ])("that moves to %s names the user it had before", (_name, to) => {
+    const { users, looksFor, changes } = taken(
+      member("m1", {
+        fields: Object.keys(to),
+        before: Object.fromEntries(
+          Object.keys(to).map((column) => [column, ben[column as keyof typeof ben]]),
+        ),
+        after: { ...ben, ...to },
+      }),
+    );
+    expect({ users, looksFor }).toEqual({ users: ["ben"], looksFor: 1 });
+    expect(changes).toEqual([
+      benInChat,
+      { service: "chatService", id: { ...ben, ...to }.chatId, userId: { ...ben, ...to }.userId },
+    ]);
+  });
+
+  it("that moves to where only the database knows names the user it had before", () => {
+    const moved = member("m1", { fields: ["user", "userId"], before: ben, after: {} });
+    expect(taken(moved).users).toEqual(["ben"]);
+  });
+
+  const role = (from: string, after: object): WriteRecord =>
+    member("m1", {
+      fields: ["role"],
+      before: { role: from },
+      after: { chatId: "chat-1", userId: "ben", ...after },
+    });
+
+  it("whose role gives less names its user", () => {
+    expect(taken(role("writer", { role: "reader" }))).toEqual({
+      users: ["ben"],
+      looksFor: 1,
+      changes: [benInChat],
+    });
+  });
+
+  it.each([
+    ["maps to no level", { role: "muted" }],
+    ["only the database knows", {}],
+  ])("whose new role %s counts as less", (_name, after) => {
+    expect(taken(role("reader", after)).users).toEqual(["ben"]);
+  });
+
+  it.each([
+    ["more", "reader", "host"],
+    ["as much", "writer", "writer"],
+    ["something, where the old one gave nothing", "muted", "reader"],
+  ])("whose role gives %s names nobody, and isn't looked for", (_name, from, to) => {
+    expect(taken(role(from, { role: to }))).toEqual(NOTHING);
+  });
+
+  it("whose other columns change isn't looked for", () => {
+    expect(taken(member("m1", { fields: ["nickname"], after: ben }))).toEqual(NOTHING);
+  });
+
+  it("whose role changes in the same writes as the app touches it counts as less", () => {
+    const touched = member("m1", { fields: [ANY_FIELD] });
+    const { users } = taken(role("reader", { role: "host" }), touched);
+    expect(users).toEqual([]);
+    // Without the old role nobody knows whether it was more.
+    const renamed = member("m1", {
+      fields: ["chatId"],
+      before: { chatId: "chat-1" },
+      after: { chatId: "chat-1", userId: "ben" },
+    });
+    expect(taken(renamed, touched).users).toEqual(["ben"]);
+  });
+
+  it("that is new names nobody, and isn't looked for", () => {
+    expect(taken(member("m1", { op: "create", fields: ["userId"], after: ben }))).toEqual(NOTHING);
+  });
+});
+
+describe("a chat that is deleted with its 5,000 members", () => {
+  const all = Array.from({ length: 5_000 }, (_, k) =>
+    member(`m${k}`, {
+      op: "delete",
+      before: { chatId: "chat-1", userId: `user-${k}`, role: "reader" },
+    }),
+  );
+  const gone = row("chat", { op: "delete", before: { ownerId: "ada" } });
+
+  it("names nobody, and is looked for by the chat alone", () => {
+    expect(taken(...all, gone)).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "chatService", id: "chat-1" }],
+    });
+  });
+
+  it("names all of them when the chat stays", () => {
+    const { users, looksFor } = taken(...all);
+    expect(users).toHaveLength(5_000);
+    expect(looksFor).toBe(5_000);
+  });
+});
+
+describe("a row whose own columns give access", () => {
+  const acl = (...entries: [string, string][]) => ({
+    acl: entries.map(([userId, level]) => ({ userId, level })),
+  });
+
+  it("that gets another owner names the one before", () => {
+    const moved = row("chat", { before: { ownerId: "ada" }, after: { ownerId: "ben" } });
+    expect(taken(moved)).toEqual({
+      users: ["ada"],
+      looksFor: 1,
+      changes: [{ service: "chatService", id: "chat-1" }],
+    });
+  });
+
+  it("whose list says less names whoever has less by it", () => {
+    const { users } = taken(
+      row("document", {
+        before: acl(["ben", "Read"], ["cyd", "Moderate"], ["dan", "Read"], ["eve", "Read"]),
+        after: {
+          ...acl(["cyd", "Read"], ["dan", "Moderate"], ["eve", "Read"]),
+          ownerId: "ada",
+        },
+      }),
+    );
+    expect(users).toEqual(["ben", "cyd"]);
+  });
+
+  it("whose list loses somebody who owns the row names nobody, and isn't looked for", () => {
+    const own = row("document", {
+      before: acl(["ada", "Read"]),
+      after: { ...acl(), ownerId: "ada" },
+    });
+    expect(taken(own)).toEqual(NOTHING);
+  });
+
+  it("whose list says more names nobody, and isn't looked for", () => {
+    const more = row("document", {
+      before: acl(["ben", "Read"]),
+      after: { ...acl(["ben", "Admin"], ["cyd", "Read"]), ownerId: "ada" },
+    });
+    expect(taken(more)).toEqual(NOTHING);
+  });
+
+  it("whose new owner only the database knows names the old one", () => {
+    const connected = row("chat", {
+      fields: ["owner", "ownerId"],
+      before: { ownerId: "ada" },
+      after: {},
+    });
+    expect(taken(connected).users).toEqual(["ada"]);
+  });
+
+  it("that is deleted names nobody, and is looked for", () => {
+    const gone = row("document", {
+      op: "delete",
+      before: { ...acl(["ben", "Read"]), ownerId: "ada" },
+    });
+    expect(taken(gone)).toEqual({
+      users: [],
+      looksFor: 1,
+      changes: [{ service: "documentService", id: "document-1" }],
+    });
+  });
+
+  it("that is deleted and made anew by the same writes names whoever has less by the new one", () => {
+    const { users, looksFor } = taken(
+      row("document", {
+        op: "delete",
+        before: { ...acl(["ben", "Read"]), ownerId: "ada" },
+      }),
+      row("document", { op: "create", fields: ["ownerId"], after: { ...acl(), ownerId: "ada" } }),
+    );
+    expect({ users, looksFor }).toEqual({ users: ["ben"], looksFor: 1 });
+  });
+});
+
+describe("a user's own row", () => {
+  it("that is deleted names that user, though no rule is about its columns", () => {
+    expect(taken({ model: "user", id: "ben", op: "delete", fields: [] })).toEqual({
+      users: ["ben"],
+      looksFor: 1,
+      changes: [],
+    });
+  });
+
+  it("that is deleted by its address names nobody, and isn't looked for", () => {
+    const id = nameOfKey({ email: "ben@example.com" }) ?? "";
+    expect(taken({ model: "user", id, op: "delete", fields: [] })).toEqual(NOTHING);
+  });
+
+  it("that changes names nobody", () => {
+    expect(taken({ model: "user", id: "ben", op: "update", fields: ["name"] })).toEqual(NOTHING);
+  });
+});
+
+describe("a change of which nobody can say whom it concerns", () => {
+  it.each([
+    [
+      "a column that inherit reads",
+      row("message", { before: { chatId: "chat-1" }, after: { chatId: "chat-2" } }),
+      { service: "messageService", id: "message-1" },
+    ],
+    [
+      "a column that a resolver reads, beside a list",
+      row("document", { before: { visibility: "all" }, after: { visibility: "none" } }),
+      { service: "documentService", id: "document-1" },
+    ],
+    [
+      "a touch",
+      row("message", { fields: [ANY_FIELD] }),
+      { service: "messageService", id: "message-1" },
+    ],
+    [
+      "a touch of a row that is gone",
+      row("message", { op: "delete" }),
+      { service: "messageService", id: "message-1" },
+    ],
+    [
+      "an upsert that read nothing",
+      row("message", { op: "create", fields: ["text"], mayHaveExisted: true }),
+      { service: "messageService", id: "message-1" },
+    ],
+  ])("names nobody, and is looked for: %s", (_name, write, change) => {
+    expect(taken(write)).toEqual({ users: [], looksFor: 1, changes: [change] });
+  });
+
+  it("isn't one that no policy reads", () => {
+    expect(taken(row("message", { fields: ["text"] }))).toEqual(NOTHING);
+    expect(taken(row("invoice", { op: "delete" }))).toEqual(NOTHING);
+  });
+});
+
+describe("what the server has kept of it", () => {
+  it("is dropped at once, for what a write takes and for nothing else", () => {
+    const cache = createAccessCache({ ttlMs: 60_000 });
+    const binding = bindings.get("chatService");
+    const [levels] = [...(binding?.memberships.values() ?? [])];
+    if (levels === undefined) {
+      throw new Error("the chats have a membership table");
+    }
+    for (const user of ["ben", "cyd", "dan"]) {
+      cache.set(levels, user, "chat-1", "Moderate");
+    }
+    createFindTaken(
+      bindings,
+      cache,
+    )([
+      member("m1", { op: "delete", before: ben }),
+      member("m2", {
+        fields: ["role"],
+        before: { role: "reader" },
+        after: { chatId: "chat-1", userId: "cyd", role: "host" },
+      }),
+    ]);
+    expect(cache.get(levels, "ben", "chat-1")).toBeUndefined();
+    expect(cache.get(levels, "cyd", "chat-1")).toBeDefined();
+    expect(cache.get(levels, "dan", "chat-1")).toBeDefined();
+  });
+});

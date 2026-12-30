@@ -34,6 +34,23 @@ function unionReads(policies: readonly AnyAccessPolicy[]): PolicyReads {
   };
 }
 
+/** The `names` of the policies that have it, joined: the highest level any of them gives a user. `undefined` for none. */
+function joinedNames(policies: readonly AnyAccessPolicy[]): AnyAccessPolicy["names"] {
+  const naming = policies.filter((policy) => policy.names !== undefined);
+  if (naming.length === 0) {
+    return undefined;
+  }
+  return (values) => {
+    const users = new Map<string, RowLevel>();
+    for (const policy of naming) {
+      for (const [user, level] of policy.names?.(values) ?? []) {
+        users.set(user, maxLevel(users.get(user), level));
+      }
+    }
+    return users;
+  };
+}
+
 const MEMBERS = new WeakMap<object, readonly AnyAccessPolicy[]>();
 
 /**
@@ -88,6 +105,7 @@ export function anyOf<const P extends readonly AnyAccessPolicy[]>(
       }
       return { OR: matching };
     },
+    names: joinedNames(all),
   });
   MEMBERS.set(combined, all);
   return combined;

@@ -38,6 +38,7 @@ import {
   type WriteEvictor,
 } from "./changes";
 import { createRowAccess } from "./rowAccess";
+import { createFindTaken } from "./taken";
 
 /** The access options of a dispatcher: its `access` option, when it is not an engine. */
 export interface AccessOptions {
@@ -147,6 +148,7 @@ export function createPolicyEngine(options: PolicyEngineOptions): PolicyEngine {
     rows: createRowAccess(state),
     sink: createChangeSink(bindings, state.cache, listeners, options.logger),
     forget: (forgotten: Forgotten) => forgetAccess(bindings, state.cache, forgotten),
+    doubt: createFindTaken(bindings, state.cache),
     listen: writes.listen,
     close: writes.close,
   });

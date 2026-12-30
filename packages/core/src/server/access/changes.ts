@@ -57,10 +57,24 @@ export interface AccessChange {
   readonly userId?: string;
 }
 
+/** What writes may have taken from somebody, as long as nobody knows whether they are stored (`taken.ts`). */
+export interface Taken {
+  /** Those that do: they take something, or nobody can say from whom. The server looks for one of them. */
+  readonly writes: readonly WriteRecord[];
+  /** What their flush would report. */
+  readonly changes: readonly AccessChange[];
+  /** The users who have less by them, as far as the writes themselves say. */
+  readonly users: ReadonlySet<string>;
+}
+
+/** Finds out what writes, merged per row, may have taken. */
+export type FindTaken = (writes: readonly WriteRecord[]) => Taken;
+
 /** Receives access changes; a promise it returns is awaited before the flush moves on. */
 export type AccessChangeListener = (change: AccessChange) => void | PromiseLike<void>;
 
-type Rule =
+/** What a write to a model means for a service's access. */
+export type Rule =
   | { readonly kind: "rows"; readonly binding: Binding }
   | { readonly kind: "anchor"; readonly binding: Binding; readonly ns: Namespace }
   | {
@@ -72,7 +86,8 @@ type Rule =
       readonly ns: Namespace;
     };
 
-function sets(write: WriteRecord, columns: readonly string[]): boolean {
+/** True when `write` may have changed one of `columns`: any but an update that sets none of them. */
+export function sets(write: WriteRecord, columns: readonly string[]): boolean {
   return (
     write.op !== "update" ||
     write.fields.includes(ANY_FIELD) ||
@@ -80,7 +95,8 @@ function sets(write: WriteRecord, columns: readonly string[]): boolean {
   );
 }
 
-function rulesByModel(bindings: ReadonlyMap<string, Binding>): Map<string, Rule[]> {
+/** The rules of the services' policies, by the model whose writes they are about. */
+export function rulesByModel(bindings: ReadonlyMap<string, Binding>): Map<string, Rule[]> {
   const rules = new Map<string, Rule[]>();
   const add = (model: string, rule: Rule): void => {
     const key = modelKey(model);
@@ -107,7 +123,7 @@ function stringIn(values: Values, key: string): string | undefined {
 }
 
 /** The (user, row) pair in `values`, taking a column `values` lacks from `fallback`. */
-function keyIn(
+export function keyIn(
   read: MembershipRead,
   values: Values,
   fallback: Values,
@@ -143,7 +159,7 @@ function membershipKeys(write: WriteRecord, read: MembershipRead): [string, stri
 }
 
 /** Collects the access changes of one flush, without duplicates. */
-class Changes {
+export class Changes {
   readonly #changes = new Map<string, AccessChange>();
 
   add(change: AccessChange): void {
@@ -164,9 +180,10 @@ class Changes {
  * makes. The write evictor passes no `changes`, so it builds no change (an
  * optional call evaluates no argument); a dispatcher without `cacheMs` has
  * no cache. One decision serves both halves, so the evictor drops exactly
- * what the flush drops for the write.
+ * what the flush drops for the write. Writes nobody knows the end of go
+ * through here too, before they are flushed (`taken.ts`).
  */
-function apply(
+export function apply(
   rule: Rule,
   write: WriteRecord,
   cache: AccessCache | undefined,
