@@ -71,8 +71,9 @@ const services = [
   // Only the app knows what the roles in a crew or a band mean, whatever `levels` says of them.
   qd.defineService(plain("stageService"), {
     model: "stage",
+    // Beside a table whose roles are levels
     access: anyOf(
-      owner("hostId"),
+      members({ ...crew, model: "staff" }),
       resolver({ levelsFor: () => ({}), reads: { memberships: [crew] } }),
     ),
     methods: {},
