@@ -107,6 +107,8 @@ const expectations = {
   ".": {
     symbols: [
       "QUICKDRAW_VERSION",
+      "ACCESS_LEVELS",
+      "isAccessLevel",
       "consoleLogger",
       "validate",
       "isStandardSchema",
@@ -329,6 +331,7 @@ const expectations = {
       "call",
       "callData",
       "callMethod",
+      "whyOf",
       "isNotModified",
       "isUnknownOutcome",
       "shouldRetry",
@@ -352,6 +355,7 @@ const expectations = {
       "liveStoreOf",
       "holdCollection",
       "holdEntity",
+      "holdEntities",
       "holdQuery",
       "holdStream",
       "holdJoin",
@@ -391,7 +395,7 @@ const expectations = {
   "./bundler": { symbols: ["forPages"], client: false },
   "./parser": { symbols: ["createJsonParser"], client: false },
   "./prisma": {
-    symbols: ["trackPrisma", "storageOf", "findNestedWrites", "isUnknownOutcome"],
+    symbols: ["trackPrisma", "storageOf", "findNestedWrites", "isUnknownOutcome", "isTaken"],
     client: false,
   },
   "./prisma/postgres": { symbols: ["openDatabase"], client: false },

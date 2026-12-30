@@ -2,7 +2,7 @@
 //
 //   node packages/core/scripts/page-size.mjs
 //
-// It bundles ten small pages with esbuild, as an app would: nine of one app, each with other functions of
+// It bundles eleven small pages with esbuild, as an app would: ten of one app, each with other functions of
 // `./client/core`, and the React client. It adds up what each page loads before it runs, compressed with gzip, and fails
 // when one is over its limit. Then it adds all contracts of the README's app to a page, which have every kit: once as
 // `forPages` cuts them, and once in an app that does nothing about them, without zod. A limit is a little above what the page needs today: whoever goes over it looks at what came
@@ -22,6 +22,7 @@ const pagesDir = join(packageDir, "node_modules/.cache/page-size");
 /** What a page uses, and the most bytes that it may load. */
 const PAGES = {
   row: [["holdEntity"], 37_000],
+  people: [["holdEntities"], 37_500],
   list: [["holdCollection", "callData"], 39_500],
   feed: [["holdStream", "callData"], 38_000],
   writes: [["holdCollection", "mutationOf"], 43_500],

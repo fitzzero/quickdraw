@@ -135,6 +135,8 @@ export const taskService = qd.defineService(task, {
   `CONFLICT`, `VALIDATION`, `FORBIDDEN`, and so on. Anything else thrown
   reaches the caller as `INTERNAL`, except Prisma's unique violation
   (`CONFLICT`) and missing row (`NOT_FOUND`, as from `findUniqueOrThrow`).
+  To answer something else for a value that is taken, ask `isTaken(error)` from
+  `@fitzzero/quickdraw-core/prisma`, never for `P2002` by hand.
 - To use another service's method, call it through `ctx.services`, by
   service name: `await ctx.services.projectService.get({ id })`. It runs as
   the same principal with transport `"internal"`, checks that method's

@@ -2,15 +2,10 @@
 // (4.1 `src/shared/types.ts:7-14`). The level names are stored in app data
 // (`User.serviceAccess`, JSON access lists), so they never change.
 
-export type AccessLevel = "Public" | "Read" | "Moderate" | "Admin";
-
 /** Every access level, lowest first. */
-export const ACCESS_LEVELS: readonly AccessLevel[] = Object.freeze([
-  "Public",
-  "Read",
-  "Moderate",
-  "Admin",
-]);
+export const ACCESS_LEVELS = Object.freeze(["Public", "Read", "Moderate", "Admin"] as const);
+
+export type AccessLevel = (typeof ACCESS_LEVELS)[number];
 
 /** True when `value` is one of the four access level names. */
 export function isAccessLevel(value: unknown): value is AccessLevel {

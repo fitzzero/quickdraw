@@ -3,7 +3,13 @@ export { QUICKDRAW_VERSION } from "./version";
 
 // Contracts (RFC 0003 section 2). Plain data plus schemas: everything below is
 // browser-safe, with no Node built-ins, React or server code.
-export type { AccessLevel, ACE, ACL } from "./contract/access";
+export {
+  ACCESS_LEVELS,
+  isAccessLevel,
+  type AccessLevel,
+  type ACE,
+  type ACL,
+} from "./contract/access";
 export {
   consoleLogger,
   createConsoleLogger,

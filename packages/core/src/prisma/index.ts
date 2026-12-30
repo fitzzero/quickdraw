@@ -15,4 +15,5 @@ export {
   type StorageWhere,
 } from "../server/storage";
 export type { StatementCount } from "../server/uow/unitOfWork";
+export { isTaken } from "../server/pipeline/errors";
 export { isUnknownOutcome } from "../server/uow/unknownOutcome";

@@ -6,8 +6,26 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Client
+
+- **Several rows at once, without React.**
+  `holdEntities(live, { contract, ids }, listener)` on `./client/core` shows what
+  `useEntities` returns: the rows in the order of the ids, `byId`, and each row's
+  error. `hold(ids)` holds others from then on, and asks only for who is new. An
+  app that kept a `Map` of `holdEntity` for people's names can delete it.
+- **`whyOf(error)`** says in a sentence for a person why something went wrong, by
+  the call's code, or with the text of the contract's schema for a wrong input.
+  After an answer that never came it says to look first, because trying again may
+  make two of it. `whyOf(error, { CONFLICT: "Somebody else was quicker." })` has an
+  app's own words, and `editsOf` takes it as `why`.
+- **`ACCESS_LEVELS` and `isAccessLevel`** leave through `@fitzzero/quickdraw-core`,
+  so no app writes the four levels down again. `z.enum(ACCESS_LEVELS)` knows them.
+
 ### Server
 
+- **`isTaken(error)`** on `./prisma` says that a write failed because another row has
+  that value already, also when another service's method met it. Nobody looks for
+  `P2002` by hand any more.
 - **One file says what a server is: its name, its data, its services and how one
   signs in.** `defineApp(qd, { name, database, services, signIn })` from the new
   `@fitzzero/quickdraw-core/server/app` gives an app, and `await app.start()` runs

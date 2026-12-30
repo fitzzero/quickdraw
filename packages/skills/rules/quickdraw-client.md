@@ -312,7 +312,8 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   connection), then
   `holdCollection(live, { contract, collection, scope }, listener)` (also
   `view`, `load: "all"` and `limit`),
-  `holdEntity(live, { contract, id }, listener)` and
+  `holdEntity(live, { contract, id }, listener)`,
+  `holdEntities(live, { contract, ids }, listener)` and
   `holdStream(live, { contract, stream, scope }, listener)` (`scope` for a
   scoped stream only; also `max`), typed by the contract. The listener gets
   what the hook would return, first once `hold*` has returned (so it may
@@ -323,6 +324,14 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   never let go of it and hold it anew. Never call
   `liveStoreOf` on a connection a `QuickdrawProvider` or `liveDataOf` uses
   (it throws): give the script its own connection.
+- Several React-free rows, such as the names of whoever wrote something, are
+  one `holdEntities`, never a `Map` of `holdEntity`: read `byId.get(id)`, and
+  call its `hold(ids)` when the ids change.
+- A failed call's sentence for a person is `whyOf(error)` from
+  `@fitzzero/quickdraw-core/client/core` (or `./client`), with the app's own
+  words in one place: `whyOf(error, { CONFLICT: "..." })`. Never show
+  `error.message`, write a `switch` over the codes, or say "Try again" after an
+  unknown outcome. `why: whyOf` fits `editsOf`.
 - A React-free query that must stay right is
   `holdQuery(live, { contract, method, input }, listener)` →
   `{ data, error, isLoading }`, not `callMethod` in a `connection.watch` of
