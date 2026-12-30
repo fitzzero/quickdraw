@@ -277,6 +277,34 @@ describe("a write whose answer gets lost", () => {
     expect(inner.lost).not.toHaveBeenCalled();
   });
 
+  it.each(all)("does no harm when looking for it fails: %s", async (way) => {
+    const { picked, take } = ways[way];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const errors: string[] = [];
+    const { db, call, sink } = dispatcher({
+      logger: { ...captureLogger(), error: (message) => errors.push(message) },
+    });
+    Object.assign(sink, {
+      lost: () => {
+        throw new Error("a policy of the app's own broke");
+      },
+    });
+    // The app hears its own error, and not that one.
+    line.next(picked, notStored());
+    expect(await call(() => take(db))).toMatchObject({ code: "TIMEOUT" });
+    // And from the clock it would end the process.
+    const held = line.hold(picked);
+    const taking = call(() => take(db));
+    await held.stored;
+    vi.advanceTimersByTime(1_000);
+    held.answer();
+    expect(await taking).toBeUndefined();
+    expect(errors).toEqual([
+      expect.stringContaining("Nobody looks for a write"),
+      expect.stringContaining("Nobody looks for a write"),
+    ]);
+  });
+
   it("goes to nobody when the sink doesn't ask, and sets no timer", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const held = line.hold("COMMIT");

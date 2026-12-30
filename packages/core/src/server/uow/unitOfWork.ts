@@ -59,7 +59,7 @@ import { randomUUID } from "node:crypto";
 import { consoleLogger, errorText, type Logger } from "../../contract/logger";
 import type { RunContext, RunOptions, TouchOptions } from "../context";
 import { createDevWarnings, isQuiet, type DevWarning, type DevWarnings } from "../devWarnings";
-import { flushWrites, inObserver, originOf, outsideObserver } from "./flush";
+import { flushWrites, inObserver, outsideObserver } from "./flush";
 import { noFlushSink, type FlushSink } from "./flushSink";
 import { sending, sendingAll, type Sent, type Tried } from "./sent";
 import {
@@ -465,10 +465,9 @@ function deliver(
  */
 function followWrites(state: TrackerState, writes: Tried): Sent | undefined {
   const unit = frameWhere(state, (frame) => frame.durable && frame.buffer !== undefined)?.unit;
-  const sink = unit?.sink ?? state.sink;
-  return sink.lost === undefined
+  return (unit?.sink ?? state.sink).lost === undefined
     ? undefined
-    : sending(writes, (lost) => sink.lost?.(lost, originOf(unit ?? ambientScope(state))));
+    : sending(writes, unit ?? ambientScope(state), state.logger);
 }
 
 /**
