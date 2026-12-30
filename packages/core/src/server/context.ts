@@ -16,6 +16,7 @@ import type { StorageAdapter } from "./storage";
 import type {
   ContextExtensionOf,
   DbOf,
+  MaybePromise,
   McpContext,
   McpContextOf,
   Principal,
@@ -167,6 +168,38 @@ export interface RunContext {
   readonly log: Logger;
   readonly principal: null;
 }
+
+/** Ends what a service's {@link ServiceStart} opened: `server.close()` calls it, and waits for it. */
+export type ServiceStop = () => void | PromiseLike<void>;
+
+/**
+ * A service's `onStart`: opens what the service holds in memory, once in each
+ * server, and may give back the function that ends it. `db` is the database
+ * client a handler gets, `ctx` a `qd.run` context.
+ */
+export type ServiceStart<T extends QuickdrawTypes = QuickdrawTypes> = (start: {
+  readonly db: DbOf<T>;
+  readonly ctx: RunContext;
+}) => MaybePromise<void | ServiceStop>;
+
+/** Whose pages were ended by `server.access.disconnectUser` or `qd.disconnectUser`: what `onDisconnectUser` hears. */
+export interface UserDisconnect {
+  readonly userId: string;
+  /** Only this session's pages end. Without it, all of the user's. */
+  readonly sessionId?: string;
+  /** Why, as the caller of `disconnectUser` said it. */
+  readonly reason?: string;
+}
+
+/**
+ * A service's `onDisconnectUser`: called on every node, in a unit of work of
+ * its own, once the user's sockets there were told to go. An error it throws
+ * is logged; a server's `close()` waits for it.
+ */
+export type DisconnectUserHandler = (
+  gone: UserDisconnect,
+  ctx: RunContext,
+) => void | PromiseLike<void>;
 
 /** Options of `qd.run(fn, options)` and `dispatcher.run(fn, options)`. */
 export interface RunOptions {

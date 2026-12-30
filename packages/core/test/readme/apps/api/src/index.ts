@@ -34,4 +34,6 @@ export const server = qd.createServer({
   handleSignals: true,
 });
 
+// every service has started, or this says which one couldn't
+await server.ready;
 server.httpServer.listen(4000);

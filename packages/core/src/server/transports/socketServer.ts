@@ -44,6 +44,7 @@ import {
   rotate,
   serveBroadcasts,
   type ClusterOptions,
+  type DisconnectListener,
   type DisconnectUserOptions,
   type LiveData,
 } from "./pushes";
@@ -94,6 +95,8 @@ export interface SocketServerSettings extends Omit<SocketContext, "meter"> {
   readonly loops?: SocketLimitContext["loops"];
   /** Whether the server serves peer links (`createServer`'s `peers`): its hello says so. */
   readonly peers?: boolean;
+  /** Told whenever a user's sockets are ended on request, here or on another node. */
+  readonly onDisconnectUser?: DisconnectListener | undefined;
 }
 
 /** The Socket.IO side of a quickdraw server. */
@@ -191,7 +194,8 @@ export function createSocketServer(
     logger: settings.logger,
   });
   listenForGrants(grants);
-  listenForDisconnects(io, settings.logger);
+  const disconnects = { io, probe, logger: settings.logger, heard: settings.onDisconnectUser };
+  listenForDisconnects(disconnects);
   io.use(protocolMiddleware(settings.legacyWire !== undefined, context));
   io.use(authMiddleware(followHandshakes(grants, settings.resolvePrincipal), context));
   // Before the connection handler: the limiter's `socket.use` middleware must
@@ -219,8 +223,7 @@ export function createSocketServer(
     rotate: (withinMs) => rotate(io, withinMs),
     refresh: (userId) => refreshGrants({ ...grants, probe, broadcasts }, userId),
     regrants: () => regrantsOf(io),
-    disconnectUser: (userId, options) =>
-      disconnectUser(io, probe, settings.logger, userId, options),
+    disconnectUser: (userId, options) => disconnectUser(disconnects, userId, options),
     stop: () => {
       broadcasts.close();
     },

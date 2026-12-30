@@ -249,6 +249,8 @@ export const server = qd.createServer({
   handleSignals: true,
 });
 
+// every service has started, or this says which one couldn't
+await server.ready;
 server.httpServer.listen(4000);
 ```
 
@@ -689,6 +691,69 @@ export const taskService = qd.defineService(task, {
   union keeps what any branch declares; a value the schema allows to be
   anything (`z.unknown()`, a `Date`) goes as it is. An output schema
   without JSON Schema (Zod 3) is sent as the handler returns it.
+
+A service that holds something in memory (a board that people draw on, a
+running game, a timer) says itself how it opens and how it ends, so whoever
+starts a server has nothing to remember:
+
+<!-- example: apps/api/src/services/examples/start.ts#start -->
+
+```ts
+let drafts: ReturnType<typeof createDrafts> | undefined;
+
+export const draftService = qd.defineService(draft, {
+  model: "task",
+  // once in each server, before anybody can reach it
+  onStart: ({ db, ctx }) => {
+    const opened = createDrafts(db);
+    drafts = opened;
+    // a timer runs outside the start's unit of work, so what it writes needs a qd.run of its own
+    const timer = setInterval(() => {
+      qd.run(() => opened.store()).catch((error: unknown) => {
+        ctx.log.error("storing the drafts failed", { error: String(error) });
+      });
+    }, 60_000);
+    // when the server stops, while its pages are still connected
+    return async () => {
+      clearInterval(timer);
+      await opened.store();
+    };
+  },
+  // somebody has signed out everywhere, or their account is gone
+  onDisconnectUser: ({ userId, sessionId }) => {
+    if (sessionId === undefined) {
+      drafts?.forget(userId);
+    }
+  },
+  methods: {
+    type: {
+      access: { service: "Moderate" },
+      handler: ({ input, ctx }) => {
+        drafts?.set(input.id, { by: ctx.principal.userId, title: input.title });
+        return drafts !== undefined;
+      },
+    },
+  },
+});
+```
+
+- `onStart` runs once in each server, so also in each `createTestApp`, a
+  moment after `createServer` has returned: `qd.stream`, `qd.rooms` and
+  `qd.run` lead to that server. It never runs for `createDispatcher` (an MCP
+  server, a script). It gets `{ db, ctx }`, the `ctx` of `qd.run`, in a unit of
+  work of its own. All services start at the same time.
+- Nobody gets in before all have started: sockets and HTTP calls wait. Calls in
+  the process (`qd.caller`) and the app's own routes don't, so listen once
+  `await server.ready` is done. When a service can't start, `ready` rejects with
+  its name, and whoever connects or calls is told `INTERNAL`.
+- The function it gives back ends what it opened. `server.close()` calls it
+  first, while the pages are still connected, and waits for it, for at most
+  `shutdownTimeoutMs`.
+- `onDisconnectUser({ userId, sessionId, reason }, ctx)` hears of each
+  `qd.disconnectUser(userId, { sessionId?, reason? })`, which is
+  `server.access.disconnectUser` for any service to call: when an account is
+  deleted, for example. It runs on every node, also where the user has no page.
+  Without `sessionId`, all of the user's sessions ended.
 
 Errors are `QuickdrawError(code, message, data?)`. Anything else a handler
 throws reaches the caller as `INTERNAL` with a generic message, and is
@@ -1522,9 +1587,13 @@ written where the server is made. On HTTP the session cookie is in
 Pass your own HTTP server as `httpServer` together with the `app` it was
 created from (or with `http: false`).
 
-`server.close()` disconnects every socket, waits for the calls still in
-flight (a mutation runs to its end) and closes the HTTP server, giving up
-after `shutdownTimeoutMs` (default 10 s); behind a cluster adapter it
+`server.ready` resolves once every service has started (`onStart`,
+[Services](#services)), at once when none has one; listen after it.
+
+`server.close()` first ends what the services started, while their pages are
+still connected. Then it disconnects every socket, waits for the calls still in
+flight (a mutation runs to its end) and closes the HTTP server. It gives up
+`shutdownTimeoutMs` (default 10 s) after it was called; behind a cluster adapter it
 disconnects its own sockets first, while the adapter still reaches the other
 nodes, so their rooms hear `left`, and waits for that presence work (at most
 `cluster.timeoutMs`), so the app can close its Valkey clients next.
@@ -1533,7 +1602,8 @@ within a window; `server.access.refresh(userId)` reloads a user's grants,
 puts them in force on every server, each of which then pushes `qd:access` to
 its own pages of that user, and resolves the user's entity subscriptions again;
 `server.access.disconnectUser(userId, { sessionId? })` ends a user's (or one
-session's) sockets, on every node behind a cluster adapter.
+session's) sockets, on every node behind a cluster adapter, and tells the
+services' `onDisconnectUser`. `qd.disconnectUser` is the same.
 
 ### The 4.x legacy shim
 
