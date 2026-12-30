@@ -10,7 +10,7 @@
 //
 // React-free.
 
-import type { CollectionDef } from "../../contract/collections";
+import type { CollectionFacts } from "../../contract/facts";
 import { CLIENT_EVENTS } from "../../contract/names";
 import { QuickdrawError } from "../../protocol/errors";
 import type { CollectionQueryKey } from "../keys";
@@ -42,7 +42,7 @@ export interface CollectionTarget {
   readonly service: string;
   readonly collection: string;
   /** The contract's declaration: `order`, `index`, `views` and page sizes. */
-  readonly def: CollectionDef;
+  readonly def: CollectionFacts;
 }
 
 /** What the page and item requests need of a scope's pipeline. */

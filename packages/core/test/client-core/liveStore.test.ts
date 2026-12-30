@@ -11,7 +11,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as core from "../../src/client/core";
 // The cache a live store's holdings read, which ./client/core does not export.
 import { liveCacheOf } from "../../src/client/live/liveStore";
-import { as, e2eApp, taskContract } from "../fixtures/app";
+import { as, e2eApp } from "../fixtures/app";
+import { taskContract } from "../fixtures/forPages";
 import { bringBack, drop, liveStores } from "./live";
 
 const e2e = e2eApp();

@@ -78,11 +78,14 @@ the connection, calls, auth helpers, peer links and host mode, the live
 store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `./utils`; `./client` re-exports it), `./utils` (isomorphic:
 `createServerCaller`, cache keys, formatting), `./bundler` (`forPages`, for an
-app's build in Node: an esbuild plugin that gives each page only the client
-functions it uses), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
+app's build in Node: plugins that give each page only the client functions it
+uses, and only what the client reads of a contract), `./page` (what such a cut
+contract is made with; only `forPages` imports it), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
 shared chunks (`splitting`), an entry for each file that `src/client/core.ts`
-names (so a bundler can split an app between them; no exports), plus the
+names (so a bundler can split an app between them; no exports), the root's file
+for a page (`src/index.browser.ts`, the `"browser"` condition: the same names,
+contracts without checks and kit schemas), plus the
 `quickdraw-docs` and `quickdraw-stats` bins (`src/cli/`).
 `packages/core/scripts/dist-smoke.mjs` checks the built output, including
 the `"use client"` that must open `dist/client/index.js`, and that
@@ -90,12 +93,17 @@ the `"use client"` that must open `dist/client/index.js`, and that
 declarations (it also runs `scripts/client-core-smoke.mjs`, which calls a
 built server through it with both refused).
 `packages/core/scripts/page-size.mjs` bundles small pages with the built
-package and fails when one is over its limit or has another page's code; CI
-runs both.
+package and fails when one is over its limit or has another page's code, and does the same
+for what contracts add to a page; CI runs both. What the client reads of a
+contract is one list, `src/contract/facts.ts`: a new fact goes there, into
+`src/contract/page/definers.ts` when a kit has it, and out of what
+`src/bundler/cut.ts` cuts.
 Tests sit next to sources (`*.test.ts(x)`) and are typechecked. Core's vitest
-config has five projects: `node` (`*.test.ts`), `client-core`
+config has seven projects: `node` (`*.test.ts`), `client-core`
 (`test/client-core`, run with React and TanStack Query refused), `dom`
-(`*.test.tsx`, jsdom), `readme` (the README app's component tests,
+(`*.test.tsx`, jsdom), `client-core-page` and `dom-page` (the client's tests
+against a server once more, with contracts cut as a page gets them:
+`test/fixtures/forPages.ts`), `readme` (the README app's component tests,
 `test/readme/apps/web`) and `types` (`*.test-d.ts`).
 
 ### README examples

@@ -8,6 +8,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import type { EventName, EventPayloadOf } from "../../contract/infer";
 import type { EventHandler } from "./events";
 import type { Releasable } from "./holding";
@@ -34,7 +35,8 @@ export function onEvent<C extends AnyContract, K extends EventName<C>>(
   target: OnEventTarget<C, K>,
   listener: (payload: EventPayloadOf<C, K>) => void,
 ): Releasable {
-  const { contract, event } = target;
+  const { event } = target;
+  const contract: ContractFacts = target.contract;
   if (!Object.hasOwn(contract.events, event)) {
     throw new TypeError(`onEvent: ${contract.name} declares no event ${event}`);
   }

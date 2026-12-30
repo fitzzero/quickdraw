@@ -14,7 +14,7 @@
 //
 // React-free, and TanStack-free.
 
-import type { CollectionDef } from "../contract/collections";
+import type { CollectionFacts } from "../contract/facts";
 import { isRecord } from "../protocol/guards";
 import { entityScopes, newItem, type AddedRow, type AddItemOptions } from "./additions";
 import { callData, failureOf, isNotModified, isUnknownOutcome } from "./call";
@@ -37,7 +37,7 @@ export interface OptimisticTarget {
   /** True when the method's output is `"entity"`: its calls are optimistic by default. */
   readonly entityOutput: boolean;
   /** The collections of the service's contract, for `addEntity`. */
-  readonly collections?: Readonly<Record<string, CollectionDef>>;
+  readonly collections?: Readonly<Record<string, CollectionFacts>>;
 }
 
 /** `options.onRefused`, checked: true for `"keep"`. */

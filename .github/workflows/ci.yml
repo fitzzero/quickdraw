@@ -125,7 +125,7 @@ jobs:
         run: node packages/core/scripts/dist-smoke.mjs
 
       # Bundles nine small pages as an app would, and fails when one of them
-      # loads more of the client than its limit.
+      # loads more of the client than its limit, or more of the contracts.
       - name: Check what a page downloads
         run: node packages/core/scripts/page-size.mjs
 

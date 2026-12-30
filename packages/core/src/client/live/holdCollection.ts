@@ -10,6 +10,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import type { CollectionName, IndexRowOf, ItemOf, ScopeOf, ViewName } from "../../contract/infer";
 import { collectionKey } from "../keys";
 import type { CollectionController, CollectionEntry } from "./collectionController";
@@ -79,7 +80,8 @@ export function holdCollection<C extends AnyContract, K extends CollectionName<C
   target: HoldCollectionTarget<C, K>,
   listener: (snapshot: CollectionSnapshot<ItemOf<C, K>, IndexRowOf<C, K>>) => void,
 ): CollectionHolding<ItemOf<C, K>, IndexRowOf<C, K>> {
-  const { contract, collection } = target;
+  const { collection } = target;
+  const contract: ContractFacts = target.contract;
   const scope: unknown = target.scope;
   const def = Object.hasOwn(contract.collections, collection)
     ? contract.collections[collection]

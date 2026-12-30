@@ -7,34 +7,16 @@
 // middle of it. Then the same with a player's client as the room's host.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
-import { QuickdrawError, defineContract, mutation } from "../../src/index";
+import { QuickdrawError } from "../../src/index";
 import * as core from "../../src/client/core";
 import { holdOutput } from "../../src/client/__tests__/fixtures";
-import {
-  WORLD,
-  WORLD_ID,
-  defineGameService,
-  gameContract,
-} from "../../src/server/realtime/__tests__/hostGame";
+import { WORLD, WORLD_ID, defineGameService } from "../../src/server/realtime/__tests__/hostGame";
 import { initQuickdraw, type Principal } from "../../src/server/index";
 import { createTestApp, type TestApp } from "../../src/testing/index";
 import { as, tick } from "../fixtures/app";
+import { gameContract as wholeGame, lobbyContract } from "../fixtures/contracts";
+import { gameContract, lobbyContract as lobby } from "../fixtures/forPages";
 import { bringBack, drop, holdHellos, liveStores } from "./live";
-
-const roomInput = z.object({ room: z.string() });
-
-const lobby = defineContract("lobbyService", {
-  methods: { enter: mutation({ input: roomInput, output: z.array(z.string()) }) },
-  channels: {
-    cursor: {
-      payload: z.object({ room: z.string(), x: z.number() }),
-      requires: { room: (message) => message.room },
-    },
-    wave: { payload: z.object({ x: z.number() }) },
-  },
-  events: { guests: { payload: z.array(z.string()) } },
-});
 
 const qd = initQuickdraw<{ principal: Principal }>();
 const apps: TestApp[] = [];
@@ -49,7 +31,7 @@ async function start() {
   const entered: string[] = [];
   const heard: string[] = [];
   let before: (userId: string, socketId: string) => Promise<void> | void = () => undefined;
-  const service = qd.defineService(lobby, {
+  const service = qd.defineService(lobbyContract, {
     methods: {
       enter: {
         access: "authenticated",
@@ -82,7 +64,7 @@ async function start() {
     heard,
     /** Sends the guests of `room` its new list. */
     tell: (room: string, ...guests: string[]) => {
-      app.server.rooms.emit(room, lobby, "guests", guests);
+      app.server.rooms.emit(room, lobbyContract, "guests", guests);
     },
     /** What `enter` does from now on before it lets somebody in. */
     onEnter(run: typeof before): void {
@@ -444,7 +426,7 @@ describe("a room's host, without React", () => {
     await core.callMethod(ada.connection, { contract: gameContract, method: "host", input });
     const moves: string[] = [];
     const host = core
-      .defineHost(gameContract, {
+      .defineHost(wholeGame, {
         channels: { move: ({ dx }, { peer }) => moves.push(`${peer.userId} ${String(dx)}`) },
         streams: { world: { seed: () => [{ tick: 0, players: [] }] } },
       })

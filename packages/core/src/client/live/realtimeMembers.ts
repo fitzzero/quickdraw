@@ -5,7 +5,7 @@
 // (`useStream`), per channel (`useChannel`) and per event (`useEvent`). They
 // sit beside the methods and collections, which share their namespace.
 
-import type { AnyContract } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import { isHostServed, isScopedStream } from "../../contract/realtime";
 import { streamRoomOf } from "../host/rooms";
 import type { StreamTarget } from "./streams";
@@ -28,7 +28,7 @@ function streamMember(target: StreamTarget): object {
 }
 
 /** The stream, channel and event members of one contract's service, keyed as they sit on `qd.<service>`. */
-export function realtimeMembers(contract: AnyContract): [string, object][] {
+export function realtimeMembers(contract: ContractFacts): [string, object][] {
   const service = contract.name;
   const streams = Object.entries(contract.streams).map(([stream, def]): [string, object] => {
     // A host-served stream's feed is served by the host of the scope's room.

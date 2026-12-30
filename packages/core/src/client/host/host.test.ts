@@ -12,6 +12,7 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { z } from "zod";
 import { defineContract } from "../../index";
+import * as page from "../../page";
 import type { HostMessage, PeerLabel } from "../../protocol/envelope";
 import { MAX_PEER_MESSAGE_BYTES, MAX_SCOPE_LENGTH } from "../../protocol/version";
 import { alice, bob } from "../../server/__tests__/fixtures";
@@ -445,6 +446,21 @@ describe("defineHost", () => {
       } as never),
     ).toThrow("defineHost(gameService): streams.world.seed must be a function of the scope");
   });
+});
+
+it("doesn't host with a contract that can't check", () => {
+  const host = (contract: object): unknown =>
+    defineHost(contract as typeof gameContract, { channels: { move: () => undefined } });
+  const { channels, streams } = gameContract;
+  const sentence = /has no schema here, so nothing would check what the peers send/;
+  expect(() =>
+    host({ ...gameContract, channels: { move: { ...channels.move, payload: undefined } } }),
+  ).toThrow(sentence);
+  expect(() =>
+    host({ ...gameContract, streams: { world: { ...streams.world, item: page.notHere } } }),
+  ).toThrow(sentence);
+  // A page's contract with an app's own schemas in it can check
+  expect(() => host(page.defineContract("gameService", { channels, streams }))).not.toThrow();
 });
 
 describe("a host and its peers against a server", () => {

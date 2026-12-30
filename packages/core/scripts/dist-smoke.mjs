@@ -14,6 +14,8 @@
 // - the root export is browser-safe: its whole import graph is the package's
 //   own files, with no Node built-in and no dependency; so is `./utils`, the
 //   isomorphic entry React server components import;
+// - the root's file for a page (the "browser" condition) has the root's names,
+//   and neither it, `./page` nor a client loads a schema of a kit;
 // - `./client` opens with the "use client" directive and no other export does
 //   (`./utils` in particular), and re-exports `./utils`;
 // - `./client/core`, the client without React for scripts, CLIs and workers:
@@ -85,7 +87,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { isBuiltin } from "node:module";
 import { dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const distDir = join(packageDir, "dist");
@@ -355,6 +357,10 @@ const expectations = {
       "collectionKey",
       "KEY_ROOT",
     ],
+    client: false,
+  },
+  "./page": {
+    symbols: ["defineContract", "query", "mutation", "crud", "notHere", "refuse"],
     client: false,
   },
   "./bundler": { symbols: ["forPages"], client: false },
@@ -718,12 +724,13 @@ const IMPORT_SPECIFIER = /\bfrom\s*["']([^"']+)["']|\bimport\s*\(?\s*["']([^"']+
  * The files an export's import graph holds, static and dynamic imports alike,
  * and what it imports from outside the package: of its code, or with `types`
  * of its declarations, whose imports name the code's files (`./chunk.js`
- * declared in `./chunk.d.ts`).
+ * declared in `./chunk.d.ts`). `condition` is the one of package.json that
+ * picks the file.
  */
-function importGraph(exportPath, { types = false } = {}) {
+function importGraph(exportPath, { types = false, condition = "import" } = {}) {
   const files = new Set();
   const target = pkg.exports[exportPath];
-  const pending = [join(packageDir, types ? target.types : target.import)];
+  const pending = [join(packageDir, types ? target.types : target[condition])];
   const externals = [];
   while (pending.length > 0) {
     const file = pending.pop();
@@ -753,6 +760,29 @@ assert.deepEqual(
 console.log(
   `ok ${pkg.name} imports only its own ${rootGraph.files.size} files, so it runs in a browser`,
 );
+
+// A bundler gives a page another file for the root export: the same names, and
+// nothing from outside of the package either. A page that has no contract of
+// its own, and a client, load no schema of a kit (`$schema` stands in each).
+const pageGraph = importGraph(".", { condition: "browser" });
+assert.deepEqual(pageGraph.externals, [], "the root's file for a page must not import packages");
+const { browser } = pkg.exports["."];
+assert.deepEqual(
+  Object.keys(await import(pathToFileURL(join(packageDir, browser)).href)).sort(),
+  Object.keys(await import(pkg.name)).sort(),
+  `${browser} must have the names of the root export`,
+);
+const sources = (graph) => [...graph.files].map((file) => readFileSync(file, "utf8")).join("\n");
+assert.ok(sources(rootGraph).includes("$schema"), "the kits' schemas no longer have a $schema");
+for (const [name, graph] of [
+  [browser, pageGraph],
+  ["./page", importGraph("./page")],
+  ["./client", importGraph("./client")],
+  ["./client/core", importGraph("./client/core")],
+]) {
+  assert.ok(!sources(graph).includes("$schema"), `${name} must not load the kits' schemas`);
+}
+console.log(`ok ${browser} has the root's names, and neither it nor a client loads a kit's schema`);
 
 // React server components import ./utils, so it may not pull in React,
 // Socket.IO or Node built-ins either; ./client re-exports all of it.
@@ -1639,7 +1669,6 @@ const { spawnSync } = await import("node:child_process");
 const { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } =
   await import("node:fs");
 const { tmpdir } = await import("node:os");
-const { pathToFileURL } = await import("node:url");
 
 /** The path of a bin a shell can run: it has its shebang and its executable bit. */
 function binOf(name) {

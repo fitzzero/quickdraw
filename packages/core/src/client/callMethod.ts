@@ -8,6 +8,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract } from "../contract/defineContract";
+import type { ContractFacts } from "../contract/facts";
 import type { InputOf, KindOf, MethodName, OutputOf } from "../contract/infer";
 import { callData } from "./call";
 import type { QuickdrawConnection } from "./connection";
@@ -37,7 +38,7 @@ export type MethodRequest<C extends AnyContract, M extends MethodName<C>> = {
       });
 
 /** What `contract` says of its method `method`; throws a `TypeError`, naming `owner`, for one it does not declare. */
-export function targetOf(owner: string, contract: AnyContract, method: string): MethodTarget {
+export function targetOf(owner: string, contract: ContractFacts, method: string): MethodTarget {
   const definition = Object.hasOwn(contract.methods, method) ? contract.methods[method] : undefined;
   if (definition === undefined) {
     throw new TypeError(`${owner}: ${contract.name} declares no method ${method}`);

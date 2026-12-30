@@ -20,6 +20,7 @@ export {
   type RecordedFrame,
   type ServerFrameOf,
 } from "./frames";
+export { factsOf } from "../contract/facts";
 export { emitWithAck, waitForEvent } from "./socket";
 export { createLoopbackPeerLink, type LoopbackEnd, type LoopbackOptions } from "./peer";
 export { createRecordingSink, type RecordedFlush, type RecordingSink } from "./recordingSink";

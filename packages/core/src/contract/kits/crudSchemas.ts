@@ -21,9 +21,9 @@ import {
   type KitSchema,
   type Validated,
 } from "./schemas";
+import { CRUD_MAX_IDS } from "./constants";
 
-/** The most ids one `getMany`, `bulkUpdate` or `bulkDelete` call may name. */
-export const CRUD_MAX_IDS = 200;
+export { CRUD_MAX_IDS } from "./constants";
 
 /** `{ id }`: one row. */
 export interface IdInput {

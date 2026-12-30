@@ -18,6 +18,8 @@ import type {
 } from "./realtime/types";
 import type { MaybePromise, QuickdrawTypes } from "./types";
 
+export { isWholeContract, NEEDS_WHOLE_CONTRACT } from "./wholeContract";
+
 /**
  * How identical concurrent calls of a query share one handler run (RFC 0003
  * section 9, step 6): `"caller"` among one principal's calls, `"all"` across

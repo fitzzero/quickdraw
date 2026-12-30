@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineContract, search as contractSearch } from "../../../index";
+import * as page from "../../../page";
 import { projectContract, qd } from "../../emit/__tests__/live";
 import { describeTools } from "../../mcp/index";
 import { labelContract } from "../../collections/__tests__/fixture";
@@ -30,6 +31,15 @@ describe("search.handlers", () => {
     expect(Object.keys(one)).toEqual(["searchByLabel"]);
     // The server's search carries the contract half too.
     expect(search.contract).toBe(contractSearch.contract);
+  });
+
+  it("refuses a page's contract", () => {
+    const contract = page.defineContract("pageService", {
+      methods: page.search.contract({ entity: taskEntity, fields: ["title"] }),
+    });
+    expect(() => search.handlers(contract as never, { access: "public" })).toThrow(
+      /a page's contract checks nothing, so bundle a server for Node/,
+    );
   });
 
   it("refuses malformed options, strategies and a method it did not make", () => {

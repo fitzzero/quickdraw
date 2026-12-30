@@ -7,6 +7,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import type { ChannelInputOf, ChannelName } from "../../contract/infer";
 import { sendMessage, takesMessages, type ChannelRoute } from "./channel";
 import { holdingOf, type Holding } from "./holding";
@@ -52,7 +53,8 @@ export function channelOf<C extends AnyContract, K extends ChannelName<C>>(
   target: ChannelTarget<C, K>,
 ): LiveChannel<ChannelInputOf<C, K>> {
   const { connection } = store;
-  const { contract, channel } = target;
+  const { channel } = target;
+  const contract: ContractFacts = target.contract;
   const def = Object.hasOwn(contract.channels, channel) ? contract.channels[channel] : undefined;
   if (def === undefined) {
     throw new TypeError(`channelOf: ${contract.name} declares no channel ${channel}`);

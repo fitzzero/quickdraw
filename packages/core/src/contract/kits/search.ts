@@ -24,6 +24,7 @@
 import type { RowSchema } from "../defineContract";
 import { query, type QueryDef } from "../methods";
 import { isStandardSchema, type InferOutput, type StandardSchemaV1 } from "../standardSchema";
+import type { SearchMark } from "./marks";
 import type { KitSchema } from "./schemas";
 import {
   SEARCH_DEFAULT_MIN_LENGTH,
@@ -35,9 +36,9 @@ import {
   type SearchQuery,
 } from "./searchSchemas";
 
-/** Type-only: marks a method the search kit made. Never set. */
+/** Marks a method the search kit made, with what the client has to know of it. */
 export interface SearchTag {
-  readonly "~search"?: true;
+  readonly "~search"?: SearchMark;
 }
 
 type RowOf<Entity> = Entity extends StandardSchemaV1 ? InferOutput<Entity> : never;
@@ -105,7 +106,7 @@ export interface SearchMethods<O> {
   readonly search: SearchDef<ItemIn<O>, ScopedIn<O>>;
 }
 
-/** What the server half and the client need to know about a method the search kit made. */
+/** What the server half needs to know about a method the search kit made. */
 export interface SearchSpec {
   readonly fields: readonly string[];
   /** The item's schema; `undefined` for the entity. */
@@ -161,7 +162,7 @@ function checkMinLength(minLength: unknown): number {
   return minLength;
 }
 
-/** The options, checked: what the server half and the client read. */
+/** The options, checked: what the server half reads, and the client some of it (`marks.ts`). */
 function specOf(options: unknown): SearchSpec {
   if (!isRecord(options)) {
     fail("options must be { entity, fields, item?, scope?, minLength?, describe? }");
@@ -209,10 +210,13 @@ function contract<const O extends SearchContractOptions>(
 ): SearchMethods<O> {
   const spec = specOf(options);
   const entity = options.entity as StandardSchemaV1;
-  const def = query({
-    input: searchInput(spec.scope !== undefined),
-    output: searchPageOutput(spec.item ?? entity),
-    describe: describeOf(options as unknown as UnknownRecord, spec),
+  const def = Object.freeze({
+    ...query({
+      input: searchInput(spec.scope !== undefined),
+      output: searchPageOutput(spec.item ?? entity),
+      describe: describeOf(options as unknown as UnknownRecord, spec),
+    }),
+    "~search": Object.freeze({ item: spec.item, scope: spec.scope, minLength: spec.minLength }),
   });
   SPECS.set(def, Object.freeze(spec));
   return Object.freeze({ search: def }) as unknown as SearchMethods<O>;

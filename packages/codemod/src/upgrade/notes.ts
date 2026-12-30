@@ -23,6 +23,7 @@ import { mcpTextAnswers } from "./notes/mcp-text-answers";
 import { mockSession } from "./notes/mock-session";
 import { mockSignInPath } from "./notes/mock-sign-in-path";
 import { ownMcpRoute } from "./notes/own-mcp-route";
+import { pageAsksAKit } from "./notes/page-asks-a-kit";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
 import { rowlessMethods } from "./notes/rowless-methods";
@@ -81,6 +82,7 @@ export const NOTES: readonly UpgradeNote[] = [
   mcpTextAnswers,
   mockSession,
   mockSignInPath,
+  pageAsksAKit,
   adminEditable,
   webSizeBudgets,
   callRecordStages,

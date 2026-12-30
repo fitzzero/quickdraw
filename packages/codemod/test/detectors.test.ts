@@ -19,6 +19,7 @@ import { mcpTextAnswers } from "../src/upgrade/notes/mcp-text-answers";
 import { mockSession } from "../src/upgrade/notes/mock-session";
 import { mockSignInPath } from "../src/upgrade/notes/mock-sign-in-path";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
+import { pageAsksAKit } from "../src/upgrade/notes/page-asks-a-kit";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
@@ -1607,6 +1608,53 @@ JSON.parse(text);
       mcpTextAnswers,
       "const result = await client.callTool({ name });\nJSON.parse(result.content[0].text);\n",
     );
+  });
+});
+
+describe("page-asks-a-kit", () => {
+  const shared = {
+    [SHARED]: `import { crud, defineContract, mutation, validate } from "@fitzzero/quickdraw-core";
+export const task = defineContract("taskService", {
+  entity: row,
+  methods: {
+    ...crud.contract({ entity: row, update: { input: patch } }),
+    rename: mutation({ input: renameSchema, output: "entity" }),
+  },
+});
+`,
+  };
+
+  it("finds a page that asks a kit's schema, and none that asks the app's own", () => {
+    expectPlaces(pageAsksAKit, {
+      ...shared,
+      "apps/web/src/quickdraw.ts": `import { createQuickdrawClient } from "@fitzzero/quickdraw-core/client";
+export const qd = createQuickdrawClient({ task });
+`,
+      [WEB]: `import { validate } from "@fitzzero/quickdraw-core";
+import { task } from "@project/shared";
+await validate(task.methods.update.input, value); // here: reads a schema of \`update\`
+await task.methods["update"].output["~standard"].validate(value); // here: reads a schema of \`update\`
+task.methods[name].input; // here: the code doesn't show which one
+const update = task.methods.update;
+update.input["~standard"]; // here
+const { input } = task.methods.update; // here
+await validate(task.methods.rename.input, value);
+const { input: own } = task.methods.rename;
+task.methods.update.kind;
+router.methods.update();
+form.input;
+`,
+      // What only a server or a test runs has the whole contract
+      "apps/web/src/server.ts": `import { createServer } from "@fitzzero/quickdraw-core/server";
+task.methods.update.input;
+`,
+      "apps/web/src/page.test.ts": "task.methods.update.input;\n",
+      [API]: "task.methods.update.input;\n",
+    });
+  });
+
+  it("leaves an app alone that has no page", () => {
+    expectPlaces(pageAsksAKit, { ...shared, [WEB]: "task.methods.update.input;\n" });
   });
 });
 

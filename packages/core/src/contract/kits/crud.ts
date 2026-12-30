@@ -52,6 +52,9 @@ import {
   type WithId,
 } from "./crudSchemas";
 import type { KitSchema } from "./schemas";
+import { CRUD_METHODS } from "./constants";
+
+export { CRUD_METHODS } from "./constants";
 
 /** The methods the read/write kit can add, each opt-in by name. */
 export type CrudMethodName =
@@ -64,19 +67,6 @@ export type CrudMethodName =
   | "reorder"
   | "bulkUpdate"
   | "bulkDelete";
-
-/** Every method of the read/write kit, in the order of RFC 0003 section 12.1. */
-export const CRUD_METHODS: readonly CrudMethodName[] = Object.freeze([
-  "get",
-  "getMany",
-  "list",
-  "create",
-  "update",
-  "delete",
-  "reorder",
-  "bulkUpdate",
-  "bulkDelete",
-]);
 
 /** Type-only: marks a method the read/write kit made, and which one. Never set. */
 export interface CrudTag<Kind extends CrudMethodName> {

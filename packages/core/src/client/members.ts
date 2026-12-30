@@ -16,10 +16,10 @@
 //
 // React-free.
 
-import type { CollectionDef } from "../contract/collections";
-import type { AnyContract } from "../contract/defineContract";
-import { adminSpecOf, type AdminMethodName } from "../contract/kits/admin";
-import type { MethodDef, MethodKind, MethodOutput, ServiceWatch, Watch } from "../contract/methods";
+import type { CollectionFacts, ContractFacts, MethodFacts } from "../contract/facts";
+import type { AdminMethodName } from "../contract/kits/admin";
+import { adminKindOf } from "../contract/kits/marks";
+import type { MethodKind, MethodOutput, ServiceWatch, Watch } from "../contract/methods";
 import type { ContractMap } from "../contract/infer";
 
 /** What a query's `useQuery` starts from, the caller's options spread over it. */
@@ -38,7 +38,7 @@ export interface MethodTarget {
   /** The query's `watch` declaration, when it has one. */
   readonly watch?: Watch<string> | ServiceWatch | undefined;
   /** The collections of the method's contract, for a mutation's `addEntity`. */
-  readonly collections?: Readonly<Record<string, CollectionDef>>;
+  readonly collections?: Readonly<Record<string, CollectionFacts>>;
   /**
    * What the query's `useQuery` starts from, the caller's options spread
    * over it: `staleTime: 0` for the admin kit's reads of rows, which are
@@ -54,14 +54,14 @@ const ADMIN_ROW_READS: readonly AdminMethodName[] = ["adminList", "adminGet", "a
 const ROW_READ_DEFAULTS: QueryDefaults = Object.freeze({ staleTime: 0 });
 
 /** `definition`'s `queryDefaults`, found by what the admin kit made it for, never by its name. */
-function queryDefaultsOf(definition: MethodDef): Pick<MethodTarget, "queryDefaults"> {
-  const spec = adminSpecOf(definition);
-  return spec !== undefined && ADMIN_ROW_READS.includes(spec.method)
+function queryDefaultsOf(definition: MethodFacts): Pick<MethodTarget, "queryDefaults"> {
+  const kind = adminKindOf(definition);
+  return kind !== undefined && ADMIN_ROW_READS.includes(kind)
     ? { queryDefaults: ROW_READ_DEFAULTS }
     : {};
 }
 
-function isContract(value: unknown): value is AnyContract {
+function isContract(value: unknown): value is ContractFacts {
   if (typeof value !== "object" || value === null) {
     return false;
   }
@@ -74,7 +74,7 @@ function checkEntry(
   key: string,
   contract: unknown,
   reserved: readonly string[],
-): AnyContract {
+): ContractFacts {
   if (key === "then" || key.startsWith("$")) {
     throw new TypeError(
       `${owner}: "${key}" cannot name a service; "then" and $-names are reserved`,
@@ -104,10 +104,10 @@ function checkEntry(
 export function buildCaller(
   owner: string,
   contracts: ContractMap,
-  member: (target: MethodTarget, definition: MethodDef, contract: AnyContract) => object,
+  member: (target: MethodTarget, definition: MethodFacts, contract: ContractFacts) => object,
   reserved: readonly string[] = [],
   live?: (
-    contract: AnyContract,
+    contract: ContractFacts,
     methods: Readonly<Record<string, object>>,
   ) => Readonly<Record<string, object>>,
 ): Record<string, object> {

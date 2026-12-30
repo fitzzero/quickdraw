@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig, type TestProjectInlineConfiguration } from "vitest/config";
+import { contractsOfPages } from "./test/fixtures/pagePlugin";
 
-// Four projects: `.test.ts` runs under node, `.test.tsx` (React hooks and
+// Seven projects: `.test.ts` runs under node, `.test.tsx` (React hooks and
 // components) under jsdom, `.test-d.ts` (type tests) is type-checked, never
 // run, and `client-core` runs `test/client-core/` under node with React and
 // TanStack Query refused in every worker (scripts/refuse-react.mjs, loaded
@@ -11,6 +12,11 @@ import { defineConfig, type TestProjectInlineConfiguration } from "vitest/config
 // `test/e2e/`, which renders the real client hooks against a real server in
 // the test process; jsdom needs no setting for that: the server listens on a
 // Node socket, and the client connects over jsdom's WebSocket).
+//
+// `client-core-page` and `dom-page` run the client's tests against a server a
+// second time, with contracts that are cut as a page gets them
+// (`test/fixtures/forPages.ts`): what the client reads and the cut takes away
+// fails there, and nowhere else.
 //
 // The README's example app (test/readme) is typechecked as a whole; its
 // component tests (`test/readme/apps/web/**/*.test.tsx`, which hold the
@@ -95,7 +101,13 @@ const clusterProjects: TestProjectInlineConfiguration[] =
       ]
     : [];
 
+// `pagePlugin.ts` takes the real `cut` from our sources, whose imports have no extensions
+process.env.VITE_CONFIG_NATIVE_IGNORE_WARNING = "true";
+
+const refuseReact = ["--import", new URL("./scripts/refuse-react.mjs", import.meta.url).href];
+
 export default defineConfig({
+  plugins: [contractsOfPages({ always: false })],
   test: {
     // Kept from 4.1: @testing-library/react registers its automatic cleanup
     // only when `afterEach` is a global.
@@ -124,7 +136,18 @@ export default defineConfig({
           name: "client-core",
           include: ["test/client-core/**/*.test.ts"],
           environment: "node",
-          execArgv: ["--import", new URL("./scripts/refuse-react.mjs", import.meta.url).href],
+          execArgv: refuseReact,
+        },
+      },
+      {
+        extends: true,
+        plugins: [contractsOfPages({ always: true })],
+        test: {
+          name: "client-core-page",
+          include: ["test/client-core/**/*.test.ts"],
+          environment: "node",
+          execArgv: refuseReact,
+          env: { QD_PAGE: "1" },
         },
       },
       {
@@ -134,6 +157,16 @@ export default defineConfig({
           include: ["src/**/*.test.tsx", "test/**/*.test.tsx"],
           exclude: ["test/cluster/**", ...README_APP],
           environment: "jsdom",
+        },
+      },
+      {
+        extends: true,
+        plugins: [contractsOfPages({ always: true })],
+        test: {
+          name: "dom-page",
+          include: ["test/e2e/*.test.tsx"],
+          environment: "jsdom",
+          env: { QD_PAGE: "1" },
         },
       },
       {

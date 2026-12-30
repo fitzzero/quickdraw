@@ -1,6 +1,6 @@
 // What our plugins use of esbuild's plugin interface, written out here, so an app that builds with something else
-// needs neither esbuild nor its types. `clientParts.test.ts` hands a plugin to esbuild itself, so the compiler compares
-// the two.
+// needs neither esbuild nor its types. `clientParts.test.ts` and `bundlers.test.ts` hand a plugin to esbuild itself, so
+// the compiler compares the two.
 
 export interface EsbuildResolved {
   readonly path: string;
@@ -20,17 +20,37 @@ export interface EsbuildImport {
   readonly pluginData: unknown;
 }
 
+export interface EsbuildLoaded {
+  readonly contents?: string;
+  readonly loader?: "js";
+  readonly resolveDir?: string;
+  readonly warnings?: { readonly text: string }[];
+}
+
 export interface EsbuildBuild {
+  readonly initialOptions: { readonly absWorkingDir?: string };
+  readonly esbuild: {
+    transform(
+      text: string,
+      options: {
+        readonly loader: "ts";
+        readonly target: string;
+        readonly sourcemap: "inline";
+        readonly sourcefile: string;
+      },
+    ): Promise<{ readonly code: string }>;
+  };
+  onStart(callback: () => { readonly errors?: { readonly text: string }[] }): void;
   onResolve(
     options: { filter: RegExp },
     callback: (args: EsbuildImport) => Promise<EsbuildResolved | undefined>,
   ): void;
   onLoad(
     options: { filter: RegExp; namespace?: string },
-    callback: (args: { readonly path: string; readonly pluginData: unknown }) => {
-      readonly contents: string;
-      readonly resolveDir: string;
-    },
+    callback: (args: {
+      readonly path: string;
+      readonly pluginData: unknown;
+    }) => EsbuildLoaded | Promise<EsbuildLoaded | undefined>,
   ): void;
   resolve(
     path: string,

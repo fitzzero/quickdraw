@@ -9,6 +9,7 @@
 // React-free, and TanStack-free.
 
 import type { AnyContract, RowSchema } from "../../contract/defineContract";
+import type { ContractFacts } from "../../contract/facts";
 import type { EntityOf } from "../../contract/infer";
 import { entityKey } from "../keys";
 import type { EntityEntry } from "./entities";
@@ -42,10 +43,10 @@ export function holdEntity<C extends EntityContract>(
   target: HoldEntityTarget<C>,
   listener: (snapshot: EntitySnapshot<EntityOf<C>>) => void,
 ): EntityHolding<EntityOf<C>> {
-  const { contract } = target;
+  const contract: ContractFacts = target.contract;
   const id: unknown = target.id;
   // Typed out, but a contract cast to it, or plain JavaScript, may still have none.
-  if ((contract as AnyContract).entity === undefined) {
+  if (contract.entity === undefined) {
     throw new TypeError(`holdEntity: ${contract.name} declares no entity`);
   }
   if (typeof id !== "string" || id === "") {
