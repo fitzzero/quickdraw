@@ -12,7 +12,6 @@
 import type { AnyContract } from "../../contract/defineContract";
 import type { CollectionName, IndexRowOf, ItemOf, ScopeOf, ViewName } from "../../contract/infer";
 import { collectionKey } from "../keys";
-import { refusedItems } from "../refused";
 import type { CollectionController, CollectionEntry } from "./collectionController";
 import { entrySource } from "./entryHolding";
 import {
@@ -99,7 +98,7 @@ export function holdCollection<C extends AnyContract, K extends CollectionName<C
       shownScope(
         entry,
         shownRows(entry?.state ?? null, overlays, { collection, def, scope, predicate, userId }),
-        refusedItems(liveOverlaysOf(store), overlays.refused(collection, scope)),
+        liveOverlaysOf(store).items(overlays.refused(collection, scope)),
       ),
   );
   const holding = store.collections.subscribe({ service: contract.name, collection, def }, scope, {
