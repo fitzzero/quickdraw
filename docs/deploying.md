@@ -580,7 +580,7 @@ and none at all.
 | `ENABLE_MOCK_OAUTH`                                                                        | `true`: the sign-in `"demo"`, as anybody it shows                                                                                                        | with it, elsewhere                                                                                                          |
 | `ENABLE_DEV_CREDENTIALS`                                                                   | `true`: a socket is whom it says by a user id alone (`signIn.devCredentials`)                                                                            | with it, elsewhere                                                                                                          |
 | `COOKIE_DOMAIN`                                                                            | The domain whose hosts share the session's cookie. Default: this host alone                                                                              |                                                                                                                             |
-| `LOG_LEVEL`                                                                                | `debug`, `info`, `warn` or `error`: the lowest that `createServerLogger()` writes. Default: `info`                                                       |                                                                                                                             |
+| `LOG_LEVEL`                                                                                | `debug`, `info`, `warn` or `error`: the lowest that `createServerLogger()` writes. Default: `info`, and `warn` in `startMcp`                             |                                                                                                                             |
 | `BUILD_VERSION`                                                                            | What `/api`, the traces and an agent say that runs here. A deploy sets it to its commit                                                                  |                                                                                                                             |
 | `OTEL_EXPORTER_OTLP_ENDPOINT`                                                              | Where the traces go. Without it there are none                                                                                                           | when it's no `http:` or `https:` address; when a package that traces need isn't installed                                   |
 | `OTEL_TRACES_SAMPLER_ARG`                                                                  | The share of traces to keep. Default: all of them in development and in tests, a tenth elsewhere                                                         | when it's no number from 0 to 1, once there are traces                                                                      |
@@ -594,7 +594,8 @@ and none at all.
   is `a \`, where `dotenv` has `a \" b`. Quote such a value with the other kind,
   `'a " b'`.
 - **`startMcp` asks less,** since no page is connected to it: `SERVICE_DEFAULT_ACCESS`,
-  and the database's.
+  and the database's. Its `LOG_LEVEL` comes from the environment alone, and never from
+  a file, which means the server's.
 - **Whoever reads a setting as a module is loaded reads it before the files.** Read
   it in a function, as `apiUrl()`, `jwtSecretFromEnv()` and the others from
   `@fitzzero/quickdraw-core/server/app` do.
