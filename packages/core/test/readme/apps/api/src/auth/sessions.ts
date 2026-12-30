@@ -11,7 +11,9 @@ import type { SessionStore } from "@fitzzero/quickdraw-core/server/auth";
 interface SessionTable {
   create(args: { data: SessionMeta & { userId: string } }): Promise<AuthSession>;
   findUnique(args: { where: { id: string } }): Promise<AuthSession | null>;
-  deleteMany(args: { where: { id: string } | { userId: string } }): Promise<unknown>;
+  deleteMany(args: {
+    where: { id: string } | { userId: string } | { expiresAt: { lte: Date } };
+  }): Promise<{ count: number }>;
 }
 
 export function prismaSessions(sessions: SessionTable): SessionStore {
@@ -20,6 +22,8 @@ export function prismaSessions(sessions: SessionTable): SessionStore {
     get: (id) => sessions.findUnique({ where: { id } }),
     revoke: (id) => sessions.deleteMany({ where: { id } }),
     revokeAll: (userId) => sessions.deleteMany({ where: { userId } }),
+    deleteExpired: async (now) =>
+      (await sessions.deleteMany({ where: { expiresAt: { lte: now } } })).count,
   };
 }
 // #endregion

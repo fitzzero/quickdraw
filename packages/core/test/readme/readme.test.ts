@@ -68,7 +68,7 @@ describe("example copies", () => {
   const document = [
     "Text.",
     "",
-    "<!-- example: apps/api/src/db.ts -->",
+    "<!-- example: apps/api/src/index.ts -->",
     "",
     "```ts",
     "stale",
@@ -87,12 +87,12 @@ describe("example copies", () => {
   it("report a stale copy and a TypeScript block without a source", () => {
     expect(checkDocument("doc.md", document)).toEqual([
       "doc.md: the tsx block on line 9 is not a copy of an example",
-      "doc.md line 5 (apps/api/src/db.ts) is not a copy of its source: run bun run readme:sync in packages/core",
+      "doc.md line 5 (apps/api/src/index.ts) is not a copy of its source: run bun run readme:sync in packages/core",
     ]);
   });
 
   it("are rewritten from their sources by readme:sync", () => {
-    const source = sourceOf("apps/api/src/db.ts", undefined) ?? "";
+    const source = sourceOf("apps/api/src/index.ts", undefined) ?? "";
     const synced = syncDocument(document);
     expect(synced).toContain(`\`\`\`ts\n${source}\n\`\`\``);
     // The unmarked block moves down by the source's lines, less the stale one.
@@ -115,7 +115,7 @@ describe("example copies", () => {
     expect(region).not.toContain("#region");
     expect(sourceOf("apps/api/src/jobs/overdue.ts", undefined)).not.toContain("#region");
     expect(sourceOf("apps/api/src/missing.ts", undefined)).toBeUndefined();
-    expect(sourceOf("apps/api/src/db.ts", "nowhere")).toBeUndefined();
+    expect(sourceOf("apps/api/src/index.ts", "nowhere")).toBeUndefined();
   });
 });
 
