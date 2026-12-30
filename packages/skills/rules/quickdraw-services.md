@@ -86,9 +86,15 @@ export const taskService = qd.defineService(task, {
   `kinds: ["user", "agent", "runner"]` with
   `defaultKinds: ["user", "agent"]`: every new service stays closed to
   runners, and only the runner's own service declares `kinds: ["runner"]`
-  (quickdraw-access.md). `db` is
-  `trackPrisma(new PrismaClient({ adapter }))` from
-  `@fitzzero/quickdraw-core/prisma`, applied as the last extension.
+  (quickdraw-access.md). `db` comes
+  from `openDatabase((options) => new PrismaClient(options))`
+  (`@fitzzero/quickdraw-core/prisma/postgres`), never from a pool of the app's
+  own: with `query_timeout` alone, writes get lost without a word when the
+  database goes silent. Another database, or a client with extensions, takes
+  `trackPrisma(client)` from `@fitzzero/quickdraw-core/prisma`, applied last.
+- A write that fails with `TIMEOUT` may be stored: `isUnknownOutcome(error)`
+  from `@fitzzero/quickdraw-core/prisma` says so. Look before writing it again,
+  and give a create an id that the page makes when twice would be too much.
 - `methods` implements exactly the contract's methods; each is
   `{ access, handler }`, plus `kinds` and `rowless` (see
   quickdraw-access.md), `timeoutMs`, `slowMs`, and for queries `share`

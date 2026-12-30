@@ -1,16 +1,15 @@
 // The README's component test examples. They run (packages/core's `readme`
 // vitest project): against the real server on this worker's test database
-// (`@project/db`, emptied before each test by the app's setup file), and
+// (`@project/db/testing`, emptied before each test by the app's setup file), and
 // without one on the mock client.
 
 import { createTestApp } from "@fitzzero/quickdraw-core/testing";
 import { createMockClient, renderWithQuickdraw } from "@fitzzero/quickdraw-core/testing/client";
-import { prisma } from "@project/db";
+import { testDb as db, testPrisma as prisma } from "@project/db/testing";
 import { contracts } from "@project/shared";
 import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import type { AppPrincipal } from "../../../api/src/quickdraw";
-import { db } from "../../../api/src/db";
 import { projectService } from "../../../api/src/services/project";
 import { taskService } from "../../../api/src/services/task";
 import { qd } from "../lib/quickdraw";

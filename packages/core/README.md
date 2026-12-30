@@ -39,20 +39,21 @@ bun add -d @fitzzero/quickdraw-lint @fitzzero/quickdraw-skills oxlint
 Node 24 or later. Every peer dependency is optional: install the ones the
 entries you import need.
 
-| Entry                                   | Needs                                                                   |
-| --------------------------------------- | ----------------------------------------------------------------------- |
-| `.` (contracts, errors, protocol types) | a Standard Schema library: Zod 4.2 or later where JSON Schema is needed |
-| `./server`, `./server/mcp`              | `socket.io`; an Express 4 or 5 app (or none) for the HTTP transport     |
-| `./server/auth`                         | `express-rate-limit` for its default sign-in limits                     |
-| `./server/express`                      | `express-rate-limit`                                                    |
-| `./server/otel`                         | `@opentelemetry/api`                                                    |
-| `./prisma`                              | `@prisma/client` 7                                                      |
-| `./client`                              | `socket.io-client`, `@tanstack/react-query` 5, `react` 19               |
-| `./client/core`                         | `socket.io-client`                                                      |
-| `./utils`, `./parser`                   | nothing more                                                            |
-| `./testing`                             | `socket.io`, `socket.io-client`                                         |
-| `./testing/client`                      | the `./client` peers, and `@testing-library/react`                      |
-| `./testing/prisma`                      | `pg` or `@electric-sql/pglite`                                          |
+| Entry                                   | Needs                                                                                   |
+| --------------------------------------- | --------------------------------------------------------------------------------------- |
+| `.` (contracts, errors, protocol types) | a Standard Schema library: Zod 4.2 or later where JSON Schema is needed                 |
+| `./server`, `./server/mcp`              | `socket.io`; an Express 4 or 5 app (or none) for the HTTP transport                     |
+| `./server/auth`                         | `express-rate-limit` for its default sign-in limits                                     |
+| `./server/express`                      | `express-rate-limit`                                                                    |
+| `./server/otel`                         | `@opentelemetry/api`                                                                    |
+| `./prisma`                              | `@prisma/client` 7                                                                      |
+| `./prisma/postgres`                     | `@prisma/client` 7.8, `@prisma/adapter-pg` 7, `pg` 8.21                                 |
+| `./client`                              | `socket.io-client`, `@tanstack/react-query` 5, `react` 19                               |
+| `./client/core`                         | `socket.io-client`                                                                      |
+| `./utils`, `./parser`                   | nothing more                                                                            |
+| `./testing`                             | `socket.io`, `socket.io-client`                                                         |
+| `./testing/client`                      | the `./client` peers, and `@testing-library/react`                                      |
+| `./testing/prisma`                      | `@electric-sql/pglite` and `pglite-prisma-adapter`, or the peers of `./prisma/postgres` |
 
 ## Quick start
 
@@ -1038,9 +1039,38 @@ export const taskService = qd.defineService(task, {
 
 ## Tracked writes
 
-`@fitzzero/quickdraw-core/prisma` wraps the app's Prisma client so the
-framework sees every write made through it (design: section 5). Pass the
-tracked client as `db`; the server finds the rest on it.
+An app says which database it has, in one line:
+
+<!-- example: packages/db/src/postgres.ts -->
+
+```ts
+import { openDatabase } from "@fitzzero/quickdraw-core/prisma/postgres";
+import { PrismaClient } from "../prisma/generated/client";
+
+export * from "../prisma/generated/client";
+/** Pages hear of each write through `db`, and of none through `prisma`. The line opens with the first use. */
+export const { db, prisma, close, problem } = openDatabase((options) => new PrismaClient(options));
+```
+
+- `db` is the tracked client: the framework sees every write made through it
+  (design: section 5). Pass it to `createServer`, which finds the rest on it.
+  `prisma` is the same client untracked, for seeds, sessions and tests.
+- Hand on all the options that the function gets. It has room for the app's own:
+  `(options) => new PrismaClient({ ...options, omit: { user: { email: true } } })`.
+- No query waits for ever. When the database gives no answer within the limit
+  (`DB_QUERY_TIMEOUT_MS`, 20 seconds), it fails with `TIMEOUT`, and what somebody
+  else writes next is stored on a connection that works.
+- A write that fails with `TIMEOUT` may be stored all the same.
+  `isUnknownOutcome(error)` from `@fitzzero/quickdraw-core/prisma` says so: look
+  before doing it again.
+- `problem()` says why a server must not start with these settings, or `null`.
+  `close()` ends both clients, and a script that doesn't call it never ends.
+
+[When the database goes silent](https://github.com/fitzzero/quickdraw/blob/main/docs/deploying.md#when-the-database-goes-silent)
+has the settings, and what each kind of error means. For another database than
+PostgreSQL, or a client with extensions, `trackPrisma(client)` from
+`@fitzzero/quickdraw-core/prisma` makes the tracked client from any Prisma
+client; apply it last.
 
 - Every handler runs in a unit of work. Each `create`, `update`, `upsert`,
   `delete`, `createMany`, `updateMany` and `deleteMany` made through `db` is
@@ -4890,7 +4920,7 @@ it("pins who may call what, for every method, subscribe and scope", async () => 
   const report = await snapshotAccessMatrix(app, {
     principals: { owner: ada, member: bo, stranger: ed },
     reset: async () => {
-      await resetDatabase(prisma); // at the start, and after each write access let through
+      await reset(); // at the start, and after each write access let through
       return await seed();
     },
     rows: (board) => ({ projectService: board.projectId, taskService: board.taskId }),
@@ -4900,8 +4930,8 @@ it("pins who may call what, for every method, subscribe and scope", async () => 
 });
 ```
 
-- `reset()` empties the database and seeds it (`resetDatabase` from
-  `./testing/prisma`, then the app's seed, with the untracked client), and
+- `reset()` empties the database and seeds it (`testDatabase`'s `reset`, then the
+  app's seed, with the untracked client), and
   resolves with what the seed made: the fixture. It runs first, and again
   after every mutation the pipeline did not refuse, so no cell sees the
   writes of another. `principals` may be a function of the fixture, for a
@@ -5108,7 +5138,7 @@ and `reconnect()`, which drop and restore the socket as a lost network does.
 
 The web app's test imports the API's services across apps, as above, and
 needs a database: run such tests in a jsdom project of their own, with the
-API's global setup (the template its test databases boot from, below) and a
+API's global setup (it migrates the test databases, below) and a
 setup file that calls `installJsdomShims()` from `./testing/client`. That
 adds what jsdom lacks, and keeps what it has: `scrollTo`, `scrollBy` and
 `scrollIntoView` on elements (they do nothing; a list that follows its newest
@@ -5188,34 +5218,65 @@ follows the mock's own session, not a provider's).
 
 ### Test databases
 
-`@fitzzero/quickdraw-core/testing/prisma` gives each vitest worker a database
-of its own: `createPrismaTestGlobalSetup` migrates a template once per run
-and clones a database per worker on PostgreSQL (`TEST_DATABASE_URL`), or
-builds a PGlite dump without one; `workerDatabaseUrl` and `resetDatabase`
-(truncates every table) do the rest. On PGlite each worker boots its own
-database from the dump with `openPgliteFromTemplate`, in milliseconds and
-under jsdom too (it reads the dump through Node's `Blob`); the app's db
-package gives its test client from it while tests run:
+`testDatabase` from `@fitzzero/quickdraw-core/testing/prisma` gives each test
+worker a database of its own, with the function that `openDatabase` takes:
 
-<!-- example: packages/db/src/testing.ts#worker -->
+<!-- example: packages/db/src/testing.ts -->
 
 ```ts
-// this worker's own database: the migrated template, loaded in milliseconds
-const pglite = await openPgliteFromTemplate(TEST_TEMPLATE);
-// withSavepoints: nested transactions (tx.$transaction inside one) run here as on PostgreSQL
-export const prisma = new PrismaClient({ adapter: withSavepoints(new PrismaPGlite(pglite)) });
+import { testDatabase } from "@fitzzero/quickdraw-core/testing/prisma";
+import { PrismaClient } from "../prisma/generated/client";
+
+// one database for each test worker: PostgreSQL with TEST_DATABASE_URL, else PGlite, in memory
+export const {
+  db: testDb,
+  prisma: testPrisma,
+  setup,
+  eachTest,
+  reset,
+} = testDatabase((options) => new PrismaClient(options), {
+  migrations: new URL("../prisma/migrations", import.meta.url),
+  name: "acme",
+});
 ```
 
-`TEST_TEMPLATE` is `{ migrationsDir, cacheDir, templateName }`, the same the
-global setup builds with (`buildPgliteTemplate(TEST_TEMPLATE)`, or
-`createPrismaTestGlobalSetup`), and a setup file empties the database before
-each test (`beforeEach(() => resetDatabase(prisma))`). Apply `trackPrisma`
-to the test client exactly as in production. `withSavepoints(factory)`
-gives the adapter's transactions the savepoints Prisma 7 runs a nested
-`tx.$transaction(...)` with, as `@prisma/adapter-pg` runs them, so code that
-nests transactions commits and rolls back on PGlite as on PostgreSQL;
-`pglite-prisma-adapter` has none, and Prisma refuses a nested transaction
-on it without them. An adapter with savepoints of its own keeps them.
+Vitest's `globalSetup` names a file that migrates it once for each run:
+
+<!-- example: globalSetup.ts#setup -->
+
+```ts
+export { setup } from "@project/db/testing";
+```
+
+and the tests' set-up file opens this worker's, empties it before each test, and
+closes it in the end:
+
+<!-- example: workerSetup.ts#hooks -->
+
+```ts
+eachTest({ beforeAll, beforeEach, afterAll });
+```
+
+- It needs `@prisma/client` 7.8, as `openDatabase` does.
+- With `TEST_DATABASE_URL` it is a real PostgreSQL, on the same line as the
+  server's. Its databases begin with `test_` and `name`: one that is migrated,
+  and a copy for each worker. Say `workers` when `maxWorkers` is more than the
+  computer has processors.
+- Without it, it is PGlite: PostgreSQL in memory, with nothing to install. Each
+  worker loads it migrated from `node_modules/.cache` (`cacheDir`), under jsdom
+  too, and nested transactions run as on PostgreSQL.
+- Pass `db` to `createTestApp`, so pages hear of the services' writes. Seed and
+  look at rows with `prisma`.
+- `reset()` empties every table. It only touches the database that `open()` or
+  `use()` gave it, and throws without either. It never opens `DATABASE_URL`.
+- `open()` and `close()` are for a runner without such hooks. `use(client)` puts
+  another client in its place, for a test about the line itself, and `url` says
+  where this worker's database is (`undefined` on PGlite).
+
+The pieces are there for a set-up of an app's own: `createPrismaTestGlobalSetup`,
+`workerDatabaseUrl`, `openPgliteFromTemplate`, `resetDatabase`, and
+`withSavepoints(new PrismaPGlite(pglite))`, without which Prisma refuses a nested
+`tx.$transaction(...)` on PGlite.
 
 ## Observability
 
@@ -5670,25 +5731,26 @@ bunx @fitzzero/quickdraw-codemod v5 .
 
 ## Package exports
 
-| Export             | Holds                                                                                                                                                                                                                                                                        |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.`                | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction` |
-| `./server`         | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                              |
-| `./server/auth`    | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
-| `./server/express` | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
-| `./server/mcp`     | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
-| `./server/otel`    | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
-| `./prisma`         | `trackPrisma`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                     |
-| `./client`         | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
-| `./client/core`    | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
-| `./utils`          | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
-| `./page`           | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                       |
-| `./bundler`        | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                          |
-| `./parser`         | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
-| `./testing`        | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |
-| `./testing/client` | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                    |
-| `./testing/mock`   | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                     |
-| `./testing/prisma` | test databases on PostgreSQL or PGlite                                                                                                                                                                                                                                       |
+| Export              | Holds                                                                                                                                                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction` |
+| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                              |
+| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers       |
+| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                   |
+| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                    |
+| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                           |
+| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                 |
+| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                    |
+| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                |
+| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdQuery`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`  |
+| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                      |
+| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                       |
+| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                          |
+| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                               |
+| `./testing`         | `createTestApp`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                    |
+| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                    |
+| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                     |
+| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                     |
 
 [Clients](https://github.com/fitzzero/quickdraw/blob/main/docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

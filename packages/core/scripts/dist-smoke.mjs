@@ -64,6 +64,10 @@
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
+// - the built line to PostgreSQL (`./prisma/postgres`) is the only entry that
+//   loads `pg` and `@prisma/adapter-pg` with itself (`./testing/prisma` loads
+//   them, and `pglite-prisma-adapter`, only once a database opens), opens
+//   nothing before it is used, and tracks with `./prisma`'s own code;
 // - the built client test helpers (`./testing/client`) carry no "use client"
 //   (while `dist/client/index.js` still opens with it), load Testing Library
 //   only lazily, import no jsdom and no server code, and the built mock
@@ -366,7 +370,11 @@ const expectations = {
   },
   "./bundler": { symbols: ["forPages"], client: false },
   "./parser": { symbols: ["createJsonParser"], client: false },
-  "./prisma": { symbols: ["trackPrisma", "storageOf", "findNestedWrites"], client: false },
+  "./prisma": {
+    symbols: ["trackPrisma", "storageOf", "findNestedWrites", "isUnknownOutcome"],
+    client: false,
+  },
+  "./prisma/postgres": { symbols: ["openDatabase"], client: false },
   "./testing": {
     symbols: [
       "createTestApp",
@@ -390,6 +398,7 @@ const expectations = {
       "createPrismaTestGlobalSetup",
       "openPgliteFromTemplate",
       "resetDatabase",
+      "testDatabase",
       "withSavepoints",
     ],
     client: false,
@@ -1553,6 +1562,39 @@ function staticGraph(entryFile) {
   }
   return { files, externals, dynamic };
 }
+
+// The built line to PostgreSQL: whoever imports another entry needs neither
+// `pg` nor Prisma's adapters, and the entry itself needs no DATABASE_URL.
+const DRIVERS = ["pg", "@prisma/adapter-pg", "pglite-prisma-adapter", "@electric-sql/pglite"];
+const driversOf = (exportPath) => {
+  const { externals } = staticGraph(join(packageDir, pkg.exports[exportPath].import));
+  return DRIVERS.filter((driver) => externals.includes(driver));
+};
+for (const exportPath of exportPaths) {
+  const expected = exportPath === "./prisma/postgres" ? ["pg", "@prisma/adapter-pg"] : [];
+  assert.deepEqual(driversOf(exportPath), expected, `${exportPath} loads other database drivers`);
+}
+const { openDatabase } = await import(`${pkg.name}/prisma/postgres`);
+let clientsMade = 0;
+const line = openDatabase(
+  (options) => {
+    clientsMade += 1;
+    assert.ok(options.adapter);
+    const client = { $extends: () => client };
+    return client;
+  },
+  { url: "postgresql://nobody@127.0.0.1:1/none" },
+);
+assert.equal(line.problem({}), null);
+assert.match(line.problem({ DB_POOL_MAX: "none" }), /^DB_POOL_MAX has to be a whole number/);
+assert.equal(clientsMade, 0, "openDatabase must open nothing before the first use");
+assert.equal(typeof line.prisma.$extends, "function");
+assert.equal(clientsMade, 1);
+await line.close();
+console.log(
+  `ok ${pkg.name}/prisma/postgres alone loads pg and Prisma's adapter, and opens with the first use`,
+);
+
 const authGraph = staticGraph(join(packageDir, pkg.exports["./server/auth"].import));
 assert.deepEqual(
   authGraph.externals.filter((imported) => ["express", "express-rate-limit"].includes(imported)),

@@ -4,7 +4,7 @@
 
 import { PGlite } from "@electric-sql/pglite";
 import { PrismaPGlite } from "pglite-prisma-adapter";
-import { PrismaClient } from "../../../../prisma/generated/client";
+import { PrismaClient } from "../prisma/generated/client";
 
 export { PrismaClient };
 

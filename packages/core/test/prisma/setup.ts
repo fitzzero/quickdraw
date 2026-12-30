@@ -58,6 +58,8 @@ export async function createTestDatabase(): Promise<TestDatabase> {
 /** The test schema on a real PostgreSQL, and an untracked client on it. */
 export interface PostgresTestDatabase {
   readonly prisma: PrismaClient;
+  /** Where it is, for a client of a test's own. */
+  readonly url: string;
   /** Empties every table. */
   reset(): Promise<void>;
   /** Disconnects, and drops the database. */
@@ -96,6 +98,7 @@ export async function createPostgresTestDatabase(serverUrl: string): Promise<Pos
   const prisma = new PrismaClient({ adapter: new PrismaPg({ connectionString: on(name) }) });
   return {
     prisma,
+    url: on(name),
     reset: () => resetDatabase(prisma),
     async close() {
       await prisma.$disconnect();

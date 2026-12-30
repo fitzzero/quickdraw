@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Server
+
+- **The line to PostgreSQL comes with the package.**
+  `openDatabase((options) => new PrismaClient(options))` from the new
+  `@fitzzero/quickdraw-core/prisma/postgres` gives `db` (tracked), `prisma`
+  (untracked), `close` and `problem`. No query waits for ever when the database
+  goes silent, and nothing that was called stored gets lost with a connection that
+  was dead or had something open. An app that has the template's `client.ts` and
+  `answers.ts` can delete them. It needs `pg` 8.21,
+  `@prisma/client` 7.8 and `@prisma/adapter-pg` 7.
+  `docs/deploying.md`, "When the database goes silent", has the settings and what
+  each kind of error means.
+- **`isUnknownOutcome(error)`** on `./prisma` says that nobody knows whether a
+  write is stored, as the client's function of that name does in a page.
+
+### Testing
+
+- **A test database in one call.** `testDatabase` on `./testing/prisma` takes the
+  same function and the migrations' folder, and gives `db`, `prisma`, `setup` for
+  vitest's `globalSetup` and `eachTest` for the set-up file. Each worker has a
+  database of its own, empty before each test: PostgreSQL with
+  `TEST_DATABASE_URL`, else PGlite. Its `reset` never opens `DATABASE_URL`. The
+  pieces it is made of are there as before.
+
 ## [5.5.1] - 2026-12-30
 
 ### Client

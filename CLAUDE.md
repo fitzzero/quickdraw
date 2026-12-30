@@ -72,7 +72,8 @@ tsconfig.base.json  # shared compiler flags; each package's tsconfig.json extend
 Each package's export map lives in its own `package.json`. Core's has `.`
 (contracts, kits' contract halves, errors, protocol types; browser-safe and
 dependency-free), `./server`, `./server/auth`, `./server/express`,
-`./server/mcp`, `./server/otel`, `./prisma`, `./client` (opens with
+`./server/mcp`, `./server/otel`, `./prisma`, `./prisma/postgres` (`openDatabase`, the
+only entry that loads `pg` and Prisma's adapter), `./client` (opens with
 `"use client"`), `./client/core` (the client without React or TanStack:
 the connection, calls, auth helpers, peer links and host mode, the live
 store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
