@@ -2,9 +2,10 @@
 // in `edits.test.ts` are the orders that one can think of, and those that these stories have found.
 //
 // Each seed is a story: somebody types, presses, leaves and comes back, the server answers late or not at all, the line breaks,
-// somebody else writes the same field or signs in. After each step the page has to show what they typed or pressed last. Once
-// all goes well again, the server has to have whatever they were done with last, unless it has said no to that. And nothing
-// may go that nobody was done with, twice at a time, without a line, or as somebody else.
+// somebody else writes the same field or signs in. At times the page isn't drawn again for a few steps, and an app acts with
+// the inputs of an older drawing. After each step the page has to show what they typed or pressed last. Once all goes well
+// again, the server has to have whatever they were done with last, unless it has said no to that. And nothing may go that
+// nobody was done with, twice at a time, without a line, or as somebody else.
 //
 // The shortest story that ends badly is printed. `QD_EDITS_SEEDS=1-5000` tells more of them, and `QD_EDITS_SEEDS=369-369` one.
 
@@ -79,11 +80,55 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   // A page hears of its row a moment after it's another one, so in the same turn it has the old one
   let drawn = w.row();
   const its = () => w.its(drawn);
-  const input = (field: Typed) => {
-    if (field === "seats") {
-      return its().number(field);
+  /** The inputs as they were drawn last. */
+  let page = its();
+  /** All drawings since the page came: an app may still have the inputs of an older one, or the row. */
+  let former = [{ row: drawn, inputs: page }];
+  /** How many of those somebody else has seen, who was here before. */
+  let theirs = 0;
+  /** The row as the page heard it at some time. A list that was loaded once has one of those, and copies it with each drawing. */
+  const loaded = [w.row()];
+  const hasList = next() < 0.5;
+  /** For how many steps it isn't drawn again, however much happens. */
+  let isLate = 0;
+  /** What the server has, as far as the page can know: the row that it was drawn with last, and each yes since. */
+  let known: Readonly<Record<string, unknown>> = drawn;
+  /** What the page was told that somebody else has written, while nothing of theirs lay over it, and wasn't drawn with since. */
+  const unseen = new Set<string>();
+  /** What stands in each field on the screen: as it was drawn last, or as they typed it since. */
+  const screen = new Map<Typed, string>();
+  const draw = (): void => {
+    drawn = w.row();
+    page = its();
+    former.push({ row: drawn, inputs: page });
+    const heard: Record<string, unknown> = { ...w.heardOf.get("1") };
+    for (const field of unseen) {
+      if (w.layers(field) > 0) {
+        // Too late: theirs lies over it by now, and nobody has told the page
+        heard[field] = known[field];
+      } else {
+        unseen.delete(field);
+      }
     }
-    return field === "note" ? its().long(field) : its().text(field);
+    known = heard;
+    for (const field of TYPED) {
+      screen.set(field, input(field, page).value);
+    }
+    loaded.push(w.heardOf.get("1") ?? drawn);
+    if (hasList && next() < 0.3) {
+      w.its({ ...pick(loaded) });
+    }
+  };
+  /** What an app has in its hands for whatever isn't typing: mostly what was drawn last. */
+  const held = () => {
+    const { row, inputs } = pick(former);
+    return pick([() => page, () => page, its, its, () => inputs, () => w.its(row)])();
+  };
+  const input = (field: Typed, on = its()) => {
+    if (field === "seats") {
+      return on.number(field);
+    }
+    return field === "note" ? on.long(field) : on.text(field);
   };
   const open = (): Call[] => w.calls.filter((call) => !call.isAnswered());
   const isUnderway = (field: Field): boolean => open().some((call) => field in call.input);
@@ -93,9 +138,9 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     const value = field === "seats" ? Number(shown) : shown;
     meant.set(field, [...(meant.get(field) ?? []), ...(isRight(field, value) ? [value] : [])]);
   };
-  /** Whoever is done with a field that is back where the page heard it to be has changed nothing, unless something still goes. */
+  /** Whoever is done with a field that is back where they saw it has changed nothing, unless something still goes. */
   const forget = (field: Field, value: unknown): boolean => {
-    const isBack = w.heardOf.get("1")?.[field] === value && !isUnderway(field);
+    const isBack = known[field] === value && !isUnderway(field);
     return isBack && !inDoubt.has(field) && !pressed.has(field) && wants.delete(field);
   };
   /** They are done with a field, as far as it's right. */
@@ -119,10 +164,16 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     );
     told.push(`types "${text}" in ${field}`);
     const value = field === "seats" ? Number(text === "" ? "x" : text) : text;
-    if (input(field).value !== text) {
-      wants.set(field, { value, shown: text, isDone: false, isRefused: false });
+    if (screen.get(field) === text) {
+      // That stands there already
+      return;
     }
-    input(field).onType?.(text);
+    // The server may have refused the very same a moment ago, and the page isn't drawn with its sentence yet
+    const { value: stands, wrong: sentence } = input(field);
+    const isRefused = stands === text && sentence !== undefined;
+    wants.set(field, { value, shown: text, isDone: false, isRefused });
+    screen.set(field, text);
+    input(field, next() < 0.9 ? page : pick(former).inputs).onType?.(text);
     if (field === "note") {
       // A pause may save it at any moment
       mean(field);
@@ -136,13 +187,14 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       return;
     }
     told.push(`presses Enter in ${field}`);
+    const on = held();
     if (isEach) {
       finish(field);
       stirred.set(field, Date.now());
     } else {
-      finishForm();
+      finishForm(on);
     }
-    input(field).onEnter?.();
+    input(field, on).onEnter?.();
   };
   const leaveField = (): void => {
     const field = anyField();
@@ -153,11 +205,11 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     } else {
       forget(field, wants.get(field)?.value);
     }
-    input(field).onLeave?.();
+    input(field, held()).onLeave?.();
   };
   /** One mistake keeps a whole form back, and nobody presses twice while it's on its way. */
-  function finishForm(): void {
-    if (its().save === null) {
+  function finishForm(on: ReturnType<typeof its>): void {
+    if (on.save === null) {
       return;
     }
     for (const field of ["name", "note", "seats", "isPacked"] as const) {
@@ -172,15 +224,22 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     }
   }
   const save = (): void => {
-    const { save: press } = its();
+    const on = held();
+    const { save: press } = on;
     told.push("presses Save");
+    for (const [field, { value, isDone }] of wants) {
+      // "Save" may be off while something waits or is on its way, as that may be the very same
+      if (press === null && on.is === null && !isDone && value !== known[field]) {
+        wrong(`${field} = ${String(value)} isn't saved, and there's no "Save"`);
+      }
+    }
     if (isEach && press !== null) {
       for (const field of wants.keys()) {
         finish(field);
         stirred.set(field, Date.now());
       }
     } else {
-      finishForm();
+      finishForm(on);
     }
     press?.();
   };
@@ -189,7 +248,10 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     told.push(`presses ${on ? "on" : "off"}`);
     wants.set("isPacked", { value: on, shown: on, isDone: isEach, isRefused: false });
     forget("isPacked", on);
-    its().toggle("isPacked").onToggle?.(on);
+    // Nobody can tell a copy of an old row from somebody else's change, so with such a list it's what was drawn last
+    const isOld = !hasList && next() < 0.2;
+    const inputs = isOld ? pick(former.slice(theirs)).inputs : its();
+    inputs.toggle("isPacked").onToggle?.(on);
     if (isEach) {
       mean("isPacked");
     }
@@ -211,6 +273,16 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     }
   };
 
+  /** A pause in a long text is over: by itself, or because the line breaks. */
+  const endPause = (): void => {
+    if (isEach && wants.get("note")?.isRefused === false) {
+      finish("note");
+    }
+  };
+  const drop = (): void => {
+    endPause();
+    w.drop();
+  };
   /** The server says no to what somebody was done with: a text stays, and so does all of a form. */
   const refuse = (field: Field, value: unknown): void => {
     const want = wants.get(field);
@@ -243,9 +315,10 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       }
     }
     if (how === "ok" || how === "unsent") {
+      known = how === "ok" ? { ...known, ...fields } : known;
       await call[how]();
     } else if (how.startsWith("lost")) {
-      w.drop();
+      drop();
       await call.lost();
     } else if (how === "break") {
       w.rest(true);
@@ -264,7 +337,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   };
   const breakLine = async (): Promise<void> => {
     told.push("the line breaks");
-    w.drop();
+    drop();
     for (const call of open()) {
       await answer(call, pick(["lost", "lost, written"]));
     }
@@ -274,15 +347,15 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     // A line that breaks ends its calls first
     if (open().length === 0) {
       told.push("the line is back, and no break");
-      w.drop();
+      drop();
       w.connect();
     }
   };
   const wait = async (): Promise<void> => {
     const ms = pick([50, 200, 300, 1000]);
     told.push(`${ms} ms later`);
-    if (ms === 1000 && isEach && wants.get("note")?.isRefused === false) {
-      finish("note");
+    if (ms === 1000) {
+      endPause();
     }
     await pass(ms);
   };
@@ -302,12 +375,19 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     if (isOver && want?.value === server[field]) {
       wants.delete(field);
     }
+    if (w.hasLine() && w.layers(field) === 0) {
+      unseen.add(field);
+    }
     w.put({ ...server, [field]: value });
   };
   const goOrCome = (): void => {
     told.push(leave === undefined ? "comes back" : "leaves the page");
     if (leave === undefined) {
       leave = w.comeBack();
+      former = [];
+      theirs = 0;
+      isLate = 0;
+      draw();
       return;
     }
     for (const [field, want] of [...wants]) {
@@ -337,6 +417,10 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     inDoubt.clear();
     pressed.clear();
     w.signIn(`user ${told.length}`);
+    // All rows of the page come anew for them. An app may still have the inputs from before
+    isLate = 0;
+    theirs = former.length;
+    draw();
     // Nobody hears of these any more
     for (const [call] of late) {
       await call.lost();
@@ -382,31 +466,38 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       }
     }
     looked = w.calls.length;
-    for (const [field, { shown }] of leave === undefined ? [] : wants) {
+    for (const [field, { shown }] of leave === undefined || isLate > 0 ? [] : wants) {
       const seen = field === "isPacked" ? its().toggle(field).on : input(field).value;
       if (seen !== shown) {
         wrong(`${field} was ${String(shown)}, and one sees ${String(seen)}`);
       }
     }
   };
+  draw();
   const steps = 10 + Math.floor(next() * 50);
   for (let step = 0; step < steps; step += 1) {
     const done = pick(all)();
     look();
     await done;
     await pass();
-    drawn = w.row();
+    isLate = isLate > 0 ? isLate - 1 : pick([0, 0, 0, 0, 0, 0, 0, 1, 2, 4]);
+    if (isLate === 0) {
+      draw();
+    } else {
+      told.push("  isn't drawn again");
+    }
     look();
   }
 
   told.push("all goes well from here on");
+  isLate = 0;
   for (let round = 0; round < 12; round += 1) {
     for (const call of open()) {
       await answer(call, "ok");
     }
     bringLineBack();
     await pass(1100);
-    drawn = w.row();
+    draw();
     look();
   }
   for (const [field, { value, isDone }] of wants) {
@@ -420,7 +511,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   }
   // Only what nobody knows for sure is remembered
   const isKnown = isKind && !told.some((what) => /lost|break/u.test(what));
-  const left = [w.layers(), w.listens(), vi.getTimerCount(), isKnown ? w.edits.size() : 0];
+  const kept = isKnown ? w.edits.size() : 0;
+  const left = [w.layers(), w.showing(), w.listens(), vi.getTimerCount(), kept];
   if (left.some((count) => count > 0)) {
     wrong(`something is left: ${left.join(", ")}`);
   }

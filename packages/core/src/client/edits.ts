@@ -5,7 +5,7 @@
 // - A row has the same inputs, the very same objects, until the row or one of its own changes is another one. So a letter in a
 //   list costs one row, for a page that leaves out what hasn't changed.
 // - What an input does goes by what is so at that moment, and not by what was drawn: a letter and an Enter may come within one
-//   frame, and whoever closes a box says `save?.()` a moment after the last letter.
+//   frame, and whoever closes a box says `save?.()` a moment after the last letter, or with the inputs of its first drawing.
 //
 // React-free, and TanStack-free.
 
@@ -15,9 +15,11 @@ import {
   canGoBack,
   canSave,
   find,
+  firstHad,
   hadIn,
   isBusy,
-  see,
+  look,
+  savedOf,
   textIn,
   type EditedRow,
   type EditsRules,
@@ -93,7 +95,7 @@ function rowStands(state: EditsState, id: string): Stands {
   if (one !== undefined && !isDone(one)) {
     return standsOf(state, one);
   }
-  return state.saved.has(id) && state.world.isTheirs(state.saved.get(id)) ? "saved" : null;
+  return savedOf(state, id) === undefined ? null : "saved";
 }
 
 function allStand(state: EditsState): Stands {
@@ -103,18 +105,15 @@ function allStand(state: EditsState): Stands {
   if (each.has("saving") || each.has("waiting")) {
     return each.has("saving") ? "saving" : "waiting";
   }
-  const isSaved = [...saved.values()].some((by) => world.isTheirs(by));
+  const isSaved = [...saved.values()].some(({ by }) => world.isTheirs(by));
   return isSaved && all.every((one) => !one.isShown || isDone(one)) ? "saved" : null;
 }
 
 /** Does `run` with what is changed of `row`, if anything is. It says whether that changed something. */
 function act(state: EditsState, row: EditedRow, run: (one: RowChanges) => boolean): void {
-  const one = find(state, row.id);
-  if (one !== undefined) {
-    see(one, row);
-    if (run(one)) {
-      settle(state, one);
-    }
+  const one = look(state, row);
+  if (one !== undefined && run(one)) {
+    settle(state, one);
   }
 }
 
@@ -235,7 +234,7 @@ function inputsOf(state: EditsState, row: EditedRow | undefined, isOff: boolean)
       return once(at(`choice${options.length}`, field), make, (had) => had.options === options[0]);
     },
     get save() {
-      return on !== undefined && canSave(state, on.id) ? saveAll : null;
+      return on !== undefined && canSave(state, on) ? saveAll : null;
     },
     get back() {
       const one = find(state, on?.id);
@@ -266,12 +265,12 @@ function inputsFor(state: EditsState): AnyEdits["of"] {
       off.set(row, inputs);
       return inputs;
     }
-    const one = find(state, row.id);
-    if (one !== undefined) {
-      see(one, row);
-    }
-    const stamp = state.stamps.get(row.id);
     const had = made.get(row);
+    if (had === undefined) {
+      firstHad(state, row);
+    }
+    look(state, row);
+    const stamp = state.stamps.get(row.id);
     if (had !== undefined && had.stamp === stamp) {
       return had.inputs;
     }
@@ -289,6 +288,9 @@ export function createEdits(world: EditsWorld, rules: EditsRules): KeptEdits {
     isEach: rules.saves === "each",
     rows: new Map(),
     saved: new Map(),
+    seen: new WeakMap(),
+    mixed: new WeakMap(),
+    clock: 0,
     inputs: new Set(),
     stamps: new Map(),
     listeners: new Set(),

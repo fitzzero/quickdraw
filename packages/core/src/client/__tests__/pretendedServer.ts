@@ -67,7 +67,8 @@ export function pretend(rules: Partial<EditsRules> = {}) {
     const layer = { id, fields };
     layers.push(layer);
     return () => {
-      layers.splice(layers.indexOf(layer), 1);
+      const at = layers.indexOf(layer);
+      layers.splice(at, at < 0 ? 0 : 1);
     };
   };
   const changesIn = ({ id: _id, data, ...flat }: EditedRow): object =>
@@ -127,10 +128,19 @@ export function pretend(rules: Partial<EditsRules> = {}) {
       });
     });
   };
+  /** What the rules show and haven't taken off again. */
+  const showing = new Set<() => void>();
   const edits = createEdits(
     {
       send,
-      show,
+      show: (id, fields) => {
+        const hide = show(id, fields);
+        showing.add(hide);
+        return () => {
+          showing.delete(hide);
+          hide();
+        };
+      },
       line: () => hello,
       isResting: () => isResting,
       sign: () => user,
@@ -145,10 +155,12 @@ export function pretend(rules: Partial<EditsRules> = {}) {
     },
     { saves: "each", ...rules },
   );
-  /** Somebody changes row `id` elsewhere, and the page hears of it. */
+  /** Somebody changes row `id` elsewhere. The page hears of it now, or with the next line. */
   const put = (row: EditedRow): void => {
     stored.set(row.id, row);
-    heardOf.set(row.id, row);
+    if (hello !== undefined) {
+      heardOf.set(row.id, row);
+    }
   };
   /** Row `id` as the page has it. */
   const row = (id = "1"): EditedRow => {
@@ -190,11 +202,12 @@ export function pretend(rules: Partial<EditsRules> = {}) {
         heardOf.set(its.id, its);
       }
     },
-    /** Somebody else signs in on a line of their own. The page reads the rows for them. */
+    /** Somebody else signs in on a line of their own. The page reads the rows for them, and nothing lies over those. */
     signIn: (next: string) => {
       change(() => {
         user = next;
         hello = {};
+        layers.length = 0;
       });
       for (const its of stored.values()) {
         heardOf.set(its.id, its);
@@ -205,7 +218,9 @@ export function pretend(rules: Partial<EditsRules> = {}) {
         isResting = is;
       });
     },
+    hasLine: () => hello !== undefined,
     listens: () => moved.size,
+    showing: () => showing.size,
     /** How many changes lie over the page's rows, or over one field of them. */
     layers: (field?: string) =>
       layers.filter(({ fields }) => field === undefined || field in fields).length,

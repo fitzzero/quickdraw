@@ -144,7 +144,8 @@ are up to the app:
 
 - Whoever takes a field away while a listener stays, for a line at the top that
   says "saved" for example, calls `its.save?.()` first. A field that goes with
-  its box tells nobody that it was left.
+  its box tells nobody that it was left. The `its` of any earlier drawing that
+  had the row will do, so a clean-up function may keep one.
 - Two people in one field don't see each other's letters. The last one who saves
   wins, without a word. What somebody else writes into a field shows once your
   own change of it is done. For a text that two people write at once, use a

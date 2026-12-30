@@ -77,8 +77,8 @@ export interface Edit {
   /** Somebody was done with it, and only `check` holds it back: it goes along as soon as it's right. */
   isHeld?: boolean;
   /**
-   * Nobody knows what the server has, after an answer that got lost for example, until it says yes again. Whatever somebody is
-   * done with goes there.
+   * Nobody knows what the server has, after an answer that got lost for example, or since two rows of the page say different
+   * things, until the server says yes again. Whatever somebody is done with goes there.
    */
   isUnsure?: boolean | undefined;
   /** Somebody writes a text of many lines, and hasn't left it. */
@@ -96,8 +96,6 @@ export interface Parcel {
   sent?: Changes | undefined;
   /** The line it failed on: it waits for another one. */
   notOn?: object | undefined;
-  /** Of a field: what the server has, as far as this page knows. */
-  had?: unknown;
   /** Ours, taken off the page's row in this turn. The page hears of that a microtask later, and its row has it until then. */
   over?: Changes | undefined;
   /** Runs while something has just happened in a field. */
@@ -113,11 +111,13 @@ export interface RowChanges {
   readonly id: string;
   /** Who changed it (`EditsWorld.sign`). */
   readonly by: unknown;
-  /** The row as the page has it, with every field that some part of it has shown, and with what the server has said yes to. */
+  /**
+   * What the server has, as far as this page knows: every field that some part of it has shown, and what the server has said
+   * yes to. What of ours lies over it isn't in here.
+   */
   row: Fields;
-  /** How often the server has said yes, and how often it had when the page first had each row. An older one says nothing. */
-  yeses: number;
-  readonly seen: WeakMap<EditedRow, number>;
+  /** Since when `row` is so (`EditsState.clock`). A row that the page had before that is an older one. */
+  asOf: number;
   readonly edits: Map<string, Edit>;
   /** By field, or the one of a form under `""`. */
   readonly parcels: Map<string, Parcel>;
@@ -133,11 +133,17 @@ export interface EditsState {
   /** Each field saves itself, and there is no form. */
   readonly isEach: boolean;
   readonly rows: Map<string, RowChanges>;
-  /** The rows that were saved while somebody listens, and who saved them. */
-  readonly saved: Map<string, unknown>;
+  /** The changes that were saved last in each row, while somebody listens. */
+  readonly saved: Map<string, RowChanges>;
+  /** One more with each row that the page has for the first time, and with each yes of the server. */
+  clock: number;
+  /** When the page first had a row. */
+  readonly seen: WeakMap<EditedRow, number>;
+  /** The fields in which a row had something of ours when the page had it, and not what the server has. */
+  readonly mixed: WeakMap<EditedRow, Set<string>>;
   /** The fields that the page has inputs for: it can say there what's wrong with them. */
   readonly inputs: Set<string>;
-  /** For each row with changes an object that is another one as soon as one of them is (`edits.ts`). */
+  /** For each row that somebody has touched an object that is another one with each change of it (`edits.ts`). */
   readonly stamps: Map<string, object>;
   readonly listeners: Set<() => void>;
   /** What the listeners were told last, until something changes. */
@@ -150,13 +156,9 @@ export interface EditsState {
 export const isAlike = (one: Change | undefined, other: Change | undefined): boolean =>
   one !== undefined && other !== undefined && sameField(one.value, other.value);
 
-/** Row `id` is another one now, for a page that leaves out what hasn't changed. */
-export function renew({ rows, saved, stamps }: EditsState, id: string): void {
-  if (rows.has(id) || saved.has(id)) {
-    stamps.set(id, {});
-  } else {
-    stamps.delete(id);
-  }
+/** Row `id` is another one now, for a page that leaves out what hasn't changed, and for the inputs that it has until then. */
+export function renew({ stamps }: EditsState, id: string): void {
+  stamps.set(id, {});
 }
 
 /** Nothing in a row waits for a quiet moment any more. */
@@ -165,6 +167,25 @@ export function calm(one: RowChanges): void {
     clearTimeout(parcel.quiet);
     parcel.quiet = undefined;
     parcel.isNoisy = false;
+  }
+}
+
+/** Nothing is kept for what nobody has touched, or what is done. */
+export function tidy(state: EditsState, one: RowChanges): void {
+  for (const [field, { now, wrong, kept, isUnsure }] of one.edits) {
+    if (now === undefined && wrong === undefined && kept === undefined && isUnsure !== true) {
+      one.edits.delete(field);
+    }
+  }
+  for (const [key, { asked, sent, quiet, over }] of one.parcels) {
+    if ([asked, sent, quiet, over].every((part) => part === undefined)) {
+      one.parcels.delete(key);
+    }
+  }
+  const isEmpty = one.edits.size === 0 && one.parcels.size === 0 && one.wrong === undefined;
+  // Somebody else may have changed the same row since
+  if (isEmpty && state.rows.get(one.id) === one) {
+    state.rows.delete(one.id);
   }
 }
 
@@ -186,53 +207,95 @@ export function find(state: EditsState, id: string | undefined): RowChanges | un
   return undefined;
 }
 
-/** Part of a page has `row`. Another part may have less of it, a list for example, and takes nothing away. */
-export function see(one: RowChanges, row: EditedRow): void {
-  const { yeses, seen, parcels } = one;
-  one.isShown = true;
-  if ((seen.get(row) ?? yeses) < yeses) {
-    // It was there before the server's last yes
-    return;
+/** When the page first had `row`: of two, the later one is the newer one. */
+export function firstHad(state: EditsState, row: EditedRow): number {
+  let at = state.seen.get(row);
+  if (at === undefined) {
+    state.clock += 1;
+    at = state.clock;
+    state.seen.set(row, at);
   }
-  seen.set(row, yeses);
-  one.row = { ...one.row, ...row };
-  for (const [field, parcel] of parcels) {
-    const isOurs = parcel.sent !== undefined || parcel.shown !== undefined;
-    // Where nothing of ours lies over it, the row has what the server has, also what somebody else has written meanwhile
-    if (field in row && !isOurs && !isStillOurs(parcel, row, field)) {
-      parcel.had = row[field];
-    }
-  }
+  return at;
 }
 
-/** Whether the page's row still has in `field` what was taken off it in this turn. */
-const isStillOurs = ({ over }: Parcel, row: Fields, field: string): boolean =>
-  isAlike(over?.get(field), { value: row[field] });
+/** What of ours lies over `field` of the page's rows. */
+function oursOver(state: EditsState, one: RowChanges, field: string): readonly Change[] {
+  const { sent, shown } = one.parcels.get(parcelKey(state, field)) ?? {};
+  return [sent, shown?.asked].flatMap((ours) => ours?.get(field) ?? []);
+}
+
+/**
+ * Part of a page has `row`, or an input that was made for it. The newest row says what the server has, but not in a field that
+ * had something of ours in it. Any other may have been drawn long ago, or be there again after a refusal: where it says
+ * something else than what is known, nobody knows.
+ */
+export function see(state: EditsState, one: RowChanges, row: EditedRow): void {
+  const at = firstHad(state, row);
+  const mixed = state.mixed.get(row) ?? new Set<string>();
+  const known: Record<string, unknown> = { ...one.row };
+  for (const [field, value] of Object.entries(row)) {
+    const ours = oursOver(state, one, field);
+    if (ours.some((change) => isAlike(change, { value }))) {
+      state.mixed.set(row, mixed.add(field));
+    }
+    if (ours.length === 0) {
+      const isFirst = !(field in known);
+      const isSure = !mixed.has(field) && (isFirst || at >= one.asOf);
+      const isTyped = one.edits.get(field)?.now !== undefined;
+      if (!isSure && (isFirst || (isTyped && !sameField(known[field], value)))) {
+        editOf(one, field).isUnsure = true;
+      }
+      if (isSure || isFirst) {
+        known[field] = value;
+      }
+    }
+  }
+  one.row = known;
+  one.asOf = Math.max(one.asOf, at);
+  one.isShown = true;
+}
+
+/** The changes to `row`, if there are any, which hear that the page has it. */
+export function look(state: EditsState, row: EditedRow): RowChanges | undefined {
+  const one = find(state, row.id);
+  if (one !== undefined) {
+    see(state, one, row);
+  }
+  return one;
+}
 
 /** What a field shows while nothing of somebody's stands in it: what the server has. */
 export function hadIn(state: EditsState, row: EditedRow, field: string): unknown {
-  const parcel = state.isEach ? find(state, row.id)?.parcels.get(field) : undefined;
-  return parcel !== undefined && isStillOurs(parcel, row, field) ? parcel.had : row[field];
+  const one = find(state, row.id);
+  const over = one?.parcels.get(parcelKey(state, field))?.over;
+  return isAlike(over?.get(field), { value: row[field] }) ? one?.row[field] : row[field];
 }
 
 /** The changes to `row`, made if there are none. */
 export function open(state: EditsState, row: EditedRow): RowChanges {
   let one = find(state, row.id);
   if (one === undefined) {
+    // What the server said yes to last is known, though the page may not be drawn again since. A new form is blank again
+    const last = state.rules.saves === "new" ? undefined : savedOf(state, row.id);
     one = {
       id: row.id,
       by: state.world.sign(),
-      row,
-      yeses: 0,
-      seen: new WeakMap(),
+      row: last?.row ?? {},
+      asOf: last?.asOf ?? 0,
       edits: new Map(),
       parcels: new Map(),
       isShown: true,
     };
     state.rows.set(row.id, one);
   }
-  see(one, row);
+  see(state, one, row);
   return one;
+}
+
+/** The changes to row `id` that were saved last, while somebody listens. */
+export function savedOf({ saved, world }: EditsState, id: string): RowChanges | undefined {
+  const one = saved.get(id);
+  return one !== undefined && world.isTheirs(one.by) ? one : undefined;
 }
 
 export function editOf(one: RowChanges, field: string): Edit {
@@ -250,8 +313,7 @@ export function parcelOf(state: EditsState, one: RowChanges, field = ""): Parcel
   const key = parcelKey(state, field);
   let parcel = one.parcels.get(key);
   if (parcel === undefined) {
-    // Nothing of that field shows on the page before it is saved, so its row has what the server has
-    parcel = { had: one.row[field] };
+    parcel = {};
     one.parcels.set(key, parcel);
   }
   return parcel;
@@ -346,12 +408,15 @@ export function sentencesFor(
 export const isBusy = ({ parcels }: RowChanges): boolean =>
   [...parcels.values()].some(({ asked, sent }) => asked !== undefined || sent !== undefined);
 
+/** What somebody typed, or the text for what they chose. */
+export const textOf = ({ value, text }: Change, { write }: Format): string => text ?? write(value);
+
 /** What stands in a field that one types in. */
-export function textIn(edit: Edit | undefined, had: unknown, { write }: Format): string {
+export function textIn(edit: Edit | undefined, had: unknown, format: Format): string {
   if (edit?.now !== undefined) {
-    return edit.now.text ?? write(edit.now.value);
+    return textOf(edit.now, format);
   }
-  const its = write(had);
+  const its = format.write(had);
   // A server that cuts the ends off a text takes no line break from whoever is still writing
   return edit?.kept !== undefined && edit.kept.trim() === its.trim() ? edit.kept : its;
 }
@@ -373,8 +438,7 @@ export function isNothingNew(
     return false;
   }
   const { value, text, format } = change;
-  const parcel = state.isEach ? one.parcels.get(field) : undefined;
-  const had = parcel === undefined ? one.row[field] : parcel.had;
+  const had = one.row[field];
   return sameField(value, had) || (text !== undefined && text === format?.write(had));
 }
 
@@ -387,8 +451,8 @@ export function canGoBack(state: EditsState, one: RowChanges, field: string): bo
 }
 
 /** Whether there's something to press "Save" for: also what somebody typed on while the older waits. */
-export function canSave(state: EditsState, id: string): boolean {
-  const one = find(state, id);
+export function canSave(state: EditsState, row: EditedRow): boolean {
+  const one = look(state, row);
   const { asked, sent } = (state.isEach ? undefined : one?.parcels.get("")) ?? {};
   if (sent !== undefined) {
     return false;

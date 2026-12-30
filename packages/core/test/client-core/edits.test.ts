@@ -46,7 +46,8 @@ async function titlePage(app: App, userId: string, live = lives.as(app, userId))
   const seen: { field: string; heading?: string; card?: string; is: core.Stands }[] = [];
   let me: Task | undefined;
   let card: string | undefined;
-  const title = (): core.TextInput => edits.current().of(me).text("title");
+  const its = () => edits.current().of(me);
+  const title = (): core.TextInput => its().text("title");
   const draw = (): void => {
     const heading = me?.title;
     seen.push({
@@ -72,6 +73,7 @@ async function titlePage(app: App, userId: string, live = lives.as(app, userId))
   return {
     live,
     edits,
+    its,
     title,
     /** What the page showed, one column of it, without what stayed the same. */
     saw: <K extends keyof (typeof seen)[number]>(column: K) =>
@@ -480,6 +482,44 @@ describe("who somebody is", () => {
     expect(page.edits.current().of({ id: e2e.board().t1, title: "T1" }).text("title").value).toBe(
       "T1",
     );
+  });
+});
+
+describe("an app that keeps the inputs of its first drawing", () => {
+  it("saves with them the first title again, that somebody typed over a newer one", async () => {
+    const { app, records } = await e2e.start();
+    const page = await titlePage(app, e2e.board().bo);
+    const first = page.its();
+    page.enter("Renamed");
+    await page.is("saved");
+    // The page has that from the server by now, and nothing of it is kept any more
+    await tick(400);
+    expect(page.now()).toMatchObject({ field: "Renamed", heading: "Renamed", card: "Renamed" });
+    page.title().onType?.("T1");
+    first.save?.();
+    await vi.waitFor(async () => {
+      expect((await stored())?.title).toBe("T1");
+    });
+    expect(records.filter(({ method }) => method === "rename")).toHaveLength(2);
+  });
+
+  it("the same when the newer one was somebody else's", async () => {
+    const { app } = await e2e.start();
+    const page = await titlePage(app, e2e.board().bo);
+    const first = page.its();
+    const theirs = await titlePage(app, e2e.board().ada);
+    theirs.enter("Ada's");
+    await vi.waitFor(() => {
+      expect(page.now()).toMatchObject({ heading: "Ada's", card: "Ada's" });
+    });
+    page.title().onType?.("T1");
+    first.save?.();
+    await vi.waitFor(async () => {
+      expect((await stored())?.title).toBe("T1");
+    });
+    await vi.waitFor(() => {
+      expect(theirs.now()).toMatchObject({ field: "T1", heading: "T1", card: "T1" });
+    });
   });
 });
 

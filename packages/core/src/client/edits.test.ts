@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADA, pass, pretend, type Call, type World } from "./__tests__/pretendedServer";
+import type { AnyRowEdits } from "./edits";
 import type { EditedRow, EditsRules } from "./editsState";
 import { numberText } from "./numbers";
 
@@ -67,6 +68,14 @@ describe("a field that saves itself", () => {
     w.its().text("name").onLeave?.();
     expect(w.calls).toHaveLength(0);
     expect(w.edits.size()).toBe(0);
+  });
+
+  it("asks nobody when somebody else has written the very same meanwhile", () => {
+    const w = pretend();
+    type(w, "name", "Cid");
+    w.put({ ...ADA, name: "Cid" });
+    w.its().text("name").onEnter?.();
+    expect([w.calls.length, w.edits.size()]).toEqual([0, 0]);
   });
 
   it("asks nobody for a letter in an empty field that is taken away again", () => {
@@ -1487,6 +1496,206 @@ describe("the page goes", () => {
   });
 });
 
+// An app may keep the inputs of its first drawing, in a clean-up function for example, or the row that they were made for. And
+// a page isn't always drawn again before the next key.
+describe("an older drawing", () => {
+  const sent = (w: World, field = "name"): unknown[] => w.inputs().map((input) => input[field]);
+
+  /** What an app may still have from its first drawing, and what it does with that. */
+  const WAYS: readonly [string, (w: World, first: AnyRowEdits) => void][] = [
+    ["`save` of its inputs", (_w, first) => first.save?.()],
+    ["`save` of its row", (w) => w.its(ADA).save?.()],
+    ["Enter", (_w, first) => first.text("name").onEnter?.()],
+    ["leaving", (_w, first) => first.text("name").onLeave?.()],
+  ];
+
+  it.each(WAYS)("sends the first text, once I had saved another one, by %s", async (_, act) => {
+    const w = pretend();
+    const first = w.its();
+    enter(w, "name", "Bea");
+    await call(w).ok();
+    await quiet();
+    type(w, "name", "Ada");
+    w.its();
+    act(w, first);
+    await quiet();
+    expect(sent(w)).toEqual(["Bea", "Ada"]);
+  });
+
+  it.each(WAYS)("sends it once somebody else had written another one, by %s", (_, act) => {
+    const w = pretend();
+    const first = w.its();
+    w.put({ ...ADA, name: "Cid" });
+    type(w, "name", "Ada");
+    w.its();
+    act(w, first);
+    expect(sent(w)).toEqual(["Ada"]);
+  });
+
+  it.each(WAYS.slice(0, 3))("sends it with a whole form, by %s", (_, act) => {
+    const w = pretend({ saves: "together" });
+    const first = w.its();
+    w.put({ ...ADA, name: "Cid" });
+    type(w, "name", "Ada");
+    w.its();
+    act(w, first);
+    expect(w.inputs()).toEqual([{ id: "1", name: "Ada" }]);
+  });
+
+  it("takes a switch back and forth through its first input", async () => {
+    const w = pretend();
+    const first = w.its();
+    for (const on of [true, false, true]) {
+      first.toggle("isPacked").onToggle?.(on);
+      await call(w).ok();
+      await quiet();
+      expect(w.its().toggle("isPacked").on).toBe(on);
+    }
+    expect(sent(w, "isPacked")).toEqual([true, false, true]);
+  });
+
+  it.each(WAYS.slice(0, 1).concat(WAYS.slice(2)))(
+    "sends what somebody typed over the newer one of two parts, by %s",
+    (_, act) => {
+      // A list that was loaded once, say, beside the thing itself
+      const list = { ...ADA };
+      const w = pretend();
+      w.put({ ...ADA, name: "Cid" });
+      const newer = w.its();
+      type(w, "name", "Ada");
+      w.its();
+      w.its(list);
+      act(w, newer);
+      expect(sent(w)).toEqual(["Ada"]);
+    },
+  );
+
+  it("sends a choice that was taken back a moment ago, before the page is drawn again", async () => {
+    const w = pretend();
+    w.its().choice("seats").onChoose?.(3);
+    await call(w).ok();
+    w.its().choice("seats").onChoose?.(4);
+    const drawn = w.its();
+    drawn.choice("seats").onChoose?.(3);
+    await pass();
+    drawn.choice("seats").onChoose?.(4);
+    await quiet();
+    expect(sent(w, "seats")).toEqual([3, 4]);
+  });
+
+  it("hears that a text is emptied, though the row of the page was empty before that was saved", async () => {
+    const w = pretend();
+    const note = w.its().long("note");
+    note.onType?.("Two pegs");
+    await pass(1000);
+    await call(w).ok();
+    // "Two pegs" stands on the screen until the page is drawn again
+    note.onType?.("");
+    await pass(1000);
+    expect(sent(w, "note")).toEqual(["Two pegs", ""]);
+  });
+
+  it("holds a text that is what the server has, when somebody typed it over one that was taken back", () => {
+    const w = pretend();
+    const name = w.its().text("name");
+    name.onType?.("Bea");
+    w.its().text("name").onEscape?.();
+    // "Bea" stands on the screen until the page is drawn again
+    name.onType?.("Ada");
+    w.put({ ...ADA, name: "Cid" });
+    expect(w.its().text("name").value).toBe("Ada");
+  });
+
+  it("sends a refused text once more, though the page wasn't drawn since", async () => {
+    const w = pretend();
+    enter(w, "name", "Bea");
+    const drawn = w.its();
+    await call(w).no("CONFLICT");
+    drawn.save?.();
+    await quiet();
+    expect(sent(w)).toEqual(["Bea", "Bea"]);
+  });
+
+  it("doesn't take my refused text for the server's, though I still have the inputs that showed it", async () => {
+    const w = pretend();
+    enter(w, "name", "Bea");
+    const mine = w.its();
+    await call(w).no("CONFLICT");
+    // The row from before is there again, and nothing is kept of all this
+    w.its().text("name").onEscape?.();
+    await quiet();
+    expect([w.row(), w.edits.size()]).toEqual([ADA, 0]);
+    type(w, "name", "Bea");
+    mine.text("name").onEnter?.();
+    expect(sent(w)).toEqual(["Bea", "Bea"]);
+  });
+
+  it("knows nothing from a row that still shows what somebody else pressed", async () => {
+    const w = pretend();
+    w.its().toggle("isPacked").onToggle?.(true);
+    const drawn = w.its();
+    w.signIn("bo");
+    // Bo sees it on, until the page is drawn again
+    drawn.toggle("isPacked").onToggle?.(false);
+    drawn.toggle("isPacked").onToggle?.(true);
+    await call(w).no("CONFLICT");
+    await quiet();
+    expect(sent(w, "isPacked")).toEqual([true, false, true]);
+  });
+
+  describe("once another control of the page was refused, and the row from before is there again", () => {
+    const shown = { ...ADA, name: "Zed", size: "m" };
+    /** A page that has seen `shown` for a moment, while somebody typed in another field. */
+    const page = (): World => {
+      const w = pretend();
+      type(w, "seats", "3");
+      w.its(shown);
+      return w;
+    };
+
+    it("sends the text that it had shown", () => {
+      const w = page();
+      enter(w, "name", "Zed", ADA);
+      expect(sent(w)).toEqual(["Zed"]);
+    });
+
+    it("sends it when the page goes right after the last letter", () => {
+      const w = page();
+      type(w, "name", "Zed", ADA);
+      w.leave();
+      expect(sent(w)).toContain("Zed");
+    });
+
+    it("sends the choice that it had shown", () => {
+      const w = page();
+      w.its(ADA).choice("size").onChoose?.("m");
+      expect(sent(w, "size")).toEqual(["m"]);
+    });
+  });
+
+  it("leaves nothing behind for a field that nobody touched", async () => {
+    const w = pretend();
+    w.its();
+    w.put({ ...ADA, name: "Cid" });
+    type(w, "note", "x");
+    w.its(ADA);
+    w.its().long("note").onEscape?.();
+    await quiet();
+    expect([w.edits.size(), w.calls.length]).toEqual([0, 0]);
+  });
+
+  it("starts a new form from its blank row, also when that was saved before", async () => {
+    const w = pretend({ saves: "new" });
+    const blank = { id: "9", name: "" };
+    type(w, "name", "Tent", blank);
+    w.its(blank).save?.();
+    await call(w).ok();
+    expect(w.its(blank).text("name").value).toBe("");
+    w.its(blank).save?.();
+    expect(w.inputs()).toEqual([{ id: "9", name: "Tent" }, blank]);
+  });
+});
+
 describe("another person", () => {
   it("sees nothing of what somebody typed, and nothing goes out as them", async () => {
     const w = pretend();
@@ -1517,14 +1726,26 @@ describe("another person", () => {
     expect(w.its()).not.toBe(its);
   });
 
+  it("isn't told either of what was saved once the page had gone", async () => {
+    const w = pretend();
+    type(w, "name", "X");
+    w.leave();
+    await call(w).ok();
+    w.signIn("bo");
+    w.comeBack();
+    expect([w.is(), w.its().is]).toEqual([null, null]);
+  });
+
   it("sees nothing of what waits for a pause or a quiet moment, and no timer of it is left", async () => {
     const w = pretend();
     w.its().toggle("isPacked").onToggle?.(true);
     await call(w).ok();
     w.its().toggle("isPacked").onToggle?.(false);
     w.its().long("note").onType?.("Ada's");
+    expect(w.showing()).toBe(1);
     w.signIn("bo");
     expect([w.row().isPacked, w.edits.size(), vi.getTimerCount()]).toEqual([true, 0, 0]);
+    expect(w.showing()).toBe(0);
     await pass(1000);
     expect(w.calls).toHaveLength(1);
   });
@@ -1635,6 +1856,17 @@ describe("what a page draws", () => {
     // Another row object is another row
     rows[7] = { ...ADA, id: "row 7", name: "Bo" };
     expect(same(typed, draw())).toBe(999);
+  });
+
+  it("has other inputs when a line that breaks ends a pause, though there was nothing to save", () => {
+    const w = pretend();
+    w.its().long("note").onType?.("x");
+    w.its().long("note").onType?.("");
+    const its = w.its();
+    expect(its.long("note").onEscape).toBeDefined();
+    w.drop();
+    expect(w.its()).not.toBe(its);
+    expect(w.its().long("note").onEscape).toBeUndefined();
   });
 
   it("has the same functions while a row is the same, and other options make another choice", () => {

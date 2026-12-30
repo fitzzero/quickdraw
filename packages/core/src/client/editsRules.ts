@@ -9,9 +9,12 @@
 // - One call at a time for each field, or for a whole form. What is asked for meanwhile goes after it, as one call.
 // - The first change of a field goes at once, and each further one when nothing has happened in that field for a moment: whoever
 //   pulls a slider makes two calls. All of them show on the page at once, so its row has what isn't sent yet in it. What the
-//   server has is therefore remembered while something of a field waits or is on its way (`Parcel.had`).
+//   server has is therefore kept apart (`RowChanges.row`).
+// - An app may act with a row that isn't the newest any more: a clean-up function keeps the inputs of the first drawing, a list
+//   was loaded once, or the page isn't drawn again yet (`see`).
 // - "There's nothing to save" is the one answer that drops words. So it's only given when it's known: after an answer that got
-//   lost, or where ours has hidden what others may have written, whatever somebody is done with goes (`Edit.isUnsure`).
+//   lost, where ours has hidden what others may have written, or where two rows of the page say different things, whatever
+//   somebody is done with goes (`Edit.isUnsure`).
 // - An answer ends only the change that it was for. Whoever has typed on keeps their words, and a refusal of the older ones
 //   says nothing.
 // - What never left waits for the next line, and so does a change whose answer got lost. A new row whose answer got lost
@@ -30,7 +33,6 @@ import {
   doubt,
   editOf,
   find,
-  hadIn,
   inputOf,
   isAlike,
   isBusy,
@@ -42,8 +44,10 @@ import {
   parcelOf,
   renew,
   saidBy,
+  see,
   sentencesFor,
-  textIn,
+  textOf,
+  tidy,
   underway,
   valuesOf,
   wordsFor,
@@ -206,7 +210,7 @@ function press(state: EditsState, one: RowChanges): void {
 }
 
 export function save(state: EditsState, row: EditedRow): void {
-  if (canSave(state, row.id)) {
+  if (canSave(state, row)) {
     const one = open(state, row);
     if (state.isEach) {
       for (const field of [...one.edits.keys()]) {
@@ -314,9 +318,9 @@ function answered(
   }
   // The page may not be drawn again, as in a tab that nobody looks at, and the rows that it has know nothing of this
   one.row = { ...one.row, ...valuesOf(sent) };
-  one.yeses += 1;
+  state.clock += 1;
+  one.asOf = state.clock;
   for (const [field, change] of sent) {
-    parcel.had = change.value;
     const edit = editOf(one, field);
     edit.isUnsure = false;
     // Whoever typed the same once more, after something else that still waits, isn't done with it
@@ -326,7 +330,7 @@ function answered(
       edit.wrong = undefined;
     }
   }
-  state.saved.set(one.id, one.by);
+  state.saved.set(one.id, one);
   // Whoever has typed on isn't done. But a new row is there now, whatever stands in the form
   const isLeft = saves !== "new" && [...one.edits.values()].some(({ now }) => now !== undefined);
   const isHeard = !isLeft && !state.hasLeft;
@@ -415,25 +419,6 @@ function refuseField(
   }
 }
 
-/** Nothing is kept for what nobody has touched, or what is done. */
-function tidy(state: EditsState, one: RowChanges): void {
-  for (const [field, { now, wrong, kept, isUnsure }] of one.edits) {
-    if (now === undefined && wrong === undefined && kept === undefined && isUnsure !== true) {
-      one.edits.delete(field);
-    }
-  }
-  for (const [key, { asked, sent, quiet, over }] of one.parcels) {
-    if ([asked, sent, quiet, over].every((part) => part === undefined)) {
-      one.parcels.delete(key);
-    }
-  }
-  const isEmpty = one.edits.size === 0 && one.parcels.size === 0 && one.wrong === undefined;
-  // Somebody else may have changed the same row since
-  if (isEmpty && state.rows.get(one.id) === one) {
-    state.rows.delete(one.id);
-  }
-}
-
 /** Listens to the world while somebody listens to the changes, or one of them waits or is on its way, and no longer. */
 export function keepUp(state: EditsState): void {
   if (state.listeners.size > 0 || [...state.rows.values()].some(isBusy)) {
@@ -472,11 +457,24 @@ export function settle(state: EditsState, one: RowChanges): void {
   tell(state);
 }
 
+/**
+ * Without a line nothing in a row waits for a pause or a quiet moment, and a closed connection leaves no timer. Whether that
+ * has changed something.
+ */
+function endWaits(state: EditsState, one: RowChanges): boolean {
+  let isOther = false;
+  for (const [field, { pause }] of [...one.edits]) {
+    isOther = (pause !== undefined && finish(state, one, field, "pause")) || isOther;
+  }
+  calm(one);
+  return isOther;
+}
+
 /** The line has come or gone, a break is over, or somebody else is here. */
 function moved(state: EditsState): void {
   const { rows, saved, world } = state;
   let isNews = false;
-  for (const [id, by] of [...saved]) {
+  for (const [id, { by }] of [...saved]) {
     if (!world.isTheirs(by)) {
       saved.delete(id);
       renew(state, id);
@@ -492,15 +490,9 @@ function moved(state: EditsState): void {
         doubt(one, asked);
       }
     }
-    if (one !== undefined && line === undefined) {
-      // Without a line nothing waits for a pause or a quiet moment, and a closed connection leaves no timer
-      for (const [field, { pause }] of [...one.edits]) {
-        isNews = (pause !== undefined && finish(state, one, field, "pause")) || isNews;
-      }
-      calm(one);
-    }
+    const isOther = one !== undefined && line === undefined && endWaits(state, one);
     // What is asked for goes now, or waits now
-    if (one === undefined || isBusy(one)) {
+    if (one === undefined || isOther || isBusy(one)) {
       renew(state, id);
       isNews = true;
     }
@@ -539,6 +531,7 @@ export function leaveAll(state: EditsState): void {
   tell(state);
 }
 
+/** Somebody types. That may be what the server has: nobody knows for sure what stands on their screen (`see`). */
 export function type(
   state: EditsState,
   row: EditedRow,
@@ -546,13 +539,14 @@ export function type(
   text: string,
   format: Format,
 ): void {
-  if (text === textIn(find(state, row.id)?.edits.get(field), hadIn(state, row, field), format)) {
-    return;
-  }
   const one = open(state, row);
   const edit = editOf(one, field);
+  if (edit.now !== undefined && text === textOf(edit.now, format)) {
+    return;
+  }
   edit.now = { value: format.read(text), text, format };
   edit.isHeld = false;
+  see(state, one, row);
   stirAgain(state, one, field);
   lookAgain(state, one, field);
   clearTimeout(edit.pause);
@@ -572,6 +566,7 @@ export function choose(state: EditsState, row: EditedRow, field: string, value: 
   const edit = editOf(one, field);
   // An app may go on changing the list that it hands over
   edit.now = { value: copyOf(value) };
+  see(state, one, row);
   lookAgain(state, one, field);
   mark(edit, judge(state, one, field), false);
   if (edit.wrong === undefined && isNothingNew(state, one, field, edit.now)) {
