@@ -23,6 +23,11 @@ for: the contract, each `query` and `mutation`, each collection, stream,
 channel and event. The MCP bridge uses a method's describe as its tool's
 description; without one an agent sees only `taskService.rename (mutation)`.
 
+A field can have a sentence as well, where its name and its limits don't
+say enough: `text: z.string().max(10_000).describe("Plain text, shown as it was typed.")`.
+The API docs and an agent's tool show it. Lint doesn't ask for it, because
+most names say enough.
+
 ```ts
 export const taskContract = defineContract("taskService", {
   describe: "Tasks on a project's board.",

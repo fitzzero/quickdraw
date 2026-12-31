@@ -31,6 +31,18 @@ places of that change in an app, or makes the edit.
   every query with the reconnect's jitter (marking inactive cached queries stale),
   asking each query at most once and doing no extra work when grants are unchanged.
 
+### Docs and skills
+
+- **A new model or field gets its name from schema.org, and a field can have a
+  sentence of its own.** `quickdraw-new-service` states the five naming rules for
+  models and fields (schema.org's word when it means the same, Prisma's names for
+  database timestamps, plain words otherwise), and `quickdraw-new-service`,
+  `quickdraw-services.md`, `quickdraw-api-docs` and the README note that schema
+  fields can carry `.describe(...)` for the API docs and MCP tool inputs.
+- **The API docs show the limits, the format and the sentence of a field that may
+  be null.** An app that has its pages in the repository runs its `docs:generate`
+  once, or `docs:check` says that they are old.
+
 ## [5.6.0] - 2026-12-30
 
 ### Behavior changes

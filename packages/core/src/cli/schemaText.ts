@@ -304,8 +304,15 @@ function numberNote(schema: JsonSchema): string | undefined {
   return parts.length === 0 ? undefined : parts.join(", ");
 }
 
-/** The constraints of `schema` a type does not show: ranges, a format, a default, its description. */
-export function schemaNotes(schema: JsonSchema): string {
+/** What stands beside `null` in an `anyOf`: zod writes `.nullable()` like that, with the limits in there. */
+function besideNull(schema: JsonSchema): JsonSchema | undefined {
+  const all = Array.isArray(schema.anyOf) ? schema.anyOf.filter(isRecord) : [];
+  const others = all.filter((one) => one.type !== "null");
+  return others.length === 1 && others.length < all.length ? others[0] : undefined;
+}
+
+/** The notes read directly off `schema`, without unwrapping `anyOf`. */
+function ownNotes(schema: JsonSchema): readonly string[] {
   const notes = [
     sizeNote(schema.minLength, schema.maxLength, "character"),
     numberNote(schema),
@@ -314,7 +321,14 @@ export function schemaNotes(schema: JsonSchema): string {
     "default" in schema ? `default ${literal(schema.default)}` : undefined,
     typeof schema.description === "string" ? schema.description : undefined,
   ];
-  return notes.filter((note): note is string => note !== undefined && note !== "").join("; ");
+  return notes.filter((note): note is string => note !== undefined && note !== "");
+}
+
+/** The constraints of `schema` a type does not show: ranges, a format, a default, its description. */
+export function schemaNotes(schema: JsonSchema): string {
+  const inner = besideNull(schema);
+  const notes = inner === undefined ? ownNotes(schema) : [...ownNotes(inner), ...ownNotes(schema)];
+  return notes.join("; ");
 }
 
 /**

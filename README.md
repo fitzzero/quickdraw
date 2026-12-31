@@ -356,7 +356,7 @@ export const taskSchema = z.object({
   status: z.string(),
   ordinal: z.number(),
   assigneeId: z.string().nullable(),
-  notes: z.string().nullable(),
+  notes: z.string().nullable().describe("What only the task's Admins read."),
 });
 
 /** The lean shape a board shows. */
@@ -587,7 +587,10 @@ export const healthContract = defineContract("healthService", {
   the contract itself (what the service is for), each method (its MCP tool's
   description), collection, stream, channel and event. `quickdraw-docs`
   leads each section of the API docs with it. It is optional in the types;
-  lint's `require-describe` (a warning) lists each member without one.
+  lint's `require-describe` (a warning) lists each member without one. A field
+  of a schema can have one, too, as the schemas further up show:
+  `quickdraw-docs` prints it beside the field and an agent's tool has it in
+  its input. Lint does not ask for it.
 - `output` is a schema, or a projection: `"entity"`, a named projection,
   `nullable("entity")` or `listOf("card")`. A handler returns database rows
   for a projection output, and the framework projects them.
@@ -5957,7 +5960,8 @@ one page per service (its `describe`, its entity and field tiers,
 projections, methods with their `describe`, kind, default MCP tool name
 (`{service}_{method}`: a registry's `name`, `include` and `exclude` options
 are not visible to the command), the MCP read-only hint on a query, input
-fields and output, collections, streams, channels and events with their
+fields and output, with their limits and their own `describe`, collections,
+streams, channels and events with their
 `describe`, from the schemas' JSON Schema where they have one) and a
 `README.md` index that lists each service's `describe`. It reads contracts (and, with `--services`, the
 services' definitions), never source code.
