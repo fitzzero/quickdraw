@@ -10,7 +10,7 @@ import type { Quickdraw } from "../init";
 import type { AnyService, Service } from "../service";
 import type { DbOf, QuickdrawTypes } from "../types";
 import type { AppDefinition } from "./definition";
-import type { SignIn } from "./signIn";
+import type { GivenSignIn, SignIn } from "./signIn";
 
 /** An app's database, as far as its server has to know it: what `openDatabase` gives. */
 export interface AppDatabase<Db = unknown> {
@@ -90,11 +90,11 @@ export interface Defined<
 /** The same of an app whose types nobody knows any more. */
 export type AnyDefined = Defined<QuickdrawTypes, readonly AnyService[], AppDatabase>;
 
-/** How one signs in to an app, over `database`. */
+/** What an app says of its sign-in, over `database`. `resolveSignIn` has what it leaves out. */
 export function signInOver(
   { signIn }: Pick<AnyDefined["definition"], "signIn">,
   database: AppDatabase,
-): SignIn {
+): GivenSignIn {
   return typeof signIn === "function" ? signIn(database) : signIn;
 }
 

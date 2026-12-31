@@ -27,6 +27,7 @@ export {
 } from "./navigation";
 
 export { parseJWTPayload, type JWTPayload } from "./jwt";
+export { safeImageUrl } from "./safeImageUrl";
 
 // Calls over HTTP and the cache keys they share with the client's hooks: what
 // a server component needs to prefetch for hydration.

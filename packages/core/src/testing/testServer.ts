@@ -4,15 +4,11 @@
 // about another one. It hands in its own database, and nothing here can reach
 // the app's.
 
-import {
-  definedBy,
-  grantsSourceOf,
-  signInOver,
-  type App,
-  type AppDatabase,
-} from "../server/app/app";
+import { definedBy, grantsSourceOf, type App, type AppDatabase } from "../server/app/app";
+import { resolveSignIn } from "../server/app/managedSignIn";
 import type { AnyService } from "../server/service";
 import { createTestApp, type TestApp, type TestAppOptions } from "./createTestApp";
+import { quietLogger } from "./instrument";
 
 /**
  * Options of {@link testServer}: the tests' database, and whatever of
@@ -43,8 +39,9 @@ export async function testServer<S extends readonly AnyService[], D extends AppD
   app: App<S, D>,
   { database, ...options }: TestServerOptions<S, D>,
 ): Promise<TestApp<S>> {
-  const { definition } = definedBy(app, "testServer");
-  const signIn = signInOver(definition, database);
+  const defined = definedBy(app, "testServer");
+  const { definition } = defined;
+  const signIn = resolveSignIn(defined, database, options.logger ?? quietLogger);
   const {
     http,
     rateLimit: _limit,

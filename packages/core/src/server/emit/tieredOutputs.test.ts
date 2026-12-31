@@ -25,8 +25,8 @@ import { tieredOutputWarnings } from "./tieredOutputs";
 
 const qd = initQuickdraw<{ db: PrismaClient; principal: Principal }>();
 const byId = z.object({ id: z.string() });
-const answer = z.object({ id: z.string(), name: z.string(), email: z.string() });
-const profile = z.object({ id: z.string(), name: z.string() });
+const answer = z.object({ id: z.string(), name: z.string().nullable(), email: z.string() });
+const profile = z.object({ id: z.string(), name: z.string().nullable() });
 const select = { id: true, name: true, email: true } as const;
 // Zod 3's own types do not meet a contract's output check: the test needs only its value.
 const legacyOutput = z3.object({

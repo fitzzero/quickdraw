@@ -76,7 +76,10 @@ Each package's export map lives in its own `package.json`. Core's has `.`
 dependency-free), `./server`, `./server/app` (`defineApp`, `startMcp`: an app's server in
 one file, the only entry that loads Express itself; nothing else in core imports
 `src/server/app`, except that `./testing`'s `testServer` reads its `app.ts`, which has no
-imports but types), `./server/auth`, `./server/express`,
+imports but types, and its `managedSignIn.ts`, which loads no Express), `./server/auth`
+(the auth routes, and who signs in over an app's `User`, `Account` and `Session`: what
+those tables need is one list, `src/server/auth/tables.ts`, which the types, the check
+before a server starts and the README's table of columns follow), `./server/express`,
 `./server/mcp`, `./server/otel`, `./prisma`, `./prisma/postgres` (`openDatabase`, the
 only entry that loads `pg` and Prisma's adapter), `./client` (opens with
 `"use client"`), `./client/core` (the client without React or TanStack:

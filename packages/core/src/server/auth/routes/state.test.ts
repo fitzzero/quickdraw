@@ -20,6 +20,8 @@ describe("the state cookie", () => {
     const pending = { state: newState(), provider: "mock", origin: "http://app.test", issuedAt: 1 };
     expect(pending.state).toMatch(/^[\w-]{43}$/);
     expect(decodePending(encodePending(pending, KEY), KEY)).toEqual(pending);
+    const withPage = { ...pending, returnPath: "/chats/abc?tab=files#msg-4" };
+    expect(decodePending(encodePending(withPage, KEY), KEY)).toEqual(withPage);
     const encoded = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
     const signed = (value: unknown) => encodePending(value as typeof pending, KEY);
     for (const raw of [
@@ -30,6 +32,7 @@ describe("the state cookie", () => {
       signed("text"),
       signed({ ...pending, issuedAt: "1" }),
       signed({ ...pending, state: undefined }),
+      signed({ ...pending, returnPath: ["/chats"] }),
     ]) {
       expect(decodePending(raw, KEY)).toBeNull();
     }

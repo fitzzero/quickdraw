@@ -78,8 +78,13 @@ export function Providers({ children }: { readonly children: React.ReactNode }) 
   sign-ins the API serves: render a button for those only, never from
   build-time flags (`NEXT_PUBLIC_ENABLE_MOCK_OAUTH`, say), so turning a
   provider or the mock on or off on the API needs no web rebuild and the
-  page never offers one the API refuses. `signInUrl(provider, {
-returnTo })` is the provider button's link, `signOut()` and
+  page never offers one the API refuses. Without TanStack,
+  `waysToSignIn({ apiUrl })` asks the same with a time limit and one more try,
+  and gives `{ all, oauth, hasDemo, hasGuest }`, or `undefined` without an
+  answer. `signInUrl(provider, { apiUrl, returnTo: location.href })` is the
+  provider button's link, and comes back to that very page: never keep the
+  page in `sessionStorage`, and write no callback page for it. An origin
+  alone lands on `successPath`. `signOut()` and
   `signOutEverywhere()` end the session (they reject when refused); then
   call `connection.close()` and `open()` (or reload), since a socket keeps
   its user until it connects again. Never call `/auth/...` by hand; 4.x's
@@ -351,6 +356,13 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
 - Several React-free rows, such as the names of whoever wrote something, are
   one `holdEntities`, never a `Map` of `holdEntity`: read `byId.get(id)`, and
   call its `hold(ids)` when the ids change.
+- Who is at a React-free page says one `whoIsHere(connection)`, kept as long as
+  the connection: draw by `current().is` (`"connecting"`, `"signed in"`,
+  `"signed out"`, `"too old"`, `"somebody else"`) in its `subscribe(listener)`.
+  Never read `hello`, `status` and `refusal` for that yourself, and never
+  reload the page because somebody was signed out. Show nothing of the page at
+  `"somebody else"`: it's about to load again. `isAdmin` is for showing a link,
+  not for deciding who may do what.
 - A failed call's sentence for a person is `whyOf(error)` from
   `@fitzzero/quickdraw-core/client/core` (or `./client`), with the app's own
   words in one place: `whyOf(error, { CONFLICT: "..." })`. Never show

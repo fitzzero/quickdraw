@@ -503,17 +503,17 @@ describe("what is handed over of one write", () => {
   );
 
   it("a guarded delete by a key of one column: by that column", async () => {
-    const guest = { email: "guest@example.com", name: "Guest" };
-    const options = { interest: { user: ["name"] } };
+    const guest = { email: "guest@example.com", image: "guest.png" };
+    const options = { interest: { user: ["image"] } };
     const id = `?${JSON.stringify({ email: guest.email })}`;
     const record = { model: "user", id, op: "delete", fields: [] };
-    for (const [name, values] of [
-      [{ not: "Ada" }, {}],
-      ["Guest", { before: { name: "Guest" } }],
+    for (const [image, values] of [
+      [{ not: "ada.png" }, {}],
+      ["guest.png", { before: { image: "guest.png" } }],
     ] as const) {
       await h.prisma.user.create({ data: guest });
       expect(
-        await lost((db) => db.user.delete({ where: { email: guest.email, name } }), options),
+        await lost((db) => db.user.delete({ where: { email: guest.email, image } }), options),
       ).toEqual([{ ...record, ...values }]);
     }
   });
@@ -661,7 +661,7 @@ describe("what is handed over of one write", () => {
     ]);
     // It gets an id that nobody knows, and not the one that was looked for.
     expect(await lost(upsert("t-2", {}))).toEqual([]);
-    const pair = { projectId, userId: await h.seed().then((other) => other.userId) };
+    const pair = { projectId, userId: await h.seed("Bo").then((other) => other.userId) };
     const found = { where: { projectId_userId: pair }, create: { ...pair, role: "Read" } };
     for (const update of [{}, { role: "Read" }]) {
       expect(await lost((db) => db.projectMember.upsert({ ...found, update }))).toEqual([

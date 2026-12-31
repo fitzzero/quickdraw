@@ -9,6 +9,7 @@ import { originAllowlist } from "../auth/routes/origins";
 import type { ServerTracing } from "../observability/tracing";
 import type { AnyDefined, AppDatabase, BuiltApp } from "./app";
 import { createExpress, errorHandler, type IsAllowed } from "./express";
+import { resolveSignIn } from "./managedSignIn";
 import { Refusal } from "./problems";
 import { serverOptionsOf } from "./serverOptions";
 import {
@@ -17,19 +18,19 @@ import {
   trustProxyFromEnv,
   versionFromEnv,
 } from "./settings";
-import { openSignIn, signInProblems, type SignIn } from "./signIn";
+import { openSignIn, signInProblems, type GivenSignIn } from "./signIn";
 
 /** What a server is built of, beside its definition. */
 export interface AppParts {
   readonly database: AppDatabase;
-  /** How one signs in to it, over that database. */
-  readonly signIn: SignIn;
+  /** What the app says of its sign-in, over that database. */
+  readonly signIn: GivenSignIn;
   readonly logger: Logger;
   readonly tracing?: ServerTracing | undefined;
 }
 
 /** How many proxies to believe. Throws with everything that is wrong with the settings a server is built by. */
-function trustProxyOf(signIn: SignIn, logger: Logger): number | false {
+function trustProxyOf(signIn: GivenSignIn, logger: Logger): number | false {
   const trustProxy = trustProxyFromEnv();
   const wrong = [
     ...addressProblems(),
@@ -49,10 +50,12 @@ function trustProxyOf(signIn: SignIn, logger: Logger): number | false {
 
 /** Builds an app's server over `parts`, and resolves once its services have started. */
 export async function buildApp(
-  { qd, definition }: AnyDefined,
-  { database, signIn, logger, tracing }: AppParts,
+  defined: AnyDefined,
+  { database, signIn: given, logger, tracing }: AppParts,
 ): Promise<BuiltApp> {
-  const trustProxy = trustProxyOf(signIn, logger);
+  const { qd, definition } = defined;
+  const trustProxy = trustProxyOf(given, logger);
+  const signIn = resolveSignIn(defined, database, logger, given);
   const allowedOrigins = Object.freeze([
     ...allowedOriginsFromEnv(),
     ...(definition.allowedOrigins?.(process.env) ?? []),
@@ -63,8 +66,13 @@ export async function buildApp(
     allowedOrigins,
     logger,
     // Whoever signs out has pages open still. Nobody does before the server is there
-    onRevoke: (userId, sessionId) =>
-      server.access.disconnectUser(userId, sessionId === null ? {} : { sessionId }),
+    onRevoke: async (userId, sessionId) => {
+      try {
+        await server.access.disconnectUser(userId, sessionId === null ? {} : { sessionId });
+      } finally {
+        await signIn.onRevoke?.(userId, sessionId);
+      }
+    },
   });
   const options = serverOptionsOf(definition.server);
 

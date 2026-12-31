@@ -256,6 +256,8 @@ describe("./client and ./client/core", () => {
     expectTypeOf(core.holdSearch).toEqualTypeOf(client.holdSearch);
     expectTypeOf(core.holdAdminServices).toEqualTypeOf(client.holdAdminServices);
     expectTypeOf(core.adminScreenOf).toEqualTypeOf(client.adminScreenOf);
+    expectTypeOf(core.whoIsHere).toEqualTypeOf(client.whoIsHere);
+    expectTypeOf(core.waysToSignIn).toEqualTypeOf(client.waysToSignIn);
     expectTypeOf(core.newId).toEqualTypeOf(client.newId);
     expectTypeOf(core.createPeerLink).toEqualTypeOf(client.createPeerLink);
     expectTypeOf(core.defineHost).toEqualTypeOf(client.defineHost);

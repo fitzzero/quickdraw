@@ -11,7 +11,7 @@ import type { AccessLevel } from "@fitzzero/quickdraw-core";
 export interface UserDTO {
   id: string;
   email: string;
-  name: string;
+  name: string | null;
   serviceAccess: Record<string, AccessLevel> | null;
 }
 
@@ -22,10 +22,10 @@ export interface UserServiceMethods {
   };
   updateUser: {
     payload: { id: string; name: string };
-    response: { id: string; name: string } | { error: "name_taken" };
+    response: { id: string; name: string | null } | { error: "name_taken" };
   };
   getProfile: {
     payload: { id: string };
-    response: { id: string; name: string } | null;
+    response: { id: string; name: string | null } | null;
   };
 }

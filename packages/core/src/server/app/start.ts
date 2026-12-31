@@ -12,7 +12,7 @@ import { createServerLogger } from "./logger";
 import { endAll, exit, listen, readEnvFiles, refuse, toldToStop } from "./ownProcess";
 import { appProblems, Refusal } from "./problems";
 import { portFromEnv, versionFromEnv } from "./settings";
-import type { SignIn } from "./signIn";
+import type { GivenSignIn } from "./signIn";
 import { sweepSessions } from "./sweepSessions";
 import { startTraces } from "./traces";
 
@@ -23,18 +23,21 @@ export async function startApp(defined: AnyDefined): Promise<void> {
   const logger = guardLogger(definition.logger ?? createServerLogger());
   // Heard from the start: a process that is told to stop as it starts does so once it can
   const told = toldToStop(logger);
+  // Whoever only hears what is wrong with the settings has opened nothing
+  let isDatabaseOpen = false;
   try {
     readEnvFiles(definition.envFiles);
     const version = versionFromEnv(definition.version);
     const traces = await startTraces({ name, version, logger });
-    let own: SignIn | undefined;
-    const signIn = (): SignIn => (own ??= signInOver(definition, database));
+    let own: GivenSignIn | undefined;
+    const signIn = (): GivenSignIn => (own ??= signInOver(definition, database));
     const problems = appProblems(definition, signIn, "problems" in traces ? traces.problems : []);
     if ("problems" in traces || problems.length > 0) {
       throw new Refusal(problems);
     }
 
     const { tracing } = traces;
+    isDatabaseOpen = true;
     const app = await buildApp(defined, { database, signIn: signIn(), logger, tracing });
     try {
       const port = await listen(app.server.httpServer, portFromEnv());
@@ -57,6 +60,10 @@ export async function startApp(defined: AnyDefined): Promise<void> {
       await exit(isClean ? 0 : 1);
     });
   } catch (error) {
-    await refuse(logger, error);
+    await refuse(
+      logger,
+      error,
+      isDatabaseOpen ? { "the database": () => database.close() } : undefined,
+    );
   }
 }

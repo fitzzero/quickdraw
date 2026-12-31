@@ -1,14 +1,15 @@
 // The OAuth routes of the auth kit (RFC 0003 section 12.6): `GET
 // {basePath}/{provider}/start` and `GET {basePath}/{provider}/callback`.
 //
-// `start` validates the return origin (`?returnTo=`, an origin or a URL on
-// it; the first exact allowed origin when absent), keeps it with a new state
-// in the state cookie (`state.ts`) and redirects to the provider. The
-// callback clears that cookie first, whatever happens next; validates the
-// remembered origin again before redirecting anywhere; checks and redeems the
-// state; exchanges the code; asks the app's `onLogin` for the user id;
-// creates the session and sets its cookie; and redirects to the return
-// origin. A failure after the origin is known redirects there with
+// `start` validates where to return (`?returnTo=`, a page or an origin alone;
+// the first exact allowed origin when absent; `returnTo.ts`), keeps it with a
+// new state in the state cookie (`state.ts`) and redirects to the provider.
+// The callback clears that cookie first, whatever happens next; validates the
+// remembered origin and page again before redirecting anywhere; checks and
+// redeems the state; exchanges the code; asks the app's `onLogin` for the user
+// id; creates the session and sets its cookie; and redirects to the page, or
+// to `successPath` when only an origin was named. A failure after the origin
+// is known redirects to its `errorPath`, never to the page, with
 // `?error=state` (state missing, wrong, expired or already redeemed),
 // `denied` (the provider or `onLogin` refused) or `failed` (the exchange,
 // `onLogin` or the session store failed).
@@ -22,6 +23,7 @@ import {
   type AuthRouteRequest,
   type AuthRouteResponse,
 } from "./respond";
+import { parseReturnTo, safeReturnPath, type ReturnTarget } from "./returnTo";
 import {
   issueFor,
   landingOf,
@@ -51,16 +53,17 @@ export function startRoute(settings: RouteSettings, flow: SignInFlow): Handler {
       return;
     }
     const returnTo = queryOf(req, "returnTo");
-    const origin =
-      returnTo === null ? (settings.origins.fallback ?? null) : settings.origins.allowed(returnTo);
-    if (origin === null) {
+    const { origins } = settings;
+    const fallback = origins.fallback === undefined ? null : { origin: origins.fallback };
+    const target = returnTo === null ? fallback : parseReturnTo(returnTo, origins);
+    if (target === null) {
       refuse(res, "VALIDATION", "returnTo is not one of the allowed origins");
       return;
     }
     const state = newState();
     const location = flow.authorizeUrl(state, redirectUriOf(settings, flow.id));
     const pending = encodePending(
-      { state, provider: flow.id, origin, issuedAt: Date.now() },
+      { state, provider: flow.id, ...target, issuedAt: Date.now() },
       settings.stateKey,
     );
     res.cookie(stateCookieName(settings, req), pending, stateCookieOf(settings, req, true));
@@ -104,13 +107,13 @@ async function userFor(
   }
 }
 
-/** Signs the callback's user in and lands on `origin`, or lands there with the error. */
+/** Signs the callback's user in and returns to `target`, or lands on its origin with the error. */
 async function complete(
   settings: RouteSettings,
   flow: SignInFlow,
   req: AuthRouteRequest,
   res: AuthRouteResponse,
-  origin: string,
+  { origin, returnPath }: ReturnTarget,
 ): Promise<void> {
   const code = queryOf(req, "code");
   if (queryOf(req, "error") !== null || code === null || code === "") {
@@ -137,7 +140,8 @@ async function complete(
   // The callback is a navigation with no Origin of its own: name the cookie for the return page.
   setSession(res, settings, req, token, origin);
   settings.logger.info("Signed in", { category: CATEGORY, provider: flow.id, userId });
-  redirect(res, landingOf(settings, origin));
+  const page = returnPath === undefined ? undefined : new URL(returnPath, origin).href;
+  redirect(res, page ?? landingOf(settings, origin));
 }
 
 /** `GET {basePath}/{provider}/callback`. */
@@ -178,6 +182,10 @@ export function callbackRoute(settings: RouteSettings, flow: SignInFlow): Handle
       redirect(res, landingOf(settings, origin, "state"));
       return;
     }
-    await complete(settings, flow, req, res, origin);
+    const returnPath = safeReturnPath(pending.returnPath, origin);
+    await complete(settings, flow, req, res, {
+      origin,
+      ...(returnPath !== undefined && { returnPath }),
+    });
   };
 }

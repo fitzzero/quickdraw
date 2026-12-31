@@ -1,5 +1,6 @@
 // The browser side of the auth routes kit (RFC 0003 section 12.6), and
-// token storage. `authProviders`, `signInUrl`, `signOut` and
+// token storage. `authProviders` (`waysToSignIn` for a page that must show
+// something without an answer too), `signInUrl`, `signOut` and
 // `signOutEverywhere` use the routes `createAuthRoutes` serves (`GET
 // {basePath}/providers`, `GET {basePath}/{provider}/start`, `POST
 // {basePath}/logout`, `POST {basePath}/logout-all`); the last three replace
@@ -126,10 +127,12 @@ export interface AuthRoutesTarget {
 /** Options of {@link signInUrl}. */
 export interface SignInUrlOptions extends AuthRoutesTarget {
   /**
-   * The page to come back to: an origin or a URL on one, of which the
-   * routes keep the origin when `allowedOrigins` lists it, and land on
-   * `{origin}{successPath}`. Default: the current page's origin where there
-   * is a page; elsewhere the routes take their first allowed origin.
+   * The page to come back to, on an origin that `allowedOrigins` lists:
+   * `location.href` is this one, with its query and hash. An origin alone
+   * (`location.origin`) lands on `{origin}{successPath}`, and so does a page
+   * of more than 2,048 characters. A sign-in that fails lands on `errorPath`
+   * either way. Default: the current page's origin where there is a page;
+   * elsewhere the routes take their first allowed origin.
    */
   readonly returnTo?: string;
 }
@@ -160,13 +163,13 @@ function pageOrigin(): string | undefined {
 /**
  * The URL that starts a sign-in with `provider`: the auth routes' `GET
  * {basePath}/{provider}/start?returnTo=`, which redirects to the provider
- * and, once the user consents, back to `returnTo`'s origin with the session
+ * and, once the user consents, back to `returnTo` with the session
  * cookie set (or to the routes' `errorPath` with `?error=`). Navigate to it:
  * a link, or `location.assign`. Throws a `TypeError` for a provider id the
  * routes cannot have (lowercase letters, digits and hyphens).
  *
  * @example
- * <a href={signInUrl("google", { apiUrl: API_URL })}>Sign in with Google</a>
+ * <a href={signInUrl("google", { apiUrl: API_URL, returnTo: location.href })}>Sign in with Google</a>
  */
 export function signInUrl(provider: string, options: SignInUrlOptions = {}): string {
   if (typeof provider !== "string" || !PROVIDER_ID.test(provider)) {
@@ -273,6 +276,12 @@ function providerInfoOf(value: unknown): AuthProviderInfo | undefined {
     : { id: value.id, name: typeof value.name === "string" ? value.name : value.id, kind };
 }
 
+/** Options of {@link authProviders}. */
+export interface AuthProvidersOptions extends AuthRoutesTarget {
+  /** Ends the request, which then rejects. */
+  readonly signal?: AbortSignal | undefined;
+}
+
 /**
  * The sign-ins the API serves, in the order its routes list them: `GET
  * {basePath}/providers` (finding F9.1 of the owner's QA of the template), so
@@ -288,12 +297,15 @@ function providerInfoOf(value: unknown): AuthProviderInfo | undefined {
  * });
  */
 export async function authProviders(
-  options: AuthRoutesTarget = {},
+  options: AuthProvidersOptions = {},
 ): Promise<readonly AuthProviderInfo[]> {
   const url = `${routesUrl("authProviders", options)}/providers`;
   let response: Response;
   try {
-    response = await fetch(url, { headers: { Accept: "application/json" } });
+    response = await fetch(url, {
+      headers: { Accept: "application/json" },
+      ...(options.signal !== undefined && { signal: options.signal }),
+    });
   } catch (error) {
     throw new QuickdrawError("INTERNAL", `authProviders: ${url} could not be reached`, {
       cause: error instanceof Error ? error.message : String(error),
@@ -315,6 +327,115 @@ export async function authProviders(
     const info = providerInfoOf(entry);
     return info === undefined ? [] : [info];
   });
+}
+
+/** What a sign-in page offers ({@link waysToSignIn}). */
+export interface WaysToSignIn {
+  /** All of them, in the order the server lists them. */
+  readonly all: readonly AuthProviderInfo[];
+  /** Those that need a button each, which leads to `signInUrl(id)`: Google, Discord, GitHub. */
+  readonly oauth: readonly AuthProviderInfo[];
+  /** Whether the development picker is there (`kind: "mock"`). */
+  readonly hasDemo: boolean;
+  /** Whether somebody may come in as a guest. */
+  readonly hasGuest: boolean;
+}
+
+/** Options of {@link waysToSignIn}. */
+export interface WaysToSignInOptions extends AuthProvidersOptions {
+  /** How long one attempt may take, in milliseconds. Default 8,000. */
+  readonly timeoutMs?: number;
+  /** How often to ask again after an attempt that failed. Default 1. */
+  readonly retries?: number;
+  /** How long to wait before that, in milliseconds. Default 1,000. */
+  readonly retryDelayMs?: number;
+}
+
+/** Runs `work` with a signal that `ms` or the caller's `signal` ends, and leaves neither timer nor listener. */
+async function within<T>(
+  ms: number,
+  signal: AbortSignal | undefined,
+  work: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const end = (): void => {
+    controller.abort();
+  };
+  const timer = setTimeout(end, ms);
+  signal?.addEventListener("abort", end);
+  if (signal?.aborted === true) {
+    end();
+  }
+  try {
+    return await work(controller.signal);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", end);
+  }
+}
+
+/** Resolves once `signal` is aborted. */
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    signal.addEventListener("abort", () => {
+      resolve();
+    });
+    if (signal.aborted) {
+      resolve();
+    }
+  });
+}
+
+/** One attempt of {@link waysToSignIn}: the list, or `undefined` without an answer in time. */
+async function askOnce(
+  options: WaysToSignInOptions,
+): Promise<readonly AuthProviderInfo[] | undefined> {
+  const { timeoutMs = 8000, signal } = options;
+  try {
+    return await within(timeoutMs, signal, (ends) => authProviders({ ...options, signal: ends }));
+  } catch (error) {
+    // Anything else is a mistake in the options, which no other try mends
+    if (error instanceof QuickdrawError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+/**
+ * What a sign-in page offers: {@link authProviders}, sorted, with a time
+ * limit and another try. `undefined`, and never a rejection, when the server
+ * gave no answer, so the page can say that and offer to try again. `signal`
+ * ends it early, also with `undefined`.
+ *
+ * @example
+ * const ways = await waysToSignIn({ apiUrl: API_URL });
+ * if (ways === undefined) showOffline();
+ * else for (const { id, name } of ways.oauth) {
+ *   addLink(name, signInUrl(id, { apiUrl: API_URL, returnTo: location.href }));
+ * }
+ */
+export async function waysToSignIn(
+  options: WaysToSignInOptions = {},
+): Promise<WaysToSignIn | undefined> {
+  const { retries = 1, retryDelayMs = 1000, signal } = options;
+  if (signal?.aborted === true) {
+    return undefined;
+  }
+  const all = await askOnce(options);
+  if (all !== undefined) {
+    return {
+      all,
+      oauth: all.filter(({ kind }) => kind === "oauth"),
+      hasDemo: all.some(({ kind }) => kind === "mock"),
+      hasGuest: all.some(({ kind }) => kind === "guest"),
+    };
+  }
+  if (retries <= 0) {
+    return undefined;
+  }
+  await within(retryDelayMs, signal, aborted);
+  return await waysToSignIn({ ...options, retries: retries - 1 });
 }
 
 /**

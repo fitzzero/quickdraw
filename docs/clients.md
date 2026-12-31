@@ -63,6 +63,17 @@ query no `watch`. The kits' lists have none.
 | see who is in a room                                       | `usePresence`                               | `holdPresence`                       |
 | search while somebody types                                | `useSearch`                                 | `holdSearch`                         |
 | see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdAdminServices`, `adminScreenOf` |
+| know who is at the page                                    | `useQuickdraw`                              | `whoIsHere`                          |
+| offer the ways to sign in, and come back to the same page  | `waysToSignIn`, `signInUrl`                 | `waysToSignIn`, `signInUrl`          |
+
+`whoIsHere(connection)` says in one word what a page shows: `is` is
+`"connecting"`, `"signed in"`, `"signed out"`, `"too old"` or `"somebody else"`.
+It stays `"signed out"` through each new connection until somebody signs in, and
+the page doesn't load again for that. When another user than the first one signs
+in, it does. `signInUrl(id, { apiUrl, returnTo: location.href })` brings somebody
+back to the page they were on, with its query and hash. So an app needs no
+callback page and keeps nothing in `sessionStorage`. The README has a page with
+all of it.
 
 Code that is no hook in a React page, such as a game loop, takes the page's live
 data instead of a live store: `const { live } = useQuickdraw()`. `channelOf`,

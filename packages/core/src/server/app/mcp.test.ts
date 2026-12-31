@@ -1,6 +1,6 @@
 // `startMcp` as an MCP client runs it: a process of its own with stdin and
 // stdout, whose app writes to stdout while it is loaded
-// (`__tests__/shelfApp.ts`).
+// (`__tests__/shelfApp.ts`, and `peopleApp.ts` with `APP=people`).
 
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -153,6 +153,53 @@ describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
     expect(JSON.stringify(reader)).toContain("tillService");
   });
 
+  it("finds a person's grants in the tables that quickdraw's own sign-in has", async () => {
+    const agent = client({ APP: "people", DATABASE: "here", MCP_USER_ID: "ada" });
+    expect(await agent.call("aboutService_me")).toEqual({
+      userId: "ada",
+      kind: "agent",
+      serviceAccess: { aboutService: "Moderate" },
+    });
+    agent.end();
+    expect(await agent.ended).toBe(0);
+  });
+
+  /** A database that nobody answers at, and an app that opens it only to look at its schema. */
+  const UNANSWERED = {
+    APP: "people",
+    DATABASE_URL: "postgresql://boot:boot@127.0.0.1:1/boot",
+    LOG_LEVEL: "info",
+  };
+  it("doesn't start without those tables, and closes the database that it opened to look", async () => {
+    const agent = client({ ...UNANSWERED, LACKS: "User" });
+    expect(await agent.ended).toBe(1);
+    expect(agent.lines()).toEqual([]);
+    const steps = [
+      "a client opens",
+      "The Prisma schema has no model User. Add it, or give signIn onLogin, grants and demoUsers of the app's own — refusing to start",
+      "the database closes",
+      "the database is closed",
+    ];
+    const places = steps.map((step) => agent.stderr().indexOf(step));
+    expect(places).not.toContain(-1);
+    expect([...places].sort((one, other) => one - other)).toEqual(places);
+  });
+
+  it("closes it as well when something else is wrong by then, such as a tool's name", async () => {
+    const agent = client({ ...UNANSWERED, WITHOUT: "abuotService" });
+    expect(await agent.ended).toBe(1);
+    expect(agent.lines()).toEqual([]);
+    expect(agent.stderr()).toMatch(/abuotService.* — refusing to start/);
+    expect(agent.stderr()).toContain("the database is closed");
+  });
+
+  it("waits only a moment for a database that doesn't close", async () => {
+    const agent = client({ ...UNANSWERED, LACKS: "User", DATABASE_END: "60000" });
+    expect(await agent.ended).toBe(1);
+    expect(agent.stderr()).toContain("the database closes");
+    expect(agent.stderr()).not.toContain("the database is closed");
+  });
+
   it("refuses by what is wrong, on stderr alone", async () => {
     const agent = client({
       NODE_ENV: "production",
@@ -160,6 +207,8 @@ describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
       DB_QUERY_TIMEOUT_MS: "20s",
       // The server's own concern, and not one of an agent
       SHELVES: "many",
+      // It would say that the database is closed, which nobody has opened yet
+      LOG_LEVEL: "info",
     });
     expect(await agent.ended).toBe(1);
     expect(agent.lines()).toEqual([]);

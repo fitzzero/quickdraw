@@ -6,9 +6,9 @@
 // Each function reads its settings when it's called and never as this module
 // is loaded: `start` reads the files with settings only after that.
 
-import { isAccessLevel, type AccessLevel } from "../../contract/access";
 import { meetsLevel } from "../access/levels";
 import { developmentSignInsAllowed } from "../auth/devSignIns";
+import { defaultServiceAccess } from "../auth/grants";
 import type { AllowedOrigin } from "../auth/routes/origins";
 import { MIN_JWT_SECRET_LENGTH } from "../auth/routes/tokens";
 
@@ -82,22 +82,6 @@ export function devAuthFlagProblems(env: Env = process.env): string[] {
         ? `${name}=true is not allowed in production`
         : `${name}=true needs NODE_ENV=development (NODE_ENV is ${env.NODE_ENV ?? "unset"})`,
   );
-}
-
-/**
- * What everybody who signs in may do, from `SERVICE_DEFAULT_ACCESS`
- * (`"userService:Read,chatService:Read"`): an app's `grants` put somebody's
- * own over it. An entry without a level there is passes for none.
- */
-export function defaultServiceAccess(env: Env = process.env): Record<string, AccessLevel> {
-  const defaults: Record<string, AccessLevel> = {};
-  for (const entry of (env.SERVICE_DEFAULT_ACCESS ?? "").split(",")) {
-    const [service, level] = entry.trim().split(":");
-    if (service !== undefined && service !== "" && isAccessLevel(level)) {
-      defaults[service] = level;
-    }
-  }
-  return defaults;
 }
 
 /**

@@ -65,7 +65,8 @@
 //   the packages for traces and the MCP bridge only once they are wanted, and
 //   serves an app that `defineApp` made: its own route, its sign-in and a call;
 //   `./testing`'s `testServer` runs the same app, and neither its code nor its
-//   declarations name Express;
+//   declarations name Express; both refuse one that leaves its sign-in to
+//   quickdraw over a database without the tables for it;
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
@@ -231,6 +232,7 @@ const expectations = {
       "defaultServiceAccess",
       "isDevelopmentEnv",
       "jwtSecretFromEnv",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -256,6 +258,14 @@ const expectations = {
       "optionalSessionOf",
       "createRequireAuth",
       "extractBearerOrCookieToken",
+      "upsertOAuthUser",
+      "withFreeName",
+      "prismaSessions",
+      "deleteExpiredSessions",
+      "createGrantsLoader",
+      "listDemoUsers",
+      "prismaDevCredentials",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -346,6 +356,8 @@ const expectations = {
       "signInUrl",
       "signOut",
       "signOutEverywhere",
+      "waysToSignIn",
+      "whoIsHere",
       "createPeerLink",
       "onPeerRequest",
       "DEFAULT_ICE_SERVERS",
@@ -388,6 +400,7 @@ const expectations = {
       "entityKey",
       "collectionKey",
       "KEY_ROOT",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -1697,6 +1710,19 @@ await builtApp.close();
 const testedApp = await testing.testServer(smallApp, { database: smallDatabase });
 assert.equal(await testedApp.as(null).echoService.say("in process"), "IN PROCESS");
 await testedApp.close();
+// Left to quickdraw, the sign-in wants its tables, and says so before anybody signs in.
+const peopleApp = defineApp(app, {
+  name: "smoke-people",
+  database: smallDatabase,
+  services: [echoService],
+  signIn: { with: ["demo"] },
+  logger: quiet,
+});
+const noTables = /^The database has no Prisma client, as `prisma`\. Add it/;
+await assert.rejects(peopleApp.build({ database: smallDatabase }), { message: noTables });
+await assert.rejects(testing.testServer(peopleApp, { database: smallDatabase }), {
+  message: noTables,
+});
 if (builtEnv === undefined) {
   delete process.env.NODE_ENV;
 } else {
@@ -1781,7 +1807,11 @@ const openSocket = (cookie) => {
 };
 try {
   const manual = { redirect: "manual" };
-  const started = await fetch(`${authUrl}/auth/mock/start?returnTo=${appOrigin}`, manual);
+  const page = `${appOrigin}/chats/abc?tab=files#msg-4`;
+  const started = await fetch(
+    coreEntry.signInUrl("mock", { apiUrl: authUrl, returnTo: page }),
+    manual,
+  );
   assert.equal(started.status, 302);
   const authorize = new URL(started.headers.get("location"), authUrl);
   authorize.searchParams.set("email", "smoke@demo.local");
@@ -1790,7 +1820,13 @@ try {
     ...manual,
     headers: { cookie: firstCookie(started, "qd_oauth") },
   });
-  assert.equal(callback.headers.get("location"), `${appOrigin}/`);
+  assert.equal(callback.headers.get("location"), page);
+  assert.deepEqual(await coreEntry.waysToSignIn({ apiUrl: authUrl }), {
+    all: [{ id: "mock", name: "Mock", kind: "mock" }],
+    oauth: [],
+    hasDemo: true,
+    hasGuest: false,
+  });
   const sessionCookie = firstCookie(callback, "session");
   assert.ok(sessionCookie, "the callback must set the session cookie");
   const me = await fetch(`${authUrl}/auth/me`, { headers: { cookie: sessionCookie } });

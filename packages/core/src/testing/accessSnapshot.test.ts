@@ -120,7 +120,7 @@ const memberService = qd.defineService(memberContract, {
 
 /** Public profiles: each user's own row, read by its owner, or by everyone as given. */
 const profileContract = defineContract("profileService", {
-  entity: z.object({ id: z.string(), name: z.string() }),
+  entity: z.object({ id: z.string(), name: z.string().nullable() }),
   methods: {
     get: query({ input: z.object({ id: z.string() }), output: "entity" }),
   },

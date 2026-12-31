@@ -33,10 +33,22 @@ export {
   signInUrl,
   signOut,
   signOutEverywhere,
+  waysToSignIn,
   type AuthProviderInfo,
+  type AuthProvidersOptions,
   type AuthRoutesTarget,
   type SignInUrlOptions,
+  type WaysToSignIn,
+  type WaysToSignInOptions,
 } from "./auth";
+// Who is at the page: signed in, signed out, or somebody else than before (RFC 0003 section 11.5).
+export {
+  whoIsHere,
+  type HereSnapshot,
+  type HereStatus,
+  type WhoIsHere,
+  type WhoIsHereOptions,
+} from "./whoIsHere";
 
 // The connection and calls.
 export {

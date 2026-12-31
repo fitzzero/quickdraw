@@ -1,7 +1,7 @@
-// The schema core's database tests run against: a project board with
-// members, tasks, labels and a task-label junction. The tracked-writes tests
-// use it, and later 5.0 cards (access policies, projections, collections)
-// share it.
+// The schema core's database tests run against: the people who sign in, and a
+// project board with members, tasks, labels and a task-label junction. The
+// tracked-writes tests use it, and later 5.0 cards (access policies,
+// projections, collections) share it.
 //
 // After a change, regenerate the client and the migration from
 // packages/core:
@@ -22,19 +22,64 @@ datasource db {
   provider = "postgresql"
 }
 
-// The models the README's examples use (its quick start shows them).
-// #region models
+// The models the README's examples use.
+
+// Who signs in: the tables of `signIn` (src/server/auth/tables.ts).
+// #region people
 model User {
-  id            String          @id @default(cuid())
-  email         String          @unique
-  name          String
-  // Service-wide grants, as 4.x apps store them: { "taskService": "Admin" }.
+  id            String    @id @default(cuid())
+  email         String    @unique
+  // whether a sign-in provider has verified the address, which only its owner can do
+  emailVerified Boolean   @default(false)
+  // unique where people find each other by it: the second Alex begins as Alex#4821
+  name          String?   @unique
+  image         String?
+  // what they may do in each service: { "taskService": "Admin" }
   serviceAccess Json?
+  createdAt     DateTime  @default(now())
+  accounts      Account[]
+  sessions      Session[]
+
+  // the app's own
   ownedProjects Project[]
   memberships   ProjectMember[]
   assigned      Task[]
 }
 
+// somebody's account at Google, GitHub or another provider, with the tokens it gave
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  provider          String
+  providerAccountId String
+  accessToken       String?
+  refreshToken      String?
+  expiresAt         Int?
+  tokenType         String?
+  scope             String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+// one device on which somebody is signed in: without its row, nobody is
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  provider  String
+  userAgent String?
+  ip        String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+// #endregion
+
+// #region models
 model Project {
   id        String          @id @default(cuid())
   name      String
