@@ -26,7 +26,7 @@ const PAGES = {
   list: [["holdCollection", "callData"], 39_500],
   feed: [["holdStream", "callData"], 38_000],
   writes: [["holdCollection", "mutationOf"], 43_500],
-  form: [["holdEntity", "editsOf"], 49_000],
+  form: [["holdEntity", "editsOf"], 50_000],
   asks: [["holdQuery"], 41_000],
   room: [["holdJoin", "channelOf", "onEvent", "holdPresence"], 39_500],
   host: [["defineHost", "hostOf", "onHostChange", "createPeerLink"], 46_000],

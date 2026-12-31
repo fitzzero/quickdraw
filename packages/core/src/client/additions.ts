@@ -40,6 +40,7 @@ import { matchesFilter } from "../contract/collections";
 import type { CollectionFacts } from "../contract/facts";
 import type { QuickdrawError } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
+import { isFinalSubscriptionRefusal } from "./backoff";
 import { collectionKey, type CollectionQueryKey } from "./keys";
 
 /** A row as additions keep it: any object with a string `id`. */
@@ -201,6 +202,13 @@ export interface Additions {
   refused(service: string, collection: string, scope: string): readonly RefusedAddition[];
   /** Every addition, oldest scope first. */
   all(): Addition[];
+  /**
+   * The finished additions whose `expiresAt` is at or before `now` and whose
+   * scope is not currently retrying a non-final refusal without news. Those
+   * waiting on a retrying scope have `expiresAt` extended by `deferMs` so
+   * expiry keeps checking until the scope gets news, fails finally, or goes.
+   */
+  due(now: number, deferMs: number): Addition[];
   /** How many times `clear` emptied them: an addition held before then is gone for good. */
   readonly generation: number;
   clear(): void;
@@ -281,6 +289,16 @@ function scopeHolds(read: ReadScope, addition: Addition, id: string): boolean {
   }
   const { revById, byId } = state;
   return (revById instanceof Map && revById.has(id)) || (byId instanceof Map && byId.has(id));
+}
+
+/** True when the cache holds a non-final refusal for the addition's scope (retrying without news). */
+function scopeWaitingForNews(read: ReadScope, addition: Addition): boolean {
+  const entry = read(collectionKey(addition.service, addition.collection, addition.scope));
+  if (!isRecord(entry) || !isRecord(entry.error)) {
+    return false;
+  }
+  const { code } = entry.error;
+  return typeof code === "string" && !isFinalSubscriptionRefusal(code);
 }
 
 /** True when the scope holds the addition's id now, or a delta just named it: the server has that row. */
@@ -478,6 +496,23 @@ export function createAdditions(read: ReadScope): Additions {
     refused: (service, collection, scope) =>
       refusedOf(byScope.get(scopeKey(service, collection, scope))),
     all,
+    due(now, deferMs) {
+      const expired: Addition[] = [];
+      for (const addition of all()) {
+        if (
+          addition.finished !== undefined &&
+          addition.expiresAt !== undefined &&
+          addition.expiresAt <= now
+        ) {
+          if (scopeWaitingForNews(read, addition)) {
+            addition.expiresAt = now + deferMs;
+          } else {
+            expired.push(addition);
+          }
+        }
+      }
+      return expired;
+    },
     clear() {
       byScope.clear();
       size = 0;

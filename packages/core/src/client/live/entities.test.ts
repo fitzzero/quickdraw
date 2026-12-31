@@ -44,9 +44,15 @@ describe("entity frames", () => {
     expect(late.entry).toBe(entry);
   });
 
-  it("merges a newer p into the row, ignores an older one, and asks for a row it does not hold", () => {
-    const { entry } = applyEntityFrame(held(task("A"), 100), frame("p", 200, { title: "B" }));
+  it("merges a newer p into the row, clears a transient error, ignores an older one, and asks for a row it does not hold", () => {
+    const failed = applyEntityResult(
+      held(task("A"), 100),
+      { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+      1,
+    ).entry;
+    const { entry } = applyEntityFrame(failed, frame("p", 200, { title: "B" }));
     expect(entry.data).toEqual(task("B"));
+    expect(entry.error).toBeNull();
     expect(applyEntityFrame(entry, frame("p", 150, { status: "done" })).entry).toBe(entry);
     const missing = applyEntityFrame<Task>(undefined, frame("p", 300, { title: "C" }));
     expect(missing).toEqual({ entry: EMPTY_ENTITY, request: true });
@@ -111,6 +117,25 @@ describe("subscribe replies", () => {
     ).entry;
     expect(refused.data).toBeUndefined();
     expect(refused.error?.code).toBe("FORBIDDEN");
+  });
+
+  it("keeps the cached row on a non-final per-id error, and drops it on final refusals", () => {
+    const existing = held(task("A"), 100);
+    for (const code of ["INTERNAL", "TIMEOUT"] as const) {
+      const transient = applyEntityResult(
+        existing,
+        { ok: false, e: { code, message: code } },
+        1,
+      ).entry;
+      expect(transient.data).toEqual(task("A"));
+      expect(transient.rev).toBe(100);
+      expect(transient.error?.code).toBe(code);
+    }
+    for (const code of ["FORBIDDEN", "UNAUTHENTICATED", "VALIDATION"] as const) {
+      const final = applyEntityResult(existing, { ok: false, e: { code, message: code } }, 1).entry;
+      expect(final.data).toBeUndefined();
+      expect(final.error?.code).toBe(code);
+    }
   });
 
   it("takes a reply over a revoked entry, which holds no row, whatever their revisions", () => {

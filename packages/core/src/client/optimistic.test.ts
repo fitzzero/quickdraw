@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { QuickdrawError, listOf, nullable } from "../index";
 import { deferred, type Deferred } from "../server/__tests__/fixtures";
+import { isFinalSubscriptionRefusal, refusalRetryDelayMs } from "./backoff";
 import { collectionKey } from "./keys";
 import { mutateOptimistically, type OptimisticTarget } from "./optimisticCall";
 import { rowShapeOf, showRows } from "./overlayRows";
@@ -640,6 +641,61 @@ describe("an added item", () => {
     }
   });
 
+  it("stays past 10 s while its held scope retries a non-final refusal, then settles or expires cleanly", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new QueryClient();
+      const scopeKey = collectionKey("taskService", "board", "p1");
+      const setScopeError = (error: QuickdrawError | null): void => {
+        client.setQueryData(scopeKey, {
+          state: { byId: new Map(), revById: new Map() },
+          error,
+          loadingMore: false,
+        });
+      };
+      setScopeError(new QuickdrawError("INTERNAL", "Database recovering"));
+      const { reply, done } = create(client, { title: "Draft" });
+      reply.resolve({ id: "t9" });
+      await done;
+      // Past the normal 10 s expiry while the scope still has a transient error.
+      vi.advanceTimersByTime(14_000);
+      expect(scopeOf(client)()).toEqual([
+        { item: { id: "t9", title: "Draft" }, pending: false, unknown: false },
+      ]);
+      // Once the retry succeeds, settleAdditions ends it immediately and leaves no timer.
+      setScopeError(null);
+      settleAdditions(client, "taskService", "board", "p1", {
+        holds: (id) => id === "t9",
+        readAt: overlaysOf(client).now(),
+      });
+      expect(scopeOf(client)()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // A final refusal or cache removal lets a deferred addition expire without leaking.
+      for (const endScope of [
+        () => {
+          setScopeError(new QuickdrawError("FORBIDDEN", "No access"));
+        },
+        () => {
+          client.removeQueries({ queryKey: scopeKey, exact: true });
+        },
+      ]) {
+        setScopeError(new QuickdrawError("TIMEOUT", "Still down"));
+        const next = create(client, { title: "Deferred" });
+        next.reply.resolve({ id: "t10" });
+        await next.done;
+        vi.advanceTimersByTime(10_000);
+        expect(scopeOf(client)()).toHaveLength(1);
+        endScope();
+        vi.advanceTimersByTime(10_000);
+        expect(scopeOf(client)()).toEqual([]);
+        expect(vi.getTimerCount()).toBe(0);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows nothing a call in flight at a reset opened, once it is refused or succeeds after it", async () => {
     // Another user's hello resets the store while the last user's call is in flight
     // (`cacheSession.ts`): kept or not, its items never come back, nor a retry() of them.
@@ -1107,5 +1163,29 @@ describe("row shapes", () => {
     expect(rowShapeOf(listOf("card"))).toBe("list");
     expect(rowShapeOf(z.object({ kind: z.literal("list") }))).toBeUndefined();
     expect(rowShapeOf(undefined)).toBeUndefined();
+  });
+});
+
+describe("subscription refusal retry policy", () => {
+  it("marks only FORBIDDEN, NOT_FOUND, VALIDATION, and UNAUTHENTICATED as final", () => {
+    for (const code of ["FORBIDDEN", "NOT_FOUND", "VALIDATION", "UNAUTHENTICATED"]) {
+      expect(isFinalSubscriptionRefusal(code)).toBe(true);
+    }
+    for (const code of ["INTERNAL", "TIMEOUT", "CONFLICT", "CANCELLED", "UNAVAILABLE"]) {
+      expect(isFinalSubscriptionRefusal(code)).toBe(false);
+    }
+  });
+
+  it("grows 1 s -> 3 s -> 10 s -> 30 s with bounded jitter and honors larger retryAfterMs", () => {
+    expect(
+      [0, 1, 2, 3, 4].map((attempt) => refusalRetryDelayMs(attempt, undefined, () => 0.5)),
+    ).toEqual([1_000, 3_000, 10_000, 30_000, 30_000]);
+    expect(refusalRetryDelayMs(0, undefined, () => 0)).toBe(850);
+    expect(refusalRetryDelayMs(0, undefined, () => 1)).toBe(1_150);
+    const withHint = new QuickdrawError("TIMEOUT", "Busy", { retryAfterMs: 12_000 });
+    expect(refusalRetryDelayMs(0, withHint, () => 0.5)).toBe(12_000);
+    expect(refusalRetryDelayMs(3, withHint, () => 0.5)).toBe(30_000);
+    const hugeHint = new QuickdrawError("TIMEOUT", "Busy", { retryAfterMs: 999_999 });
+    expect(refusalRetryDelayMs(0, hugeHint, () => 0.5)).toBe(5 * 60 * 1000);
   });
 });
