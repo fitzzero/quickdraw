@@ -14,6 +14,7 @@ import { qd } from "../../access/__tests__/board";
 import { members, sharing } from "../../index";
 import {
   as,
+  letNamesRepeat,
   projectEntity,
   sharingApp,
   subscribeMine,
@@ -148,6 +149,7 @@ describe("invite, remove and leave", () => {
     const { app } = await kit.start();
     const board = kit.board();
     const { prisma } = kit.harness();
+    await letNamesRepeat(prisma);
     const mallory = await prisma.user.create({
       data: { name: "Ivy Chen", email: `${randomUUID()}@example.com` },
     });

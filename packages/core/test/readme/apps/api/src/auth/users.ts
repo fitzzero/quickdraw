@@ -30,7 +30,7 @@ export async function loadGrants(db: Db, userId: string): Promise<Record<string,
 /** The demo accounts that the sign-in for development offers. */
 export async function listSeededUsers(db: Db): Promise<MockOAuthUser[]> {
   const users = await db.user.findMany({ where: { email: { endsWith: "@demo.test" } }, take: 20 });
-  return users.map((user) => ({ id: user.id, email: user.email, name: user.name }));
+  return users.map(({ id, email, name }) => ({ id, email, name: name ?? email }));
 }
 
 /** Creates a guest from the request body `{ name }`. */

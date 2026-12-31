@@ -378,7 +378,7 @@ describe("createTestApp({ strictWarnings: true })", () => {
 
   it("throws only in the app's own calls: seeding through the tracked client logs", async () => {
     const { logger } = await start({ strictWarnings: true });
-    const { userId } = await h.seed();
+    const { userId } = await h.seed("Bo");
     await h.db.project.create({ data: { name: "seeded", ownerId: userId } });
     expect(devWarnings(logger)).toEqual([AMBIENT]);
   });
@@ -388,7 +388,7 @@ describe("createTestApp({ strictWarnings: true })", () => {
     const { app, probe } = await start({ strictWarnings: true });
     await expect(probe.oneByOne({ ids: taskIds })).rejects.toMatchObject({ code: "INTERNAL" });
     await app.close();
-    const { userId } = await h.seed();
+    const { userId } = await h.seed("Bo");
     await expect(
       h.db.project.create({ data: { name: "after", ownerId: userId } }),
     ).resolves.toMatchObject({ name: "after" });
@@ -406,7 +406,7 @@ describe("createTestApp({ strictWarnings: true })", () => {
 
     // Closing the later app gives ambient writes back to the strict one, which logs them.
     await relaxed.app.close();
-    const { userId } = await h.seed();
+    const { userId } = await h.seed("Bo");
     await h.db.project.create({ data: { name: "back", ownerId: userId } });
     expect(devWarnings(strict.logger)).toEqual([AMBIENT]);
     expect(devWarnings(relaxed.logger)).toHaveLength(1);

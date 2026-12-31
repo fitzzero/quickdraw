@@ -12,7 +12,13 @@ import { defineContract } from "../../../index";
 import { createTestApp, type TestApp } from "../../../testing/index";
 import { qd } from "../../access/__tests__/board";
 import { jsonAcl, sharing } from "../../index";
-import { as, projectEntity, sharingApp, subscribeProjects } from "./__tests__/fixture";
+import {
+  as,
+  letNamesRepeat,
+  projectEntity,
+  sharingApp,
+  subscribeProjects,
+} from "./__tests__/fixture";
 
 const kit = sharingApp();
 
@@ -128,6 +134,7 @@ describe("share", () => {
     const { app } = await kit.start();
     const board = kit.board();
     const { prisma } = kit.harness();
+    await letNamesRepeat(prisma);
     // The first to register a name would win a lookup that takes the first match.
     await prisma.user.create({ data: { name: "Ivy Chen", email: `${randomUUID()}@example.com` } });
     const ivy = await prisma.user.create({

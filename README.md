@@ -427,7 +427,7 @@ export async function loadGrants(db: Db, userId: string): Promise<Record<string,
 /** The demo accounts that the sign-in for development offers. */
 export async function listSeededUsers(db: Db): Promise<MockOAuthUser[]> {
   const users = await db.user.findMany({ where: { email: { endsWith: "@demo.test" } }, take: 20 });
-  return users.map((user) => ({ id: user.id, email: user.email, name: user.name }));
+  return users.map(({ id, email, name }) => ({ id, email, name: name ?? email }));
 }
 
 /** Creates a guest from the request body `{ name }`. */
@@ -448,20 +448,65 @@ The Prisma models of `@project/db` (`packages/db/prisma/schema.prisma`),
 `User.serviceAccess` among them, which `loadGrants` reads. A write to it through
 `db` changes at once what that user's open pages may do:
 
-<!-- example: ../prisma/schema.prisma#models -->
+<!-- example: ../prisma/schema.prisma#people -->
 
 ```prisma
 model User {
-  id            String          @id @default(cuid())
-  email         String          @unique
-  name          String
-  // Service-wide grants, as 4.x apps store them: { "taskService": "Admin" }.
+  id            String    @id @default(cuid())
+  email         String    @unique
+  // whether a sign-in provider has verified the address, which only its owner can do
+  emailVerified Boolean   @default(false)
+  // unique where people find each other by it: the second Alex begins as Alex#4821
+  name          String?   @unique
+  image         String?
+  // what they may do in each service: { "taskService": "Admin" }
   serviceAccess Json?
+  createdAt     DateTime  @default(now())
+  accounts      Account[]
+  sessions      Session[]
+
+  // the app's own
   ownedProjects Project[]
   memberships   ProjectMember[]
   assigned      Task[]
 }
 
+// somebody's account at Google, GitHub or another provider, with the tokens it gave
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  provider          String
+  providerAccountId String
+  accessToken       String?
+  refreshToken      String?
+  expiresAt         Int?
+  tokenType         String?
+  scope             String?
+  user              User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+// one device on which somebody is signed in: without its row, nobody is
+model Session {
+  id        String   @id @default(cuid())
+  userId    String
+  provider  String
+  userAgent String?
+  ip        String?
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+```
+
+<!-- example: ../prisma/schema.prisma#models -->
+
+```prisma
 model Project {
   id        String          @id @default(cuid())
   name      String

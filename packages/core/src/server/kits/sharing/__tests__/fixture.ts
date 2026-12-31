@@ -106,6 +106,11 @@ export function defineProjectService(options: ProjectServiceOptions = {}) {
   });
 }
 
+/** Lets several users of this database have one name, as in an app whose names aren't unique. */
+export async function letNamesRepeat(prisma: PrismaClient): Promise<void> {
+  await prisma.$executeRawUnsafe('DROP INDEX IF EXISTS "User_name_key"');
+}
+
 /** The seeded board's ids, with fay (P1's Admin member) and gus (no access). */
 export interface SharingBoard extends Board {
   readonly fay: string;
