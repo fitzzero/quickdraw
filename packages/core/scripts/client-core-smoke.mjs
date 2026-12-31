@@ -16,7 +16,7 @@
 // store (`liveStoreOf`), the stream's seed (`holdStream`), a held query
 // (`holdQuery`), what comes back from a room for a message (`holdJoin`,
 // `channelOf` and `onEvent`), a mutation (`mutationOf`), and an input that
-// saves (`editsOf`). Its connection closed, the script must end by itself: the
+// saves (`editsOf`). `whoIsHere` says who it is. Its connection closed, the script must end by itself: the
 // edit the mutation showed at once would wait 10 s for the server's own copy.
 
 import "./refuse-react.mjs";
@@ -104,8 +104,19 @@ try {
     transports: ["websocket"],
   });
   const live = core.liveStoreOf(connection);
+  const here = core.whoIsHere(connection);
+  assert.equal(here.current().is, "connecting");
+  // Never let go of: its timer must not keep the script alive
+  const known = new Promise((resolve) => {
+    here.subscribe(({ is, userId }) => {
+      if (is === "signed in") {
+        resolve(userId);
+      }
+    });
+  });
   connection.open();
   try {
+    assert.equal(await known, "ada");
     assert.equal(
       await core.callData(connection, { service: "echoService", method: "say", input: "core" }),
       "CORE",

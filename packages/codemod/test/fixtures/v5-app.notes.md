@@ -103,6 +103,12 @@ Read the `Location` of `/auth/mock/start` and of the mock's picker as a path of 
 - [ ] `apps/api/test/sign-in.test.ts:7` `new URL` of a redirect; the code can't show whether it's one of the mock's
 - [ ] `apps/api/test/sign-in.test.ts:10` expects the API's address in a redirect of the mock's
 
+### A sign-in comes back to the page that `returnTo` names (`return-to-page`, 5.1.6)
+
+If each sign-in has to land on `successPath` first, for a page of the app's own that finishes it, send the origin alone: `returnTo: location.origin`. Otherwise there is nothing to do, and code that remembered the page itself, in `sessionStorage` for example, can go. Before, only the origin of `returnTo` counted. An address with a user name in it, or whose path has a backslash or begins with `//`, is refused now.
+
+- [ ] `apps/web/src/login.ts:5`
+
 ### A page has no schemas of the kits (`page-asks-a-kit`, 5.1.6)
 
 If a kit made the method (`crud`, `search`, `sharing` or `admin`), check the value in the page with a schema of the app's own, or with a plain condition. In a browser, asking the kit's schema throws "Contract schemas are not sent to the browser". A schema that the app wrote itself, for a method of `query` or `mutation`, works as before, and so does code that only runs on a server or in a test.

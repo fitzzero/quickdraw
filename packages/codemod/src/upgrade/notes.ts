@@ -28,6 +28,7 @@ import { pageLiveData } from "./notes/page-live-data";
 import { queryHoldingSetData } from "./notes/query-holding-set-data";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
+import { returnToPage } from "./notes/return-to-page";
 import { rowlessMethods } from "./notes/rowless-methods";
 import { selfListPolicy } from "./notes/self-list-policy";
 import { sessionEndedScreen } from "./notes/session-ended-screen";
@@ -84,6 +85,7 @@ export const NOTES: readonly UpgradeNote[] = [
   mcpTextAnswers,
   mockSession,
   mockSignInPath,
+  returnToPage,
   pageAsksAKit,
   adminEditable,
   webSizeBudgets,

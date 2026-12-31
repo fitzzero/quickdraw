@@ -3143,6 +3143,88 @@ export function showRows(live: LiveStore, key: keyof typeof contracts, line: HTM
 }
 ```
 
+Who is at the page says `whoIsHere(connection)`. Its `current()` gives
+`{ is, userId, isAdmin, isSlow, isLost }`, and `subscribe(listener)` hears of
+each change. `is` has one word for each thing that a page shows:
+
+| `is`              | What happened                                                                         | The page                                |
+| ----------------- | ------------------------------------------------------------------------------------- | --------------------------------------- |
+| `"connecting"`    | nobody knows yet who is here; `isSlow` once that has lasted 2.5 s (`slowAfterMs`)     | waits, and says so once it's slow       |
+| `"signed in"`     | `userId` is here; `isLost` while the line is gone                                     | shows what is theirs                    |
+| `"signed out"`    | nobody is, or the server ended their session; it stays so through each new connection | shows the sign-in                       |
+| `"too old"`       | the server speaks another protocol than the page's code                               | loads again by itself, once             |
+| `"somebody else"` | another user signed in, in another tab for example                                    | shows nothing of the first one any more |
+
+At `"somebody else"` the page loads again, or calls the app's own
+`onOtherUser(nextUserId)` instead. It never loads again because somebody was
+signed out. When they come back to the page (`focus`, `visibilitychange`), it
+connects once more, since they may have signed in in another tab. The timer
+and the page's events are there only while somebody listens. Make one for each
+connection, and keep it: it remembers whose page this is. `isAdmin` is true
+with an `"Admin"` grant on any service, enough for showing a link; the server
+checks each call.
+
+<!-- example: apps/web/src/components/showDoor.ts#door -->
+
+```ts
+import {
+  type QuickdrawConnection,
+  signInUrl,
+  waysToSignIn,
+  whoIsHere,
+} from "@fitzzero/quickdraw-core/client/core";
+
+const API_URL = "http://localhost:4000";
+
+/** Shows a link for each way to sign in, which comes back to this very page. */
+async function showSignIn(door: HTMLElement): Promise<void> {
+  // asks once more when that fails, and never rejects
+  const ways = await waysToSignIn({ apiUrl: API_URL });
+  if (ways === undefined) {
+    door.textContent = "The server doesn't answer. Load the page again in a moment.";
+    return;
+  }
+  door.replaceChildren(
+    ...ways.oauth.map(({ id, name }) => {
+      const link = document.createElement("a");
+      link.textContent = `Sign in with ${name}`;
+      link.href = signInUrl(id, { apiUrl: API_URL, returnTo: location.href });
+      return link;
+    }),
+  );
+}
+
+/** Opens the page for whoever is here, and shows the door to everybody else. */
+export function showDoor(
+  connection: QuickdrawConnection,
+  door: HTMLElement,
+  open: (userId: string) => void,
+) {
+  const here = whoIsHere(connection);
+  let last: string | undefined;
+  const draw = (): void => {
+    const { is, userId, isSlow, isLost } = here.current();
+    document.body.classList.toggle("is-lost", isLost);
+    door.hidden = is === "signed in";
+    if (is === "connecting") {
+      door.textContent = isSlow ? "Still connecting…" : "";
+    }
+    if (is === last) {
+      return;
+    }
+    last = is;
+    if (userId !== undefined) {
+      open(userId);
+    } else if (is === "signed out") {
+      void showSignIn(door);
+    }
+  };
+  const stop = here.subscribe(draw);
+  draw();
+  return stop;
+}
+```
+
 A room takes four functions. `holdJoin` runs the joining method on every
 connection and shows what `useJoin` returns; `release()` ends the re-joins,
 and the socket stays in the room until a method leaves it. `channelOf` sends
@@ -4972,16 +5054,16 @@ The routes, under `basePath` (default `/auth`). Each POST needs
 failure answers `{ error: <code>, message }` with the code's HTTP status, and
 nothing is cached:
 
-| Route                                  | Answer                                                                                                                |
-| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| `GET /{provider}/start?returnTo=<url>` | 302 to the provider                                                                                                   |
-| `GET /{provider}/callback`             | 302 to `{origin}{successPath}` with the session cookie, or to `{origin}{errorPath}?error=state`, `denied` or `failed` |
-| `POST /guest`                          | `createUser(body)`, then `{ userId, name? }` with the session cookie (and `token` with `guest({ token: true })`)      |
-| `GET /providers`                       | `{ providers: [{ id, name, kind }] }`: the sign-ins served now (`routes.providers()` on the server)                   |
-| `GET /me`                              | `{ userId }`, or 401; 403 for a cookie from a page `allowedOrigins` does not list                                     |
-| `POST /logout`                         | 204: revokes the session, clears the cookie                                                                           |
-| `POST /logout-all`                     | 204: revokes every session of the user; 401 without a live session                                                    |
-| `/mock/provider/*`                     | the mock provider's own endpoints, while `isMockOAuthEnabled()`                                                       |
+| Route                                  | Answer                                                                                                                                                      |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /{provider}/start?returnTo=<url>` | 302 to the provider                                                                                                                                         |
+| `GET /{provider}/callback`             | 302 to the page of `returnTo`, or to `{origin}{successPath}`, with the session cookie; a failure to `{origin}{errorPath}?error=state`, `denied` or `failed` |
+| `POST /guest`                          | `createUser(body)`, then `{ userId, name? }` with the session cookie (and `token` with `guest({ token: true })`)                                            |
+| `GET /providers`                       | `{ providers: [{ id, name, kind }] }`: the sign-ins served now (`routes.providers()` on the server)                                                         |
+| `GET /me`                              | `{ userId }`, or 401; 403 for a cookie from a page `allowedOrigins` does not list                                                                           |
+| `POST /logout`                         | 204: revokes the session, clears the cookie                                                                                                                 |
+| `POST /logout-all`                     | 204: revokes every session of the user; 401 without a live session                                                                                          |
+| `/mock/provider/*`                     | the mock provider's own endpoints, while `isMockOAuthEnabled()`                                                                                             |
 
 - The OAuth state is 256 random bits, sent to the provider and kept in a
   10-minute HttpOnly, SameSite=Lax cookie (`__Host-qd_oauth` on `/` over a
@@ -4997,12 +5079,19 @@ nothing is cached:
   happens, and accepts only that state, for that provider, within its 10
   minutes, once (each redeemed state is remembered by the process), so a
   sign-in cannot be finished in another browser or replayed.
-- `returnTo` is an origin or a URL on one; only its origin is kept, and only
-  when `allowedOrigins` lists it (exact origins, or patterns anchored with
-  `^` and `$`; nothing is read from the environment, and localhost or
-  Codespaces origins are allowed only when listed). It is checked before it
+- `returnTo` is the page to come back to, `location.href` for example: its
+  path, query and hash are kept in the signed state cookie. An origin alone
+  (`location.origin`, without a `/` after it) lands on `successPath`, and so
+  does a page of more than 2,048 characters, which the cookie has no room
+  for. Its origin has to be one that `allowedOrigins` lists (exact origins, or
+  patterns anchored with `^` and `$`; nothing is read from the environment,
+  and localhost or Codespaces origins are allowed only when listed). Whatever
+  could lead elsewhere is refused with 422: a path alone, another scheme than
+  `http:` and `https:`, a user name in front of the host, a path that begins
+  with `//` or has a `\`, a control character. All of it is checked before it
   is stored and again before the redirect. Without `returnTo` the sign-in
-  returns to the first exact origin listed.
+  lands on `successPath` of the first exact origin listed. A sign-in that
+  fails lands on `errorPath`, never on the page.
 - The session cookie holds a JWT naming the user and the session (`sid`).
   It is HttpOnly and SameSite=Lax, Secure in production or over HTTPS, and
   lasts `cookie.maxAgeMs` (7 days), as do the JWT and the stored session.
@@ -5214,8 +5303,12 @@ From the browser, `./client` speaks to these routes: `authProviders({
 apiUrl })` lists the sign-ins the API serves (`GET /providers`: a provider
 `google.optional` built nothing for is not in it, nor the mock where it is
 off), so a login page shows only those, whatever the web app was built
-with; `signInUrl(provider, { apiUrl, returnTo })` is the start route's URL
-(to navigate to; `returnTo` defaults to the current page's origin), and
+with. `waysToSignIn({ apiUrl })` asks the same with a time limit (8 s) and
+one more try, sorts the answer into `{ all, oauth, hasDemo, hasGuest }`, and
+gives `undefined` instead of a rejection when no answer came.
+`signInUrl(provider, { apiUrl, returnTo })` is the start route's URL to
+navigate to: with `returnTo: location.href` somebody comes back to the page
+they were on, and by default they land on `successPath`.
 `signOut()` and `signOutEverywhere()` post to `logout` and `logout-all`. Each POST sends the
 session cookie (`credentials: "include"`, so the API's CORS must allow the
 web app's origin with credentials) with `Content-Type: application/json`,
@@ -6320,27 +6413,27 @@ bunx @fitzzero/quickdraw-codemod v5 .
 
 ## Package exports
 
-| Export              | Holds                                                                                                                                                                                                                                                                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                                  |
-| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                                    |
-| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                                       |
-| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), people in the app's own tables (`upsertOAuthUser`, `prismaSessions`, `createGrantsLoader`, `withFreeName`), `issueSession`, `liveSession`, JWT, cookie and origin helpers |
-| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                                         |
-| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                          |
-| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                                 |
-| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                            |
-| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                          |
-| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                                      |
-| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`           |
-| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`, `safeImageUrl`                                                                                                                                                                                                                            |
-| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                             |
-| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                                                                                |
-| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                                     |
-| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                            |
-| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                          |
-| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                           |
-| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                           |
+| Export              | Holds                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                                                                            |
+| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                                                                              |
+| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                                                                                 |
+| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), people in the app's own tables (`upsertOAuthUser`, `prismaSessions`, `createGrantsLoader`, `withFreeName`), `issueSession`, `liveSession`, JWT, cookie and origin helpers                                           |
+| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                                                                                   |
+| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                                                                    |
+| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                                                                           |
+| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                                                                      |
+| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                                                                    |
+| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                                                                                |
+| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, `whoIsHere`, auth helpers (`waysToSignIn`, `signInUrl` and more), peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils` |
+| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`, `safeImageUrl`                                                                                                                                                                                                                                                                      |
+| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                                                                       |
+| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                                                                                                                          |
+| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                                                                               |
+| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                                                                      |
+| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                                                                    |
+| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                                                                     |
+| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                                                                     |
 
 [Clients](docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.
