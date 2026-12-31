@@ -203,6 +203,88 @@ describe("a contract in a page", () => {
     expect(Object.keys(made.methods.one ?? {})).toEqual(["input", "output", "kind"]);
   });
 
+  it.each<[string, (from: typeof browser) => object]>([
+    [
+      "a copy of an admin method",
+      ({ admin: kit, query: read }) =>
+        read({ ...kit.contract({ entity: row, editable: [] }).adminList, describe: "Lists." }),
+    ],
+    [
+      "a copy of the search",
+      ({ search: kit, query: read }) =>
+        read({ ...kit.contract({ entity: row, fields: ["title"] }).search, describe: "Finds." }),
+    ],
+    [
+      "a mutation out of a query",
+      ({ mutation: write }) =>
+        write({ input: row, output: "entity", watch: "service", describe: "Writes." } as never),
+    ],
+    [
+      "a query",
+      ({ query: read }) =>
+        read({ input: row, output: "entity", watch: "service", describe: "Reads." }),
+    ],
+  ])("has the same members as the whole contract: %s", (_what, make) => {
+    const [ofPage, ofRoot] = [make(browser), make(root as unknown as typeof browser)];
+    expect(Object.keys(ofPage).sort()).toEqual(Object.keys(ofRoot).sort());
+  });
+
+  it("reads the options of a class, too, whose getters stand on its prototype", () => {
+    /** What `new Definition()` is, when the class has `getters`. */
+    const instanceOf = (getters: object): never => Object.create(getters) as never;
+    const reads = instanceOf({
+      get input() {
+        return row;
+      },
+      get output() {
+        return "entity";
+      },
+      get watch() {
+        return "service";
+      },
+      get describe() {
+        return "Reads one.";
+      },
+    });
+    const options = instanceOf({
+      get entity() {
+        return row;
+      },
+      get list() {
+        return { item: card };
+      },
+    });
+    const make = (from: typeof browser): ContractFacts =>
+      from.defineContract(
+        "rowService",
+        instanceOf({
+          get entity() {
+            return row;
+          },
+          get projections() {
+            return { card };
+          },
+          get methods() {
+            return {
+              read: from.query(reads),
+              write: from.mutation(reads),
+              ...from.crud.contract(options),
+            };
+          },
+          get collections() {
+            return { board: { scope: "title", item: "card", order: [["id", "asc"]] } };
+          },
+        }),
+      );
+    const [ofPage, ofRoot] = [make(browser), make(root as unknown as typeof browser)];
+    expect(factsOf(ofPage)).toEqual(factsOf(ofRoot));
+    expect(factsOf(ofPage)).toMatchObject({
+      methods: { read: { output: "entity", watch: "service" }, list: {} },
+      collections: { board: { item: "card" } },
+    });
+    expect(ofPage.methods.read).toMatchObject({ input: row, describe: "Reads one." });
+  });
+
   it("keeps an app's own schemas, and brings none for a kit", () => {
     const { rename } = { rename: mutation({ input: row, output: "entity" }) };
     expect(rename.input).toBe(row);

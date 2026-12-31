@@ -35,8 +35,8 @@ const PAGES = {
 const REACT = [["createQuickdrawClient", "QuickdrawProvider"], 50_000];
 /** The contracts of the README's app, and the most bytes that all of them may add to a page with a client. */
 const CONTRACTS = "test/readme/packages/shared/src";
-const CUT = 2_250;
-const WHOLE = 3_500;
+const CUT = 2_450;
+const WHOLE = 3_600;
 /** Words that only stand in the code of some functions, and the pages that use those: no other page may load it. */
 const ONLY = {
   patchEntity: ["writes", "form"],

@@ -230,18 +230,25 @@ the schemas of zod and the options that only a server reads. In a page
 `describe`, `access` and `requires`, a channel's or an event's `payload` and a
 stream's `item` are `undefined`, and `fields` is empty, though their types say
 otherwise. (A channel or a stream that a player hosts keeps its `requires` or
-`access`.) Numbers such as `limit` and `ratePerSecond` stay, and so do
+`access`, also when a copy in the same file adds `serve: "host"`. The plugin
+reads one file at a time, so write such a copy beside its contract.) Numbers such as `limit` and `ratePerSecond` stay, and so do
 functions, constants and whatever the plugin doesn't know. A module elsewhere that makes a contract stays
 whole, and the build names it. So does one that takes quickdraw-core with
 `import * as`. What Vite builds for a server keeps the whole contract, and so
 does a test in Vitest.
+
+A `.tsx` or `.jsx` file in the folder is cut when it makes a contract, and stays
+whole when it makes none, such as a form. With esbuild a file that has both a
+contract and JSX stays whole, and the build names it.
 
 In that build no schema of the folder works in a page. Whoever asks one gets an
 error, and the console has the same sentence, also when somebody catches the
 error: "Contract schemas are not sent to the browser; check browser values with
 a plain guard instead." Some questions still get a wrong answer, such as
 `task.shape[key] !== undefined`, which is true for every key. (With `in`
-it throws.)
+it throws.) A schema is a function there, so a form that takes a function for a
+check of its own (`typeof rule === "function" ? rule(value) : …`) finds every
+value valid. The server still checks it.
 
 - A form writes a plain check, or takes its schema from a file outside the
   folder.

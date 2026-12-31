@@ -6,6 +6,20 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **`forPages` cuts a contract in a `.tsx` or `.jsx` file of its folder, too.** Such a
+  file went to the page whole, and the build said that it was outside of the folder. Now
+  asking one of its schemas in a page throws, as for every other file there. A file
+  that makes no contract, such as a form, stays whole. With esbuild so does a contract
+  beside JSX, and the build says why. The build also names a contract outside of the
+  folder when its `defineContract` comes from a file of the app's own. (note: none, the
+  build has named each such `.tsx` file until now)
+- **`query({ ...kit.adminList, describe })` is a plain query in a page, too,** as it is
+  on the server and in a test. A page alone kept the mark of the admin or the search
+  kit. `{ ...kit.adminList, describe }` without `query` stays the kit's method
+  everywhere. (note: none, the server has taken the copy for a plain query all along)
+
 ### Added
 
 - **An app's checks on GitHub come with the package.** An app calls
@@ -30,6 +44,17 @@ places of that change in an app, or makes the edit.
   the subscribe, and the server went on sending what nobody showed until the socket
   closed. Now the client never sends that subscribe. It still sends the unsubscribe
   at once for anything it has subscribed on the current socket.
+- **Rare contracts in a page say what the whole contract says.** Each of these was wrong
+  only in a page. With `forPages`: a list that an app's own function fills with its
+  contracts could be empty (`export const task = add(defineContract(…))`). A channel or
+  a stream lost its room when a copy in the same file added `serve: "host"`.
+  `task.brand()` and `task.shape.owner` gave another schema each time, so found items
+  didn't change live. A minified file with a web address before its contract ended the
+  build. In every app: a definition whose options are getters of a class lost them, and
+  `Object.freeze` on one missing schema broke the error that the others give.
+- **The upgrade note `page-asks-a-kit` finds more places:**
+  `const { update } = task.methods`, `const methods = task.methods`, and loops over
+  `Object.values(task.methods)` and `Object.entries(task.methods)`.
 
 ## [5.7.1] - 2026-12-31
 

@@ -33,7 +33,8 @@ export interface EsbuildBuild {
     transform(
       text: string,
       options: {
-        readonly loader: "ts";
+        readonly loader: "ts" | "tsx" | "jsx";
+        readonly jsx?: "preserve";
         readonly target: string;
         readonly sourcemap: "inline";
         readonly sourcefile: string;
