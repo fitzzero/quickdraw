@@ -121,6 +121,17 @@ export function useHello(connection: QuickdrawConnection): HelloFrame | null {
   );
 }
 
+/** The user's service-wide grants, `null` before the hello on the current credentials; none on a server. */
+export function useServiceAccess(
+  connection: QuickdrawConnection,
+): ConnectionState["serviceAccess"] {
+  return useSyncExternalStore(
+    connection.subscribe,
+    () => connection.getState().serviceAccess,
+    () => serverStateOf(connection).serviceAccess,
+  );
+}
+
 /**
  * True while new credentials await their hello on a cache loaded under the
  * last ones (`session.ts`): a hook then shows nothing of what is cached.

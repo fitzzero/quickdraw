@@ -98,9 +98,7 @@ export type {
   EntityMembers,
   LiveMembers,
   MethodMember,
-  MutationCallOptions,
   MutationMember,
-  QueryCallOptions,
   QueryMember,
   QuickdrawClient,
   QuickdrawInvalidate,
@@ -144,18 +142,14 @@ export type {
 export {
   useAdminServices,
   type AdminKeysOf,
-  type AdminServiceInfo,
   type UseAdminServicesOptions,
   type UseAdminServicesResult,
 } from "./admin";
 export {
   adminOf,
-  type AdminListRequest,
   type AdminMutationMember,
   type AdminQueryMember,
-  type AdminRow,
   type AdminScreen,
-  type AdminWriteData,
 } from "./adminScreen";
 export type { MethodMutationOptions, MethodQueryOptions } from "./hooks";
 export {

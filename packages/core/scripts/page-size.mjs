@@ -2,7 +2,7 @@
 //
 //   node packages/core/scripts/page-size.mjs
 //
-// It bundles eleven small pages with esbuild, as an app would: ten of one app, each with other functions of
+// It bundles thirteen small pages with esbuild, as an app would: ten of one app and two of another, each with other functions of
 // `./client/core`, and the React client. It adds up what each page loads before it runs, compressed with gzip, and fails
 // when one is over its limit. Then it adds all contracts of the README's app to a page, which have every kit: once as
 // `forPages` cuts them, and once in an app that does nothing about them, without zod. A limit is a little above what the page needs today: whoever goes over it looks at what came
@@ -32,6 +32,11 @@ const PAGES = {
   host: [["defineHost", "hostOf", "onHostChange", "createPeerLink"], 46_500],
   door: [["signInUrl", "authProviders", "signOut"], 36_000],
 };
+/** The pages of another app: a page's bytes also depend on what the app's other pages share with it. */
+const OFFICE = {
+  finds: [["holdSearch"], 40_500],
+  admin: [["holdAdminServices", "adminScreenOf"], 40_500],
+};
 const REACT = [["createQuickdrawClient", "QuickdrawProvider"], 50_000];
 /** The contracts of the README's app, and the most bytes that all of them may add to a page with a client. */
 const CONTRACTS = "test/readme/packages/shared/src";
@@ -43,6 +48,8 @@ const ONLY = {
   "Not a number": ["form"],
   RTCPeerConnection: ["host"],
   "holdQuery:": ["asks"],
+  "holdSearch:": ["finds"],
+  "which an admin screen reads": ["admin"],
 };
 
 const gzipped = (contents) => gzipSync(contents, { level: 9 }).length;
@@ -131,10 +138,14 @@ async function load(pages, entry) {
 
 rmSync(pagesDir, { recursive: true, force: true });
 mkdirSync(pagesDir, { recursive: true });
-const made = [...(await load(PAGES, "client/core")), ...(await load({ react: REACT }, "client"))];
+const made = [
+  ...(await load(PAGES, "client/core")),
+  ...(await load(OFFICE, "client/core")),
+  ...(await load({ react: REACT }, "client")),
+];
 const problems = [];
 for (const { name, bytes, text } of made) {
-  const [, limit] = name === "react" ? REACT : PAGES[name];
+  const [, limit] = name === "react" ? REACT : { ...PAGES, ...OFFICE }[name];
   console.log(`${name.padEnd(8)}${String(bytes).padStart(8)} bytes of ${limit}`);
   if (bytes > limit) {
     problems.push(`${name} is ${bytes - limit} bytes over its limit`);
