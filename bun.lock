@@ -222,6 +222,7 @@
       "name": "@fitzzero/quickdraw-lint",
       "version": "5.7.1",
       "bin": {
+        "quickdraw-audit": "./bin/quickdraw-audit.mjs",
         "quickdraw-lint": "./bin/quickdraw-lint.mjs",
       },
       "devDependencies": {

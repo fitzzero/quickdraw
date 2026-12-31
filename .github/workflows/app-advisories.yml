@@ -1,0 +1,85 @@
+name: An app's advisories
+
+# The open advisories of an app's dependencies, every day. A pull request answers only for
+# the advisories that it adds (app-ci.yml), so the ones that are published for a dependency
+# that is already there show up here: the run fails, and one issue lists them until they
+# are gone. An app calls it from a small workflow of its own; docs/releasing.md and the
+# quickdraw-upgrade skill have that caller.
+#
+# THE JOB CAN WRITE ISSUES, SO IT RUNS NO CODE OF THE APP OR OF ITS PACKAGES. Nothing is
+# installed: the audit reads bun.lock and package.json alone, and only the step after it
+# has the token. No secret gets in here. packages/skills/test/app-ci.test.mjs holds the
+# file to that.
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: The branch whose dependencies are audited
+        type: string
+        default: dev
+      title:
+        description: The title of the issue. An open one of that title, by a workflow, is the one that is kept
+        type: string
+        default: Open dependency advisories
+
+# One run at a time, so that two don't open an issue each. (The group is the app's own.)
+concurrency:
+  group: app-advisories-${{ inputs.base }}
+  cancel-in-progress: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - name: Audit the dependencies
+        id: audit
+        env:
+          REPORT: ${{ runner.temp }}/report.md
+        run: |
+          status=0
+          node workflow/packages/lint/bin/quickdraw-audit.mjs --dir app --markdown > "$REPORT" || status=$?
+          cat "$REPORT"
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the issue up to date
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BASE: ${{ inputs.base }}
+          TITLE: ${{ inputs.title }}
+          STATUS: ${{ steps.audit.outputs.status }}
+          REPORT: ${{ runner.temp }}/report.md
+        run: bash workflow/scripts/app-advisories.sh "$STATUS" "$REPORT"

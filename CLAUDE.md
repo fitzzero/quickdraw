@@ -34,7 +34,9 @@ packages/
 │   └── test/        # e2e suite (test/e2e, fixture app test/fixtures/app.ts),
 │                    #   PGlite test schema (test/prisma), README examples (test/readme)
 ├── lint/        # @fitzzero/quickdraw-lint — oxlint plugin (plugin/, .mjs shipped
-│                #   verbatim), oxlint.base.jsonc + oxlint.template.jsonc, `quickdraw-lint`
+│                #   verbatim), oxlint.base.jsonc + oxlint.template.jsonc, `quickdraw-lint`,
+│                #   and `quickdraw-audit`, the dependency audit (`auditIgnore` in an app's
+│                #   root package.json)
 ├── skills/      # @fitzzero/quickdraw-skills — agent rules (rules/*.md), skills
 │                #   (skills/*/SKILL.md), hooks (hooks/*.mjs) and the
 │                #   `quickdraw-skills link` bin (bin/cli.mjs)
@@ -186,6 +188,14 @@ list with the base (`docs/releasing.md`, "Trying a change on the template").
 `packages/skills/test/upgrade-app.test.mjs` holds the file to its rule: a job that runs
 code of packages can't write, and one that writes runs none
 (`docs/releasing.md`, "From a release to the apps").
+
+`.github/workflows/app-ci.yml` (an app's whole CI) and `app-advisories.yml` (its daily
+look for advisories) are no part of this CI either: apps call them at `@main`, the
+template at `@dev`. Their scripts are `scripts/app-ci.mjs`, `scripts/app-advisories.sh`
+and `quickdraw-audit`, and `packages/skills/test/app-ci*.test.mjs` test them and hold
+both files to their rules: every job of the first only reads, and the second, which
+writes issues, installs nothing. Their job names are in apps' branch protection, so
+don't rename one (`docs/releasing.md`, "An app's own checks").
 
 ## Linting
 

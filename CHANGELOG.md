@@ -6,6 +6,21 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Added
+
+- **An app's checks on GitHub come with the package.** An app calls
+  `.github/workflows/app-ci.yml` of this repository from a `ci.yml` of twelve lines and
+  gets the template's whole CI: a scan for secrets, the dependency audit, migrations,
+  lint, types, build, Docker images, the Cloudflare Worker, tests and browser tests. It
+  finds out by itself which of them the app has a use for. `app-advisories.yml` looks for
+  security advisories every day and keeps one issue with what is open. Nothing happens in
+  an app that doesn't call them. The `quickdraw-upgrade` skill says how, and which names
+  the checks get.
+- **`quickdraw-audit` in `@fitzzero/quickdraw-lint`** fails on the open advisories of an
+  app's dependencies, or with `--new-since <ref>` on those that a change adds. An app
+  ignores one under `auditIgnore` in its root `package.json`, where every entry says
+  which copy it means, why it doesn't reach the app and when it comes out.
+
 ### Fixed
 
 - **A page that lets go of something it has only just asked for leaves no
