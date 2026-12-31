@@ -7,21 +7,15 @@
 // a test have the very sign-in that the server has.
 
 import type { Logger } from "../../contract/logger";
+import { verifiedAddress } from "../auth/addresses";
 import { listDemoUsers, prismaDevCredentials } from "../auth/devUsers";
 import { createGrantsLoader } from "../auth/grants";
 import { prismaSessions } from "../auth/prismaSessions";
-import type { SessionTable, SignInDatabase, USER, UserTable } from "../auth/tables";
 import { upsertOAuthUser } from "../auth/users";
 import { signInOver, type AnyDefined, type AppDatabase } from "./app";
 import { Refusal } from "./refusal";
 import type { GivenSignIn, SignIn } from "./signIn";
-import { tableProblems, type ManagedPart } from "./signInTables";
-
-/** A database with the tables of a sign-in, once `tableProblems` has nothing to say about it. */
-interface SignInTables {
-  readonly db: SignInDatabase;
-  readonly prisma: { readonly user: UserTable<keyof typeof USER>; readonly session: SessionTable };
-}
+import { tableProblems, type ManagedPart, type SignInTables } from "./signInTables";
 
 /** What an app said of its sign-in that can't be meant. Its types refuse it too. */
 function contradictions({ grants, grantsIn, onLogin, onNewUser }: GivenSignIn): string[] {
@@ -52,7 +46,14 @@ function onlyAllowed(
 ): SignIn["onLogin"] {
   return async (profile, provider) => {
     // Whoever is let in by an address must have it, and not only have typed it in
-    const known = profile.emailVerified === true ? profile : { ...profile, email: null };
+    const email = verifiedAddress(profile);
+    // A copy: nothing that `allow` does to it changes who signs in
+    const known = {
+      ...profile,
+      tokens: { ...profile.tokens },
+      email,
+      emailVerified: email !== null,
+    };
     const isAllowed: unknown = await allow(known, provider);
     return isAllowed === true ? await onLogin(profile, provider) : null;
   };

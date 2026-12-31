@@ -247,6 +247,21 @@ describe("a sign-in that the app leaves to quickdraw", () => {
     defineApp(over, { ...lacksVerified, signIn: { with: ["google"] } });
     defineApp(over, { ...lacksVerified, signIn: { with: ["google"], grants } });
 
+    // `name String`: Prisma's `create` takes no null for it
+    type Named = Omit<Client["user"], "create"> & {
+      create<Args extends { data: { email: string; name: string } }>(
+        args: Args,
+      ): Promise<{ id: string }>;
+    };
+    const named = tables as unknown as Omit<Over<Client>, "db"> & {
+      readonly db: Omit<Tracked<Client>, "user"> & { readonly user: Named };
+    };
+    const nameful = initQuickdraw<{ db: typeof named.db }>();
+    const lacksNull = { name: "acme", database: named, services: [] };
+    // @ts-expect-error -- `onLogin`: whom nobody knows a name of couldn't be stored
+    defineApp(nameful, { ...lacksNull, signIn: { with: ["google"] } });
+    defineApp(nameful, { ...lacksNull, signIn: { with: ["google"], onLogin } });
+
     const plain = { db: tables.db, close: tables.close };
     // @ts-expect-error -- `sessions` and `grants`: they are written past the tracked client
     defineApp(over, { ...base, database: plain, signIn: { with: ["google"] } });

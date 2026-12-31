@@ -105,6 +105,30 @@ describe("ADMIN_EMAILS", () => {
     ]);
   });
 
+  it("finds somebody whose row has the address in other letters, once it's verified", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
+    // As the app stored it before it asked who had verified it
+    const { id } = await at.h().prisma.user.create({
+      data: {
+        email: "Boss@Example.com",
+        accounts: { create: { provider: "google", providerAccountId: "google-boss" } },
+      },
+    });
+    expect(await grantsOf(id)).toEqual(DEFAULTS);
+    await at.signIn(profileOf("google-boss", "Boss@Example.com", true), "google");
+    expect(await grantsOf(id)).toEqual(EVERYTHING);
+  });
+
+  it("takes no address for another one that only looks the same", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "kate@example.com");
+    // `toLowerCase` makes a `k` of the Kelvin sign
+    const kelvin = await userWith("\u{212A}ate@example.com", undefined, true);
+    expect(await grantsOf(kelvin)).toEqual(DEFAULTS);
+    expect(await grantsOf(await userWith(" Kate@example.com", undefined, true))).toEqual(
+      EVERYTHING,
+    );
+  });
+
   it("writes the row once, and once more for a service that the app got since", async () => {
     vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
     const boss = await userWith("boss@example.com", undefined, true);

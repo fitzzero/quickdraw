@@ -61,8 +61,9 @@ interface SignInParts {
    * `?error=denied`. Without it, everybody may who has an account there.
    *
    * `profile.email` is `null` unless the provider has verified it, since
-   * anybody can type in somebody else's. A guest has no profile, and isn't
-   * asked about. Whoever is signed in already stays so.
+   * anybody can type in somebody else's. It's in small letters, as it's stored.
+   * A guest has no profile, and isn't asked about. Whoever is signed in already
+   * stays so.
    *
    * @example
    * allow: ({ email }) => email?.endsWith("@example.com") ?? false,

@@ -138,17 +138,40 @@ describe.skipIf(server === undefined)("sign-ins at once on PostgreSQL (QD_PG_URL
     }
   });
 
-  it("lead to somebody who was invited from all their providers", async () => {
-    const { id } = await prisma.user.create({ data: { email: "alex@example.com" } });
+  /** Alex as each provider has them: whoever typed the address in did it their own way. */
+  const SPELLED: Readonly<Record<string, Profile>> = {
+    google: ALEX,
+    discord: { ...ALEX, email: "Alex@Example.com" },
+    github: { ...ALEX, email: "ALEX@example.com " },
+  };
+
+  it("make one user of somebody new whose providers spell the address in three ways", async () => {
     const providers = ["google", "discord", "github", "google", "discord", "github"];
-    expect(await Promise.all(providers.map((name) => signIn(ALEX, name)))).toEqual(
-      providers.map(() => id),
-    );
-    expect(await prisma.user.findMany({ select: { id: true, emailVerified: true } })).toEqual([
-      { id, emailVerified: true },
-    ]);
-    expect(await prisma.account.count()).toBe(3);
+    for (const round of [1, 2, 3, 4, 5]) {
+      await database.reset();
+      const ids = await Promise.all(providers.map((name) => signIn(SPELLED[name] ?? ALEX, name)));
+      expect(new Set(ids).size, `round ${round}`).toBe(1);
+      expect(await prisma.user.findMany({ select: { email: true } })).toEqual([
+        { email: "alex@example.com" },
+      ]);
+      expect(await prisma.account.count(), `round ${round}`).toBe(3);
+    }
   });
+
+  it.each(["alex@example.com", "Alex@Example.COM"])(
+    "lead to somebody who was invited as %s from all their providers",
+    async (email) => {
+      const { id } = await prisma.user.create({ data: { email } });
+      const providers = ["google", "discord", "github", "google", "discord", "github"];
+      const ids = await Promise.all(providers.map((name) => signIn(SPELLED[name] ?? ALEX, name)));
+      expect(ids).toEqual(providers.map(() => id));
+      const stored = { id: true, email: true, emailVerified: true };
+      expect(await prisma.user.findMany({ select: stored })).toEqual([
+        { id, email: "alex@example.com", emailVerified: true },
+      ]);
+      expect(await prisma.account.count()).toBe(3);
+    },
+  );
 
   it("never give one address to two, whoever verifies it first", async () => {
     for (const round of [1, 2, 3, 4, 5]) {

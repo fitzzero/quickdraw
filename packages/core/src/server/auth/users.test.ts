@@ -6,6 +6,7 @@
 
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withSchemaText } from "../../prisma/__tests__/withSchemaText";
 import { decrypt, isEncrypted } from "../utils/encryption";
 import { people, profileOf, type Profile } from "./__tests__/people";
 import { upsertOAuthUser } from "./users";
@@ -68,7 +69,7 @@ describe("an address that nobody has verified", () => {
 
 describe("a provider that calls an address verified and has none", () => {
   it("has verified nothing, at the first sign-in and at each one after it", async () => {
-    for (const [index, email] of [undefined, null, "", { not: "" }].entries()) {
+    for (const [index, email] of [undefined, null, "", "  ", "\n", { not: "" }].entries()) {
       const nobodys = profileOf(`none-${index}`, email as string | null, true);
       const first = await at.signedIn(nobodys, "custom");
       expect(first).toMatchObject({ email: `none-${index}@custom.local`, emailVerified: false });
@@ -144,6 +145,166 @@ describe("a verified address", () => {
     const profile = profileOf("google-ivy", "invited@example.com", true);
     await expect(upsertOAuthUser(broken, profile, "google")).rejects.toThrow("the line broke");
     expect(await at.person(id)).toMatchObject({ emailVerified: false, providers: [] });
+  });
+});
+
+describe("the spelling of an address", () => {
+  const atGoogle = { provider: "google", providerAccountId: "google-ada" };
+  const atDiscord = { provider: "discord", providerAccountId: "discord-mallory" };
+
+  /** A row as an app may have it: from its seed, or from a time when an address was stored as it came. */
+  async function stored(
+    email: string,
+    more: { readonly account?: typeof atGoogle; readonly emailVerified?: boolean } = {},
+  ): Promise<string> {
+    const { account, emailVerified } = more;
+    const accounts = account && { create: account };
+    const { id } = await at.h().prisma.user.create({ data: { email, emailVerified, accounts } });
+    return id;
+  }
+
+  it("is one for everybody: small letters, and no spaces around it", async () => {
+    const first = await at.signedIn(profileOf("google-ada", " Ada@Example.COM\n", true), "google");
+    expect(first).toMatchObject({ email: "ada@example.com", emailVerified: true });
+    const second = await at.signedIn(profileOf("github-ada", "ADA@example.com", true), "github");
+    expect(second).toEqual({ ...first, providers: ["github", "google"] });
+  });
+
+  it("leads to somebody who was invited by another one", async () => {
+    const id = await stored("Ivy@Example.com");
+    const ivy = await at.signedIn(profileOf("google-ivy", "ivy@example.com", true), "google");
+    expect(ivy).toMatchObject({ id, email: "ivy@example.com", emailVerified: true });
+    expect(await at.counts()).toMatchObject({ users: 1, accounts: 1 });
+  });
+
+  it("is left as it is in a row that a provider has verified already", async () => {
+    const id = await stored("Ada@Example.com", { emailVerified: true, account: atGoogle });
+    for (const provider of ["google", "github"]) {
+      const profile = profileOf(`${provider}-ada`, "ada@example.com", true);
+      const told = await at.signInTold(profile, provider);
+      expect(told.id).toBe(id);
+      expect(told.writes.filter(({ model }) => model === "user")).toEqual([]);
+    }
+    expect((await at.person(id)).email).toBe("Ada@Example.com");
+  });
+
+  it("gets no squatter the owner, whichever they typed in (PRE-HIJACK)", async () => {
+    const id = await stored("Victim@Example.com", { account: atDiscord });
+    const before = await at.person(id);
+    const victim = profileOf("google-victim", "victim@example.com", true);
+    expect(await at.signInTold(victim, "google")).toEqual({ id: null, writes: [] });
+    expect(await at.person(id)).toEqual(before);
+    expect(await at.counts()).toMatchObject({ users: 1, accounts: 1 });
+  });
+
+  it("is mended in the row of somebody we know, once their provider verifies it", async () => {
+    const id = await stored("Boss@Example.com", { account: atGoogle });
+    const boss = await at.signedIn(profileOf("google-ada", "boss@example.com", true), "google");
+    expect(boss).toMatchObject({ id, email: "boss@example.com", emailVerified: true });
+  });
+
+  it("stays in their row when another user has the address too, and counts as verified", async () => {
+    // Two spellings were two users once
+    const theirs = await stored("Boss@Example.com", { account: atGoogle });
+    const other = await stored("boss@example.com");
+    const boss = await at.signedIn(profileOf("google-ada", "BOSS@example.com", true), "google");
+    expect(boss).toMatchObject({ id: theirs, email: "Boss@Example.com", emailVerified: true });
+    expect(await at.person(other)).toMatchObject({ emailVerified: false, providers: [] });
+    // From now on, the address leads to whoever has shown that it's theirs
+    const again = await at.signedIn(profileOf("github-ada", "boss@example.com", true), "github");
+    expect(again).toMatchObject({ id: theirs, providers: ["github", "google"] });
+  });
+
+  it("gives a placeholder no address that another user has, however it's spelled there", async () => {
+    const before = await at.signedIn(profileOf("later", null, false), "discord");
+    const holder = await stored("Later@Example.com");
+    const after = await at.signedIn(profileOf("later", "later@example.com", true), "discord");
+    expect(after).toEqual(before);
+    expect(await at.person(holder)).toMatchObject({ emailVerified: false, providers: [] });
+  });
+
+  it("leads to the row that a provider has verified, when several users have the address", async () => {
+    const rows = [
+      { email: "ada@example.com", account: atDiscord },
+      { email: "Ada@Example.com", account: atGoogle, emailVerified: true },
+      { email: "ADA@example.com" },
+    ];
+    for (const order of [rows, [...rows].reverse()]) {
+      await at.h().database.reset();
+      for (const { email, ...more } of order) {
+        await stored(email, more);
+      }
+      const ada = await at.signedIn(profileOf("github-ada", "ada@example.com", true), "github");
+      expect(ada).toMatchObject({ email: "Ada@Example.com", providers: ["github", "google"] });
+    }
+  });
+
+  it("leads to the row with the one that counts, when nobody has verified any", async () => {
+    for (const order of [
+      ["ADA@example.com", "ada@example.com"],
+      ["ada@example.com", "ADA@example.com"],
+    ]) {
+      await at.h().database.reset();
+      const [first = "", second = ""] = [
+        await stored(order[0] ?? ""),
+        await stored(order[1] ?? ""),
+      ];
+      const ada = await at.signedIn(profileOf("github-ada", "Ada@example.com", true), "github");
+      expect(ada.id).toBe(order[0] === "ada@example.com" ? first : second);
+      expect(ada).toMatchObject({ email: "ada@example.com", emailVerified: true });
+    }
+  });
+
+  it("stands for itself alone: `_` and `%` are no patterns", async () => {
+    // Prisma makes ILIKE of `equals` with `mode: "insensitive"`, where they are
+    const john = await stored("john@example.com");
+    const known = await at.signedIn(profileOf("later", null, false), "discord");
+    for (const [index, email] of ["j_hn@example.com", "%@example.com", "%"].entries()) {
+      const other = await at.signedIn(profileOf(`pattern-${index}`, email, true), "custom");
+      expect(other).toMatchObject({ email, emailVerified: true, providers: ["custom"] });
+      expect([john, known.id]).not.toContain(other.id);
+    }
+    expect(await at.person(john)).toMatchObject({ emailVerified: false, providers: [] });
+    // Nor does one keep a placeholder in its place
+    const free = await at.signedIn(profileOf("later", "jo_n@example.com", true), "discord");
+    expect(free).toMatchObject({ id: known.id, email: "jo_n@example.com", emailVerified: true });
+  });
+
+  it.each([
+    ["postgresql", true],
+    ["cockroachdb", true],
+    ["mysql", false],
+    ["sqlite", false],
+  ])("is looked for in %s as Prisma lets it be", async (provider, isTold) => {
+    // Prisma refuses `mode` where the database's collation says which letters are the same
+    const db = withSchemaText(at.h().db, (text) => text.replace('"postgresql"', `"${provider}"`));
+    const find = vi.spyOn(at.h().prisma.user, "findMany");
+    const [exact, other] = [await stored("ada@example.com"), await stored("Ivy@Example.com")];
+    const idOf = (email: string) =>
+      upsertOAuthUser(db, profileOf(email, email, true), "google", { logger: at.logger() });
+    expect(await idOf("Ada@example.com")).toBe(exact);
+    expect((await idOf("ivy@example.com")) === other).toBe(isTold);
+    find.mockRestore();
+  });
+
+  it("isn't one that only looks the same", async () => {
+    // For PostgreSQL, as for JavaScript, the small letter of the Kelvin sign is a `k`
+    const kate = await stored("kate@example.com");
+    const kelvin = profileOf("kelvin", "\u{212A}ate@example.com", true);
+    const other = await at.signedIn(kelvin, "custom");
+    expect(other).toMatchObject({ email: "\u{212A}ate@example.com", providers: ["custom"] });
+    expect(other.id).not.toBe(kate);
+    const again = await at.signedIn({ ...kelvin, providerAccountId: "other" }, "github");
+    expect(again.id).toBe(other.id);
+    const owner = await at.signedIn(profileOf("google-kate", "Kate@example.com", true), "google");
+    expect(owner).toMatchObject({ id: kate, providers: ["google"] });
+  });
+
+  it("is that of the address alone: two ids at a provider are two people", async () => {
+    const upper = await at.signedIn(profileOf("AbC", null, false), "custom");
+    const lower = await at.signedIn(profileOf("abc", null, false), "custom");
+    expect([upper.email, lower.email]).toEqual(["AbC@custom.local", "abc@custom.local"]);
+    expect(await at.signedIn(profileOf("AbC", null, false), "custom")).toEqual(upper);
   });
 });
 
@@ -406,19 +567,41 @@ describe("what happens to a row while somebody signs in", () => {
   const signInOn = (db: ReturnType<typeof at.h>["db"]) =>
     upsertOAuthUser(db, ivy, "google", { logger: at.logger() });
 
-  it("doesn't make a stranger of somebody whose other sign-in was faster", async () => {
-    const { id } = await at.h().prisma.user.create({ data: { email: "ivy@example.com" } });
-    // Both have read that nobody has verified the address. Then the other one stores its account
+  it.each(["ivy@example.com", "Ivy@Example.com"])(
+    "doesn't make a stranger of %s, whose other sign-in was faster",
+    async (email) => {
+      const { id } = await at.h().prisma.user.create({ data: { email } });
+      // Both have read that nobody has verified the address. Then the other one stores its account
+      const db = interrupted(
+        (call, args) =>
+          call === "account.findFirst" && "userId" in (args as { where: object }).where,
+        () => at.signIn(profileOf("github-ivy", "ivy@example.com", true), "github"),
+      );
+      expect(await signInOn(db)).toBe(id);
+      expect(await at.person(id)).toMatchObject({
+        emailVerified: true,
+        providers: ["github", "google"],
+      });
+      expect(at.logger().at("warn")).toEqual([]);
+    },
+  );
+
+  it("leads nobody to a row that has another address by then, and a verified one", async () => {
+    const accounts = { create: { provider: "discord", providerAccountId: "discord-mallory" } };
+    const { id } = await at
+      .h()
+      .prisma.user.create({ data: { email: "ivy@example.com", accounts } });
+    const own = { email: "mallory@example.com", emailVerified: true };
     const db = interrupted(
       (call, args) => call === "account.findFirst" && "userId" in (args as { where: object }).where,
-      () => at.signIn(profileOf("github-ivy", "ivy@example.com", true), "github"),
+      () => at.h().prisma.user.update({ where: { id }, data: own }),
     );
-    expect(await signInOn(db)).toBe(id);
-    expect(await at.person(id)).toMatchObject({
-      emailVerified: true,
-      providers: ["github", "google"],
-    });
-    expect(at.logger().at("warn")).toEqual([]);
+    expect(await signInOn(db)).toBeNull();
+    expect(await at.person(id)).toMatchObject({ ...own, providers: ["discord"] });
+    // The address is free now, so the next time they are somebody new
+    const again = await at.signedIn(ivy, "google");
+    expect(again).toMatchObject({ email: "ivy@example.com", providers: ["google"] });
+    expect(again.id).not.toBe(id);
   });
 
   it("is found at the third try, when the address was taken first and then the account", async () => {

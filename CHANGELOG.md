@@ -15,10 +15,12 @@ places of that change in an app, or makes the edit.
   for it, and every app copied them. TypeScript asks for `sessions`, `onLogin` or `grants`
   when the schema lacks a table or a column for it, and the server names whatever else is
   missing as it starts. An app that says these parts itself sees no change, and may leave
-  out any one of them. The README's "Who signs in" lists the columns and the rules.
+  out any one of them. `Ada@Example.com` at one provider and `ada@example.com` at another
+  are one person. The README's "Who signs in" lists the columns and the rules.
 - **Who may sign in, and what somebody new starts with.** In `signIn`,
   `allow: ({ email }) => email?.endsWith("@example.com") ?? false` is asked before anything
-  of somebody is stored, and gets only an address that their provider has verified.
+  of somebody is stored, and gets only an address that their provider has verified, in
+  small letters.
   `onNewUser: ({ id }, tx) => tx.list.create(…)` runs in the transaction that makes them.
   `onRevoke(userId, sessionId)` hears of a sign-out once its pages are closed.
 - **The same for a server that is put together by hand,** on `./server/auth`:
@@ -30,8 +32,9 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
-- **A server that refuses to start closes its database first** when it had opened it, so
-  PostgreSQL's log has no connection that broke off. It gives that a second at the most.
+- **A server that refuses to start closes its database first** when it had opened it, and so
+  does `startMcp`. PostgreSQL's log then has no connection that broke off. They give that a
+  second at the most.
 
 ## [5.9.0] - 2026-12-31
 

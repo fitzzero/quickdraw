@@ -10,13 +10,14 @@
 // Nothing here names a relation: an app calls its own as it likes.
 
 // The type that the schema has to give each column. One with a `?` has to hold
-// null, since that's stored when nobody knows the value. Any other may.
+// null, since that's stored when nobody knows the value. Any other may. Whoever
+// only reads a column takes it either way.
 
 export const USER = {
   id: "String",
   email: "String",
   emailVerified: "Boolean",
-  name: "String",
+  name: "String?",
   image: "String?",
   serviceAccess: "Json",
 } as const;
@@ -70,7 +71,7 @@ interface Fillable<Row> {
 export interface NewUser {
   readonly email: string;
   readonly emailVerified: boolean;
-  readonly name: string;
+  readonly name: string | null;
   readonly image: string | null;
 }
 

@@ -1730,7 +1730,9 @@ whose columns the README lists under "Who signs in": give `User` an
 `emailVerified Boolean @default(false)`. An app that keeps people in other
 tables writes its own. `profile` carries `providerAccountId`, `email`,
 `emailVerified`, `name`, `image`, the provider's `tokens` and its `raw`
-answer. Link an existing user by email only when `emailVerified` is true.
+answer. Link an existing user by email only when `emailVerified` is true, and
+compare it without regard to capitals: `{ in: [email], mode: "insensitive" }`, since
+Prisma takes `equals` for a pattern there, where `_` stands for any letter.
 
 **4. Wire it.** One `{ sessions, jwtSecret }` serves the routes, `socketAuth`
 and the app's own REST routes. A provider without credentials in an

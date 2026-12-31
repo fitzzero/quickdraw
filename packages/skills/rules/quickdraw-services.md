@@ -323,8 +323,9 @@ rather than guess:
   row one that nobody can own (`<random>@guest.invalid`). A `User` without
   an `Account` counts as somebody who was invited, so whoever owns the
   address would sign in to the very row that the guest is using.
-- `allow` decides by `profile.email`, which is `null` unless the provider
-  has verified it. Never read the address in `profile.raw` for that.
+- `allow` decides by `profile.email`, which is in small letters, and `null`
+  unless the provider has verified it. Never read the address in
+  `profile.raw` for that.
 - `defineApp` without an `onLogin` does the following by itself, and so
   does `upsertOAuthUser`. An `onLogin(profile, provider)` of the app's
   own has to: it links a sign-in to an existing `User` by
@@ -334,6 +335,11 @@ rather than guess:
   never matches `ADMIN_EMAILS` or any other list that grants by email.
   Otherwise whoever adds a victim's address, unverified, to a provider
   account signs in as the victim.
+- Compare addresses without regard to capitals as
+  `{ in: [email], mode: "insensitive" }`, never as `{ equals: email, mode: "insensitive" }`:
+  Prisma makes a pattern of that (`ILIKE`), where `_` stands for any letter, so
+  `j_hn@example.com` signs in as John. It's the same for any other key that a
+  person can choose.
 - A write that changes a user's `email` (the admin kit's `adminUpdate`,
   through `prepare` or `onWrite`, or the app's own profile method) sets
   `emailVerified: false` in the same write, unless that write verifies the

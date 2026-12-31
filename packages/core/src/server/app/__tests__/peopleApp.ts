@@ -2,9 +2,9 @@
 // `startMcp`, which run it in a process of its own (`APP=people`). With
 // `DATABASE=here` its database is in this very process, and Ada is in it.
 // Without, it is the one of `DATABASE_URL`, where nobody ever answers.
-// `LACKS` is a model that its Prisma schema doesn't have, and `DATABASE_END`
-// how long its end takes. Whatever happens to the database is a line of the
-// log.
+// `LACKS` is a model that its Prisma schema doesn't have, `WITHOUT` a service
+// that no agent gets, and `DATABASE_END` how long the database's end takes.
+// Whatever happens to the database is a line of the log.
 
 import { z } from "zod";
 import { PrismaClient } from "../../../../test/prisma/generated/client";
@@ -67,5 +67,9 @@ export const app = defineApp(qd, {
   },
   services: [aboutService],
   signIn: { with: ["google", "demo"] },
+  // A name that is none is refused as the tools are made, and here it may be one
+  ...(process.env.WITHOUT !== undefined && {
+    mcp: { without: [process.env.WITHOUT as "aboutService"] },
+  }),
   logger,
 });

@@ -18,8 +18,14 @@ import { endAll, exit, readEnvFiles, refuse, takeStdout } from "./ownProcess";
 import { Refusal } from "./problems";
 import { defaultAccessProblem, jwtSecretFromEnv, versionFromEnv } from "./settings";
 
-/** Serves an app's tools on `output`. Resolves with what the end needs, once an agent may ask. */
-async function serve(app: unknown, output: Writable, ends: AbortSignal) {
+/** What has to end with the process, by the name that the log has for it. */
+type Open = Record<string, () => Promise<unknown>>;
+
+/**
+ * Serves an app's tools on `output`. Resolves with what the end needs, once an
+ * agent may ask. `open` gets what it has opened, also when it fails after that.
+ */
+async function serve(app: unknown, output: Writable, ends: AbortSignal, open: Open) {
   const defined = definedBy(app, "startMcp");
   const { qd, definition } = defined;
   const { database, services, mcp } = definition;
@@ -35,6 +41,8 @@ async function serve(app: unknown, output: Writable, ends: AbortSignal) {
 
   // An app without agents never loads it
   const { createMcpRegistry, createMcpStdioServer } = await import("../mcp");
+  // The next line looks at its schema, which opens it
+  open["the database"] = () => database.close();
   const signIn = resolveSignIn(defined, database, logger);
   const dispatcher = qd.createDispatcher({
     ...definition.server,
@@ -68,7 +76,7 @@ async function serve(app: unknown, output: Writable, ends: AbortSignal) {
     output,
     logger,
   });
-  return { closed, database, logger };
+  return { closed, logger };
 }
 
 /**
@@ -99,11 +107,12 @@ export async function startMcp<S extends readonly AnyService[], D>(
   process.stdin.once("end", () => {
     session.abort();
   });
-  const { closed, database, logger } = await load()
-    .then(({ app }) => serve(app, output, session.signal))
-    .catch((error: unknown) => refuse(guardLogger(createServerLogger()), error));
+  const open: Open = {};
+  const { closed, logger } = await load()
+    .then(({ app }) => serve(app, output, session.signal, open))
+    .catch((error: unknown) => refuse(guardLogger(createServerLogger()), error, open));
   await closed;
   session.abort();
-  const isClean = await endAll(logger, { "the database": () => database.close() });
+  const isClean = await endAll(logger, open);
   await exit(isClean ? 0 : 1, output);
 }

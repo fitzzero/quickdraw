@@ -26,9 +26,8 @@ function listed(): Record<string, Record<string, string>> {
 
 describe("the README's table of columns", () => {
   it("has each column that a sign-in reads or writes, with its type", () => {
-    // Quickdraw writes null into neither of these two unless the column holds it: a name that
-    // nobody knows, and grants that nobody was given
-    const orNull = { ...USER, name: "String?", serviceAccess: "Json?" };
-    expect(listed()).toEqual({ User: orNull, Account: ACCOUNT, Session: SESSION });
+    // Quickdraw writes no null into `serviceAccess`, so it may have a default instead
+    const user = { ...USER, serviceAccess: "Json?" };
+    expect(listed()).toEqual({ User: user, Account: ACCOUNT, Session: SESSION });
   });
 });

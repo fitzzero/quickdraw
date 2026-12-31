@@ -239,6 +239,15 @@ async function connect(url: string, auth: Record<string, unknown>): Promise<Clie
 const signOut = (url: string, path: "logout" | "logout-all", session: string) =>
   post(`${url}/auth/${path}`, { cookie: `session=${session}`, headers: { origin: WEB } });
 
+/** What a provider of the app's own hands over, but for the address. */
+const PROFILE = {
+  providerAccountId: "1001",
+  name: "Ada",
+  image: null,
+  tokens: { access_token: "access", token_type: "Bearer" },
+  raw: null,
+};
+
 const ADA = { id: "1001", email: "ada@example.com", isVerified: true, name: "Ada" };
 const EVE = { id: "1002", email: "eve@elsewhere.example.org", isVerified: true, name: "Eve" };
 
@@ -291,6 +300,16 @@ describe("a sign-in that an app leaves to quickdraw", () => {
     expect(await prisma.project.count()).toBe(1);
   });
 
+  it("signs somebody in whose provider has no name for them", async () => {
+    const { url } = await served({ with: ["discord"] });
+    const { name: _name, ...nameless } = ADA;
+    const { lands, session } = await signInAt(url, "discord", nameless);
+    expect(lands).toBe("/auth/callback");
+    expect(await call(url, session, "me")).toMatchObject({ kind: "user" });
+    const stored = await at.h().prisma.user.findMany({ select: { email: true, name: true } });
+    expect(stored).toEqual([{ email: "ada@example.com", name: null }]);
+  });
+
   it("signs nobody in whom it can't give what they start with", async () => {
     const { url } = await served({
       with: ["google"],
@@ -327,6 +346,10 @@ describe("a sign-in that an app leaves to quickdraw", () => {
     expect(lands).toBe("/auth/callback");
     expect(await call(url, session, "me")).toMatchObject({ kind: "user" });
     expect(await at.counts()).toEqual({ users: 1, accounts: 1, sessions: 1 });
+    // A seed may have written an address with capitals
+    await at.h().prisma.user.create({ data: { email: "Bo@Demo.test" } });
+    expect((await signInAsDemo(url, "Bo@Demo.test")).lands).toBe("/auth/callback");
+    expect(await at.counts()).toEqual({ users: 2, accounts: 2, sessions: 2 });
   });
 
   it("serves guests beside it, who share the names and have sessions like everybody's", async () => {
@@ -427,6 +450,78 @@ describe("allow", () => {
         raw: expect.objectContaining({ email: "ada@example.com" }) as unknown,
       }),
       "discord",
+    );
+  });
+
+  it("gets the address in small letters, as it's stored: no capital goes around a list", async () => {
+    const allow = vi.fn<NonNullable<SignIn["allow"]>>(
+      ({ email }) => email !== null && !email.endsWith("@blocked.example.com"),
+    );
+    const { url } = await served({ with: ["google"], allow });
+    const mallory = { ...EVE, email: "Mallory@Blocked.Example.com" };
+    expect((await signInAt(url, "google", mallory)).lands).toBe("/auth/login?error=denied");
+    const ada = { ...ADA, email: " Ada@Example.COM" };
+    expect((await signInAt(url, "google", ada)).lands).toBe("/auth/callback");
+    expect(allow.mock.calls.map(([{ email }]) => email)).toEqual([
+      "mallory@blocked.example.com",
+      "ada@example.com",
+    ]);
+    const stored = await at.h().prisma.user.findMany({ select: { email: true } });
+    expect(stored).toEqual([{ email: "ada@example.com" }]);
+  });
+
+  /** What a provider may say of an address, and whether that is one. */
+  const SAID: [email: unknown, emailVerified: unknown, address: string | null][] = [
+    ["ada@example.com", true, "ada@example.com"],
+    [" Ada@Example.com ", true, "ada@example.com"],
+    ["ada@example.com", false, null],
+    ["ada@example.com", "true", null],
+    ["", true, null],
+    ["   ", true, null],
+    [null, true, null],
+    [undefined, true, null],
+    [{ not: "" }, true, null],
+  ];
+
+  it.each(SAID)(
+    "is told of %j, verified: %j, what is stored of it",
+    async (email, said, address) => {
+      const allow = vi.fn<NonNullable<SignIn["allow"]>>(() => true);
+      const { onLogin } = resolved({ ...MANAGED, allow });
+      const raw = { email };
+      const profile = { ...PROFILE, email, emailVerified: said, raw } as AuthProfile;
+      const id = await qd.run(() => onLogin(profile, "custom"));
+      expect(allow).toHaveBeenCalledExactlyOnceWith(
+        { ...PROFILE, email: address, emailVerified: address !== null, raw },
+        "custom",
+      );
+      expect(await at.person(id as string)).toMatchObject({
+        email: address ?? "1001@custom.local",
+        emailVerified: address !== null,
+      });
+    },
+  );
+
+  it("can't change who signs in", async () => {
+    const allow = vi.fn((profile: AuthProfile) => {
+      Object.assign(profile.tokens, { access_token: "other" });
+      Object.assign(profile, { email: "boss@example.com", providerAccountId: "1", name: "Boss" });
+      return true;
+    });
+    const profile = { ...PROFILE, email: "ada@example.com", emailVerified: true };
+    const { onLogin } = resolved({ ...MANAGED, allow });
+    const id = await qd.run(() => onLogin(profile, "custom"));
+    expect(await at.person(id as string)).toMatchObject({ email: "ada@example.com", name: "Ada" });
+    expect(await at.h().prisma.account.findMany()).toMatchObject([
+      { providerAccountId: "1001", accessToken: "access" },
+    ]);
+    // An `onLogin` of the app's own gets what the provider said, letter by letter
+    const own = vi.fn(() => "ada");
+    const odd = { ...profile, email: "Ada@Example.com" };
+    await resolved({ ...MANAGED, allow, onLogin: own }).onLogin(odd, "custom");
+    expect(own).toHaveBeenCalledExactlyOnceWith(
+      { ...PROFILE, email: "Ada@Example.com", emailVerified: true },
+      "custom",
     );
   });
 
@@ -663,6 +758,14 @@ describe("the tables of a sign-in", () => {
       { sessions: OWN.sessions },
     ],
     [
+      "a name that everybody has to have",
+      (text) => text.replace(/^(\s*name\s+String)\?(\s+@unique)$/mu, "$1$2"),
+      [
+        "User.name is String in the Prisma schema. Make it String?, or give signIn onLogin of the app's own",
+      ],
+      { onLogin: OWN.onLogin },
+    ],
+    [
       "a list in the place of one value",
       (text) => text.replace(/^(\s*provider\s+)String$/mu, "$1String[]"),
       [
@@ -683,6 +786,24 @@ describe("the tables of a sign-in", () => {
     expect(refusals(MANAGED, edit)).toEqual(reasons);
     // Whoever does that part themselves is asked for nothing
     expect(refusals({ ...MANAGED, ...own }, edit)).toEqual([]);
+  });
+
+  it("need hold null only where a sign-in writes it: the demo reads names and pictures alone", () => {
+    const edit = (text: string) =>
+      text
+        .replace(/^(\s*name\s+String)\?(\s+@unique)$/mu, "$1$2")
+        .replace(/^(\s*image\s+String)\?$/mu, "$1");
+    const demo = { with: ["google", "demo"] };
+    expect(refusals({ ...demo, onLogin: OWN.onLogin }, edit)).toEqual([]);
+    expect(refusals(demo, edit)).toEqual([
+      "User.name is String in the Prisma schema. Make it String?, or give signIn onLogin of the app's own",
+      "User.image is String in the Prisma schema. Make it String?, or give signIn onLogin of the app's own",
+    ]);
+    // A column that isn't there at all is missed by both, in one sentence
+    const without = (text: string) => text.replace(/^\s*image\s+String\?$/mu, "");
+    expect(refusals(demo, without)).toEqual([
+      "The Prisma schema has no User.image. Add it as String?, or give signIn onLogin and demoUsers of the app's own",
+    ]);
   });
 
   it("are missed all at once, each thing once", () => {

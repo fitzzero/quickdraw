@@ -2242,7 +2242,7 @@ be copied. These columns have to be there, by these names:
 | Table     | Column                                    | Type                     | What is in it                                                                                              |
 | --------- | ----------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
 | `User`    | `id`                                      | `String`, with a default |                                                                                                            |
-|           | `email`                                   | `String`, `@unique`      | An address that a provider has verified, else `<their id there>@<provider>.local`                          |
+|           | `email`                                   | `String`, `@unique`      | An address that a provider has verified, in small letters, else `<their id there>@<provider>.local`        |
 |           | `emailVerified`                           | `Boolean`                | Whether a provider has verified it                                                                         |
 |           | `name`                                    | `String?`                | Their name at the provider. It may be `@unique`                                                            |
 |           | `image`                                   | `String?`                | Their picture there, when it's an `https:` address                                                         |
@@ -2275,6 +2275,14 @@ It reads that in the schema that the client carries, and asks the database nothi
   verified the address of that row, and somebody signs in to it already, the sign-in is
   refused (`?error=denied`, and a warning in the log). They may have typed it in to wait
   for its owner.
+- **Capitals make no other address.** It's stored in small letters, without spaces around
+  it, and leads to a row that has it in others, such as an invitation to
+  `Ivy@Example.com`. To find that, the first sign-in with an account reads all of `User`:
+  among a million people it takes PostgreSQL some 0.2 seconds. An index makes that nothing.
+  Prisma's schema can't say it, so it goes into a migration, by the names that the table
+  and the column have in the database:
+  `CREATE INDEX "User_email_lower_idx" ON "User" (LOWER("email"));`. Where the database
+  isn't PostgreSQL, its collation says whether capitals matter.
 - **Never store an address that somebody typed in,** such as a guest's or a form's. A row
   without an `Account` counts as an invitation, so the address's owner would sign in to
   the very row that a stranger is using.
@@ -2291,10 +2299,10 @@ It reads that in the schema that the client carries, and asks the database nothi
 Beside `with`, an app can say:
 
 - `allow(profile, provider)`: who may sign in. It's asked at each sign-in, before anybody
-  is looked for or stored, and only `true` lets them in. `profile.email` is `null` unless
-  the provider has verified it. It's asked about the demo's users too, whose `provider` is
-  `"mock"`, and never about guests, who have no profile. Whoever is signed in already
-  stays so until their sessions end.
+  is looked for or stored, and only `true` lets them in. `profile.email` is in small
+  letters, and `null` unless the provider has verified it. It's asked about the demo's
+  users too, whose `provider` is `"mock"`, and never about guests, who have no profile.
+  Whoever is signed in already stays so until their sessions end.
 - `onNewUser({ id }, tx)`: what somebody new starts with. It runs in the transaction that
   makes them, so when it fails, nothing of them is stored.
 - `onRevoke(userId, sessionId)`: what else has to end when somebody signs out. It hears

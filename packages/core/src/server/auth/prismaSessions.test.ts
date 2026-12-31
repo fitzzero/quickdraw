@@ -152,6 +152,63 @@ describe("deleteExpiredSessions", () => {
     expect(await table().count()).toBe(0);
   });
 
+  it("goes past those that the database keeps, and ends", async () => {
+    // The oldest ones, and more than a page of them: by a rule of the database's, a policy or a trigger
+    await seed(1200, 10 * HOUR);
+    await table().updateMany({ data: { provider: "kept" } });
+    await seed(300, 1000);
+    await at
+      .h()
+      .prisma.$executeRawUnsafe(
+        `CREATE RULE keep AS ON DELETE TO "Session" WHERE old.provider = 'kept' DO INSTEAD NOTHING`,
+      );
+    try {
+      const findMany = vi.spyOn(table(), "findMany");
+      expect(await deleteExpiredSessions(at.h().prisma, NOW)).toBe(300);
+      expect(findMany).toHaveBeenCalledTimes(2);
+      expect(await table().groupBy({ by: ["provider"], _count: true })).toEqual([
+        { provider: "kept", _count: 1200 },
+      ]);
+    } finally {
+      await at.h().prisma.$executeRawUnsafe('DROP RULE keep ON "Session"');
+    }
+  });
+
+  it("leaves none out when more than a page of them end in one moment", async () => {
+    const ada = await userId("ada@example.com");
+    const [provider, expiresAt] = ["mock", later(-HOUR)];
+    // Backwards by their ids, so the order in which they were stored is another one
+    const data = Array.from({ length: 2100 }, (_, index) => ({
+      id: `id-${9999 - index}`,
+      userId: ada,
+      provider,
+      expiresAt,
+    }));
+    await table().createMany({ data });
+    // Another server has the first page already, and the next one begins behind it still
+    const { deleteMany } = table();
+    vi.spyOn(table(), "deleteMany").mockImplementationOnce((async (args: never) => {
+      await deleteMany(args);
+      return await deleteMany(args);
+    }) as never);
+    expect(await deleteExpiredSessions(at.h().prisma, NOW)).toBe(1100);
+    expect(await table().count()).toBe(0);
+  });
+
+  it.each([
+    ["deletes nothing", 0],
+    ["only marks them as deleted, and says that it did", 1000],
+  ])("ends when the same page comes back, from a client that %s", async (_, count) => {
+    const page = Array.from({ length: 1000 }, (__, index) => ({
+      id: String(index),
+      expiresAt: later(-HOUR),
+    }));
+    const findMany = vi.fn(async () => page);
+    const session = { findMany, deleteMany: async () => ({ count }) };
+    expect(await deleteExpiredSessions({ session } as never, NOW)).toBe(count);
+    expect(findMany).toHaveBeenCalledTimes(2);
+  });
+
   it("lets two servers do it at once", async () => {
     await seed(2500, 1000);
     const { prisma } = at.h();

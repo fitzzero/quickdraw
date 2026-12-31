@@ -6,6 +6,7 @@
 import { describe, expectTypeOf, it } from "vitest";
 import type { PrismaClient } from "../../../test/prisma/generated/client";
 import type { Tracked } from "../../prisma";
+import type { AddressRows } from "./addresses";
 import { listDemoUsers, prismaDevCredentials, type DevRows } from "./devUsers";
 import { withFreeName, type NamedRows } from "./freeName";
 import { createGrantsLoader, type GrantRows } from "./grants";
@@ -64,7 +65,7 @@ describe("the tables of a sign-in", () => {
   it("take the calls that are made to them", () => {
     // The functions name their calls themselves, and a cast stands between them and a client
     expectTypeOf<PrismaClient["session"]>().toExtend<SessionRows>();
-    expectTypeOf<Tracked<PrismaClient>["user"]>().toExtend<UserRows>();
+    expectTypeOf<Tracked<PrismaClient>["user"]>().toExtend<UserRows & AddressRows>();
     expectTypeOf<Tracked<PrismaClient>["account"]>().toExtend<AccountRows>();
     expectTypeOf<PrismaClient["user"]>().toExtend<NamedRows>();
     expectTypeOf<PrismaClient["user"]>().toExtend<GrantRows>();
@@ -98,6 +99,14 @@ describe("the tables of a sign-in", () => {
     expectTypeOf<
       Wanting<PrismaClient["account"], NewAccount & { refreshToken: string }>
     >().not.toExtend<AccountTable>();
+    // Not every provider has a name or a picture of everybody
+    expectTypeOf<NewUser["name"]>().toEqualTypeOf<string | null>();
+    expectTypeOf<Wanting<PrismaClient["user"], NewUser & { name: string }>>().not.toExtend<
+      SignInDatabase["user"]
+    >();
+    expectTypeOf<Wanting<PrismaClient["user"], NewUser & { image: string }>>().not.toExtend<
+      SignInDatabase["user"]
+    >();
   });
 
   it("want nothing of a new row that a sign-in doesn't know", () => {

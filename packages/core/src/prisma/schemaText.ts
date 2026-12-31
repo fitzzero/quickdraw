@@ -12,10 +12,10 @@
 // does not answer (no text, or a model or field it does not declare) is left
 // to those probes.
 //
-// Only what the answers need is read: the field lines of `model` and `view`
-// blocks (`name Type`, `Type?` optional, `Type[]` a list), the names of
-// `enum`s, `@ignore`, and the unique keys (`@id`, `@unique`, `@@id`,
-// `@@unique`). Comments, the other block attributes (`@@map`) and the other
+// Only what the answers need is read: the `datasource`'s provider, the field
+// lines of `model` and `view` blocks (`name Type`, `Type?` optional, `Type[]` a
+// list), the names of `enum`s, `@ignore`, and the unique keys (`@id`, `@unique`,
+// `@@id`, `@@unique`). Comments, the other block attributes (`@@map`) and the other
 // field attributes (`@map`, `@default`) are skipped: the answers are by Prisma
 // field name, as the probes ask.
 
@@ -29,6 +29,8 @@ export type UniqueKeys = ReadonlyMap<string, readonly string[]>;
 
 /** What a client's schema says, by model (either spelling) and Prisma field name. */
 export interface PrismaSchemaFacts {
+  /** The database it is for, as its `datasource` names it (`"postgresql"`), when it does. */
+  readonly provider: string | undefined;
   /** Whether `column` of `model` may hold null; `undefined` when the schema does not say. */
   nullable(model: string, column: string): boolean | undefined;
   /**
@@ -72,6 +74,8 @@ interface Block {
 type FieldKinds = ReadonlyMap<string, string>;
 
 const BLOCK_START = /^(\w+)\s+([A-Za-z_]\w*)\s*\{/;
+
+const PROVIDER = /^provider\s*=\s*"([^"]+)"/;
 
 const FIELD = /^([A-Za-z_]\w*)\s+([A-Za-z_]\w*)(\([^)]*\))?(\[\])?(\?)?(?=\s|$)/;
 
@@ -250,6 +254,10 @@ export function parsePrismaSchema(text: string, runtimeDataModel?: unknown): Pri
   const field = (model: string, column: string): SchemaField | undefined =>
     models.get(modelKey(model))?.fields.get(column);
   return Object.freeze({
+    provider: blocks
+      .filter((block) => block.kind === "datasource")
+      .flatMap((block) => block.lines.map((line) => PROVIDER.exec(line)?.[1]))
+      .find((name) => name !== undefined),
     nullable(model: string, column: string): boolean | undefined {
       const found = field(model, column);
       return found === undefined ? undefined : found.optional && !found.list;

@@ -79,6 +79,14 @@ model Hidden {
 describe("parsePrismaSchema", () => {
   const schema = parsePrismaSchema(SCHEMA);
 
+  it("answers which database it is for, and not what generates the client", () => {
+    expect(schema.provider).toBe("postgresql");
+    const generator = 'generator client {\n  provider = "prisma-client"\n}';
+    const spaced = 'datasource db {\n  // provider = "mysql"\n  provider   =   "sqlite" // here\n}';
+    expect(parsePrismaSchema(`${generator}\n${spaced}`).provider).toBe("sqlite");
+    expect(parsePrismaSchema(generator).provider).toBeUndefined();
+  });
+
   it("answers whether a field may hold null: Type? may, Type and Type[] may not", () => {
     expect(schema.nullable("task", "notes")).toBe(true);
     expect(schema.nullable("task", "ordinal")).toBe(false);

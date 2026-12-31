@@ -9,17 +9,33 @@
 
 import { errorText } from "../../contract/logger";
 import { prismaSchemaOf, type PrismaSchemaFacts, type SchemaField } from "../../prisma/schemaText";
-import { ACCOUNT, SESSION, USER, USER_COLUMNS } from "../auth/tables";
+import {
+  ACCOUNT,
+  SESSION,
+  USER,
+  USER_COLUMNS,
+  type SessionTable,
+  type SignInDatabase,
+  type UserTable,
+} from "../auth/tables";
 import type { AppDatabase } from "./app";
 
 /** A part of a sign-in that an app may leave to quickdraw. */
 export type ManagedPart = "sessions" | "onLogin" | "grants" | "demoUsers";
+
+/** A database with the tables of a sign-in, once `tableProblems` has nothing to say about it. */
+export interface SignInTables {
+  readonly db: SignInDatabase;
+  readonly prisma: { readonly user: UserTable<keyof typeof USER>; readonly session: SessionTable };
+}
 
 /** A table, as far as a part needs it. */
 interface NeededTable {
   readonly model: "User" | "Account" | "Session";
   /** Its columns, with the type that each has to have. */
   readonly columns: Readonly<Record<string, string>>;
+  /** Whether the part only reads them: then none has to hold null. */
+  readonly isOnlyRead?: boolean;
   /** Which columns no two rows may have the same in: a sign-in finds one row by them, or none. */
   readonly unique?: readonly string[];
 }
@@ -34,7 +50,7 @@ const NEEDED: Readonly<Record<ManagedPart, readonly NeededTable[]>> = {
     { model: "Account", columns: ACCOUNT, unique: ["provider", "providerAccountId"] },
   ],
   grants: [{ model: "User", columns: userWith(USER_COLUMNS.grants) }],
-  demoUsers: [{ model: "User", columns: userWith(USER_COLUMNS.demoUsers) }],
+  demoUsers: [{ model: "User", columns: userWith(USER_COLUMNS.demoUsers), isOnlyRead: true }],
 };
 
 const typeOf = ({ type, list, optional }: SchemaField): string =>
@@ -45,6 +61,7 @@ function columnProblem(
   place: string,
   wanted: string,
   found: SchemaField | undefined,
+  isOnlyRead: boolean,
 ): string | null {
   if (found === undefined) {
     return `The Prisma schema has no ${place}. Add it as ${wanted}`;
@@ -52,17 +69,22 @@ function columnProblem(
   const fits =
     found.type === wanted.replace("?", "") &&
     !found.list &&
-    (found.optional || !wanted.endsWith("?"));
+    (found.optional || isOnlyRead || !wanted.endsWith("?"));
   return fits ? null : `${place} is ${typeOf(found)} in the Prisma schema. Make it ${wanted}`;
 }
 
 /** What `schema` lacks of a table, each with what mends it. */
-function lacksOf({ model, columns, unique }: NeededTable, schema: PrismaSchemaFacts): string[] {
+function lacksOf(
+  { model, columns, isOnlyRead = false, unique }: NeededTable,
+  schema: PrismaSchemaFacts,
+): string[] {
   if (!schema.hasModel(model)) {
     return [`The Prisma schema has no model ${model}. Add it`];
   }
   const lacks = Object.entries(columns)
-    .map(([name, type]) => columnProblem(`${model}.${name}`, type, schema.field(model, name)))
+    .map(([name, type]) =>
+      columnProblem(`${model}.${name}`, type, schema.field(model, name), isOnlyRead),
+    )
     .filter((problem) => problem !== null);
   const isKey = (key: readonly string[]): boolean =>
     key.length === unique?.length && unique.every((name) => key.includes(name));

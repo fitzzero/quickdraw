@@ -7,16 +7,25 @@
 import type { AuthSession, SessionStore } from "./routes/sessions";
 import type { NewSession, SessionTable } from "./tables";
 
+/** A session that is over. */
+type Ended = Pick<AuthSession, "id" | "expiresAt">;
+
+/** Which sessions are over, and come behind another one. */
+interface Over {
+  expiresAt: { gte?: Date; lte: Date };
+  OR?: [{ expiresAt: { gt: Date } }, { id: { gt: string } }];
+}
+
 /** The calls to the table. `SessionTable` is what an app's client is held against. */
 export interface SessionRows {
   create(args: { data: NewSession; select: typeof FIELDS }): Promise<AuthSession>;
   findUnique(args: { where: { id: string }; select: typeof FIELDS }): Promise<AuthSession | null>;
   findMany(args: {
-    where: { expiresAt: { lte: Date } };
-    select: { id: true };
-    orderBy: { expiresAt: "asc" };
+    where: Over;
+    select: { id: true; expiresAt: true };
+    orderBy: [{ expiresAt: "asc" }, { id: "asc" }];
     take: number;
-  }): Promise<{ readonly id: string }[]>;
+  }): Promise<Ended[]>;
   deleteMany(args: {
     where: { id: string | { in: string[] } } | { userId: string };
   }): Promise<{ readonly count: number }>;
@@ -46,6 +55,15 @@ function idOf(id: unknown, what: string): string {
   return id;
 }
 
+/** What is over at `now`, or of that what comes behind `last`, the oldest first. */
+const overAt = (now: Date, last: Ended | undefined): Over =>
+  last === undefined
+    ? { expiresAt: { lte: now } }
+    : {
+        expiresAt: { gte: last.expiresAt, lte: now },
+        OR: [{ expiresAt: { gt: last.expiresAt } }, { id: { gt: last.id } }],
+      };
+
 /**
  * Deletes the sessions that are over at `now`, and answers how many. Nobody
  * gets in with one of them: this keeps the table small.
@@ -54,6 +72,10 @@ function idOf(id: unknown, what: string): string {
  * stops a statement that takes too long and undoes it, so one delete of very
  * many rows would begin anew each hour and never end. What a page has deleted
  * stays deleted.
+ *
+ * Each page begins behind the last one, whether that is gone or not. Another
+ * server may have deleted it first, and a database can keep rows without a
+ * word (a policy or a trigger of its own): those are passed once, and stay.
  */
 export async function deleteExpiredSessions(
   client: SessionClient,
@@ -61,24 +83,28 @@ export async function deleteExpiredSessions(
 ): Promise<number> {
   const rows = rowsOf(client);
   let deleted = 0;
-  let found = SESSIONS_PAGE;
-  // By what was found, not deleted: another server may have deleted the same page first
-  while (found === SESSIONS_PAGE) {
+  let last: Ended | undefined;
+  for (;;) {
     // oxlint-disable-next-line no-await-in-loop -- a page after the other, or it would be one large delete again
     const page = await rows.findMany({
-      where: { expiresAt: { lte: now } },
-      select: { id: true },
-      orderBy: { expiresAt: "asc" },
+      where: overAt(now, last),
+      select: { id: true, expiresAt: true },
+      orderBy: [{ expiresAt: "asc" }, { id: "asc" }],
       take: SESSIONS_PAGE,
     });
-    found = page.length;
-    if (found > 0) {
-      // oxlint-disable-next-line no-await-in-loop -- as above
-      const { count } = await rows.deleteMany({ where: { id: { in: page.map(({ id }) => id) } } });
-      deleted += count;
+    const end = page.at(-1);
+    // The same page once more: rows that stay, in a column that is finer than a `Date`, say
+    if (end === undefined || end.id === last?.id) {
+      return deleted;
     }
+    // oxlint-disable-next-line no-await-in-loop -- as above
+    const { count } = await rows.deleteMany({ where: { id: { in: page.map(({ id }) => id) } } });
+    deleted += count;
+    if (page.length < SESSIONS_PAGE) {
+      return deleted;
+    }
+    last = end;
   }
-  return deleted;
 }
 
 /**

@@ -10,6 +10,7 @@
 import { isAccessLevel, type AccessLevel } from "../../contract/access";
 import { guardLogger, type Logger } from "../observability/guardLogger";
 import type { ServiceGrants } from "../types";
+import { plainAddress } from "./addresses";
 import type { USER_COLUMNS, UserTable } from "./tables";
 
 /**
@@ -30,12 +31,12 @@ export function defaultServiceAccess(
   return defaults;
 }
 
-/** The addresses of the first administrators, in small letters: `ADMIN_EMAILS`, with commas between them. */
+/** The addresses of the first administrators: `ADMIN_EMAILS`, with commas between them. */
 function adminEmails(): Set<string> {
   return new Set(
     (process.env.ADMIN_EMAILS ?? "")
       .split(",")
-      .map((email) => email.trim().toLowerCase())
+      .map(plainAddress)
       .filter((email) => email !== ""),
   );
 }
@@ -107,7 +108,7 @@ export function createGrantsLoader(
     });
     const defaults = defaultServiceAccess();
     const stored = storedGrants(user?.serviceAccess);
-    if (!adminEmails().has(user?.email?.toLowerCase() ?? "")) {
+    if (!adminEmails().has(plainAddress(user?.email ?? ""))) {
       return { ...defaults, ...stored };
     }
     if (user?.emailVerified !== true) {

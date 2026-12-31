@@ -9,34 +9,21 @@ import { guardLogger, type Logger } from "../observability/guardLogger";
 import { isTaken } from "../pipeline/errors";
 import type { MaybePromise } from "../types";
 import { encrypt } from "../utils/encryption";
+import { holderOf, KNOWN, plainAddress, verifiedAddress, type KnownUser } from "./addresses";
 import { developmentSignInsAllowed } from "./devSignIns";
 import { withFreeName } from "./freeName";
 import type { AuthProfile } from "./routes/providers";
 import type { NewAccount, NewUser, SignInDatabase } from "./tables";
 
-const KNOWN = { id: true, email: true, emailVerified: true } as const;
 const ID = { id: true } as const;
-
-/** A user, as far as a sign-in has to know them. */
-interface KnownUser {
-  readonly id: string;
-  readonly email: string | null;
-  readonly emailVerified: boolean | null;
-}
 
 type Tokens = Pick<NewAccount, "accessToken" | "expiresAt"> &
   Partial<Pick<NewAccount, "refreshToken" | "tokenType" | "scope">>;
 
 /** The calls to `User`. `SignInDatabase` is what an app's client is held against. */
 export interface UserRows {
-  findUnique(args: {
-    where: { id: string } | { email: string };
-    select: typeof KNOWN;
-  }): Promise<KnownUser | null>;
-  create(args: {
-    data: Omit<NewUser, "name"> & { readonly name: string | null };
-    select: typeof ID;
-  }): Promise<{ readonly id: string }>;
+  findUnique(args: { where: { id: string }; select: typeof KNOWN }): Promise<KnownUser | null>;
+  create(args: { data: NewUser; select: typeof ID }): Promise<{ readonly id: string }>;
   update(args: {
     where: { id: string };
     data: { email: string; emailVerified: true };
@@ -89,9 +76,9 @@ interface Attempt {
   readonly name: string | null;
   readonly image: string | null;
   /**
-   * The address, when the provider has verified it. Any other is never
-   * stored, looked for or held against `ADMIN_EMAILS`: anybody can type in
-   * somebody else's.
+   * The address, when the provider has verified it, in its one spelling. Any
+   * other is never stored, looked for or held against `ADMIN_EMAILS`: anybody
+   * can type in somebody else's.
    */
   readonly verified: string | null;
   /** What stands in for an address that nobody has verified. No provider verifies one of `.local`. */
@@ -144,7 +131,7 @@ function attemptOf(
       );
     }
   }
-  const { email, emailVerified, name, image, tokens } = profile;
+  const { name, image, tokens } = profile;
   return {
     db,
     rows: db as unknown as Rows,
@@ -152,9 +139,7 @@ function attemptOf(
     tokens: storedTokens(tokens),
     name: (name ?? "").trim() === "" ? null : name,
     image: safeImageUrl(image),
-    // Only `true`: some providers write `"false"`, which isn't empty. And only a text: with none,
-    // Prisma would keep the address that is stored, and it would count as verified
-    verified: emailVerified === true && typeof email === "string" && email !== "" ? email : null,
+    verified: verifiedAddress(profile),
     placeholder: `${providerAccountId}@${provider}.local`,
     onNewUser,
     logger: guardLogger(logger),
@@ -181,17 +166,26 @@ const verifiedAs = (email: string) => ({ email, emailVerified: true }) as const;
  * address that we have of them stays, and none ever becomes unverified here.
  */
 async function noteVerified(
-  { rows, verified, placeholder }: Attempt,
+  attempt: Attempt,
   { id, email, emailVerified }: KnownUser,
 ): Promise<void> {
-  const isOpen = email === placeholder || email === null;
-  if (verified === null || (email === verified ? emailVerified === true : !isOpen)) {
+  const { db, rows, verified, placeholder } = attempt;
+  const isTheirs = email !== null && plainAddress(email) === verified;
+  const isOpen = email === null || email === placeholder;
+  if (verified === null || (isTheirs ? emailVerified === true : !isOpen)) {
+    return;
+  }
+  const holder = await holderOf(db, verified);
+  const isShared = holder !== null && holder.id !== id;
+  if (isShared && !isTheirs) {
     return;
   }
   try {
-    await rows.user.update({ where: { id }, data: verifiedAs(verified), select: ID });
+    // Another user has their address too, in other letters: then each row keeps its own
+    const data = verifiedAs(isShared && isTheirs ? email : verified);
+    await rows.user.update({ where: { id }, data, select: ID });
   } catch (error) {
-    // Another user has the address: the placeholder stays
+    // Somebody else was given the address since: the row stays as it is
     if (!isTaken(error)) {
       throw error;
     }
@@ -241,8 +235,8 @@ async function isSquatted({ rows }: Attempt, holder: KnownUser, email: string): 
   }
   // It may be the owner's own, from another tab or another provider, stored since `holder` was
   // read. Such a one is stored together with the verification, so the row says it by now
-  const now = await rows.user.findUnique({ where: { email }, select: KNOWN });
-  return now?.id !== holder.id || now.emailVerified !== true;
+  const now = await rows.user.findUnique({ where: { id: holder.id }, select: KNOWN });
+  return now?.emailVerified !== true || plainAddress(now.email ?? "") !== email;
 }
 
 /**
@@ -266,10 +260,12 @@ async function link(attempt: Attempt, holder: KnownUser, email: string): Promise
     return null;
   }
   await rows.$transaction(async (tx) => {
-    await tx.account.create({ data: { ...account, ...tokens, userId: holder.id }, select: ID });
+    // The user first: whoever stores an account holds on to their row, and two who did, and then
+    // both gave it another spelling, would wait for each other
     if (holder.emailVerified !== true) {
       await tx.user.update({ where: { id: holder.id }, data: verifiedAs(email), select: ID });
     }
+    await tx.account.create({ data: { ...account, ...tokens, userId: holder.id }, select: ID });
   });
   logger.info("Linked a provider's account to a user", about);
   return holder.id;
@@ -277,7 +273,7 @@ async function link(attempt: Attempt, holder: KnownUser, email: string): Promise
 
 /** One go at it. Another sign-in that is faster takes the address or the account, and this throws. */
 async function findOrCreate(attempt: Attempt): Promise<string | null> {
-  const { rows, account, tokens, verified } = attempt;
+  const { db, rows, account, tokens, verified } = attempt;
   const known = await ownerOf(attempt);
   if (known !== null) {
     // This account alone: they may have others with the provider
@@ -288,7 +284,7 @@ async function findOrCreate(attempt: Attempt): Promise<string | null> {
   if (verified === null) {
     return await createUser(attempt);
   }
-  const holder = await rows.user.findUnique({ where: { email: verified }, select: KNOWN });
+  const holder = await holderOf(db, verified);
   return holder === null ? await createUser(attempt) : await link(attempt, holder, verified);
 }
 
@@ -309,6 +305,7 @@ const TRIES = 3;
  *   address or its name is by now.
  * - An address counts only when the provider has verified it. Without one, a
  *   new user gets `<id>@<provider>.local`, until their provider verifies one.
+ * - It's stored in small letters, and finds a row that has it in others.
  * - A verified address leads to the user who has it: somebody seeded or
  *   invited, or one who signs in with a second provider. It's refused when
  *   nobody has verified that address and somebody signs in to that user
