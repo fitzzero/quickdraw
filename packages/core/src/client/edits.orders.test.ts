@@ -636,6 +636,11 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       wrong(`${field} = ${String(value)} was meant, and the server has another one`);
     }
   }
+  if (leave === undefined && told.some((what) => /session|credentials/u.test(what))) {
+    // What their page has left for them waits, and somebody listens for whoever comes, until they have seen it again
+    leave = w.comeBack();
+    draw();
+  }
   leave?.();
   for (const call of open()) {
     await call.ok();

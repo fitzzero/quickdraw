@@ -136,6 +136,12 @@ The live store lets go of its rows when a session ends. To go on showing the
 fields, hand `edits.of` the row that the page had. A page that shows its sign-in
 instead loses nothing: it all stands in the fields when the page is back.
 
+The client can't tell a sign-out with a cookie (`signOut()`, then `close()` and
+`open()`) from a session that has ended. So what was typed stays in the fields,
+and what a guest types there after it waits, and is never sent before somebody
+signs in. After a sign-out, load the page again: that leaves nothing for whoever
+uses the computer next.
+
 `onType`, `onToggle` and `onChoose` are `null` while nobody can use the input:
 the row isn't there yet, or `edits.of(row, { mayChange: false })` says so. The
 fields and their types come from the contract. A field that the method doesn't

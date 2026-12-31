@@ -434,9 +434,14 @@ function refuseField(
   }
 }
 
-/** Listens to the world while somebody listens to the changes, or one of them waits or is on its way, and no longer. */
+/**
+ * Listens to the world while somebody listens to the changes, or one of them waits, is on its way or was left for whoever comes
+ * back, and no longer.
+ */
 export function keepUp(state: EditsState): void {
-  const isAwaited = state.aside !== undefined || [...state.rows.values()].some(isBusy);
+  const isAwaited =
+    state.aside !== undefined ||
+    [...state.rows.values()].some((one) => isBusy(one) || one.isLeft === true);
   if (state.listeners.size > 0 || isAwaited) {
     state.stopListening ??= state.world.listen(() => {
       moved(state);
@@ -534,6 +539,7 @@ export function leaveAll(state: EditsState): void {
   for (const one of all.filter(({ isShown }) => isShown)) {
     const isHere = rows.get(one.id) === one && !state.world.isSignedOut();
     one.isShown = false;
+    one.isLeft = !isHere;
     one.wrong = isHere ? undefined : one.wrong;
     calm(one);
     for (const field of state.isEach ? [...one.edits.keys()] : []) {

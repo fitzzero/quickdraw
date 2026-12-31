@@ -685,6 +685,35 @@ describe("who somebody is", () => {
     },
   );
 
+  it("a form that its page has left when the session ended is gone once somebody else was here", async () => {
+    const { app } = await e2e.start();
+    const { ada, bo } = e2e.board();
+    // Whomever the cookie names at the next connect
+    const auth = { principal: as(bo) };
+    const live = lives.as(app, bo, { auth });
+    const edits = core.editsOf(live, {
+      contract: taskContract,
+      method: "rename",
+      saves: "together",
+    });
+    const title = () => edits.current().of({ id: e2e.board().t1, title: "T1" }).text("title");
+    const leave = edits.subscribe(() => undefined);
+    await isHere(live, bo);
+    title().onType?.("Bo's draft");
+    app.server.access.disconnectUser(bo);
+    await vi.waitFor(() => {
+      expect(live.connection.getState().hello).toBeNull();
+    });
+    leave();
+    for (const next of [ada, bo]) {
+      auth.principal = as(next);
+      live.connection.close();
+      live.connection.open();
+      await isHere(live, next);
+    }
+    expect(title().value).toBe("T1");
+  });
+
   it("a new token after the session has ended brings back what was typed, and a sign-out leaves nothing", async () => {
     const { app } = await e2e.start();
     const { bo } = e2e.board();

@@ -5319,7 +5319,9 @@ token is forgotten either way, and a refusal or an unreachable server
 rejects with a `QuickdrawError`. A socket keeps the user it signed in as
 until it connects again, so reconnect the provider's connection after
 signing out: `connection.close()`, then `open()`, as below, or a reload
-(with a token in `auth`, clearing it does that):
+(with a token in `auth`, clearing it does that). A page with `editsOf` needs
+the reload after a sign-out with a cookie, or what somebody typed and didn't
+save stays in its fields:
 
 <!-- example: apps/web/src/components/SignIn.tsx#browser -->
 

@@ -2682,6 +2682,38 @@ describe("a session that the server ends", () => {
   });
 });
 
+describe("what a page leaves behind while nobody is signed in", () => {
+  it.each(["signOut", "setAuth"] as const)(
+    "is gone for good once somebody else comes (%s)",
+    (goes) => {
+      const w = pretend({ saves: "together" });
+      type(w, "name", "Ada's");
+      w[goes]();
+      w.leave();
+      expect(w.listens()).toBe(1);
+      w.signIn("bo");
+      expect([w.listens(), w.edits.size()]).toEqual([0, 0]);
+      w.signIn("ada");
+      expect(w.its().text("name").value).toBe("Ada");
+    },
+  );
+
+  it.each(["signOut", "setAuth"] as const)(
+    "is gone too when they are back, and somebody else comes before the page does (%s)",
+    (goes) => {
+      const w = pretend({ saves: "together" });
+      type(w, "name", "Ada's");
+      w[goes]();
+      w.leave();
+      w.connect();
+      expect([w.listens(), w.edits.size()]).toEqual([1, 1]);
+      w.signIn("bo");
+      w.signIn("ada");
+      expect([w.its().text("name").value, w.listens()]).toEqual(["Ada", 0]);
+    },
+  );
+});
+
 describe("what a page draws", () => {
   it("is empty and off without a row, and off for whoever may not change it", () => {
     const w = pretend();

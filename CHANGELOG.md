@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`editsOf` keeps what somebody typed when their session ends.** Before, all that wasn't
+  saved was gone. Now it stays in the fields, they can type on, and what they were done with
+  says `"waiting"`. It goes once the same user has signed in again, also when they looked at
+  the page before that (`whoIsHere` asks the server then), or when the app showed its sign-in
+  instead of the page. When another user signs in, all of it is gone at once, and nothing of
+  it was ever sent as them. After `setAuth` with credentials that name nobody, nothing is
+  left, as before. The rows of the live store still go when a session ends: a page that wants
+  to show the fields meanwhile hands `edits.of` the row that it had. (note: none, the inputs
+  of a page take it as they took what waits without a line)
+
 ## [5.10.0] - 2026-12-31
 
 ### Behavior changes
@@ -17,15 +31,6 @@ places of that change in an app, or makes the edit.
   again before the redirect, and an address that a browser could read as another site's is
   refused with 422: a user name in front of the host, a path that begins with `//` or has a
   backslash, a control character. (note: return-to-page)
-- **`editsOf` keeps what somebody typed when their session ends.** Before, all that wasn't
-  saved was gone. Now it stays in the fields, they can type on, and what they were done with
-  says `"waiting"`. It goes once the same user has signed in again, also when they looked at
-  the page before that (`whoIsHere` asks the server then), or when the app showed its sign-in
-  instead of the page. When another user signs in, all of it is gone at once, and nothing of
-  it was ever sent as them. After `setAuth` with credentials that name nobody, nothing is
-  left, as before. The rows of the live store still go when a session ends: a page that wants
-  to show the fields meanwhile hands `edits.of` the row that it had. (note: none, the inputs
-  of a page take it as they took what waits without a line)
 
 ### Added
 
