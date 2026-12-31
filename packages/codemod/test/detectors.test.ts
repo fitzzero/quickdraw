@@ -1644,6 +1644,46 @@ task.methods.update.kind;
 router.methods.update();
 form.input;
 `,
+      "apps/web/src/names.ts": `import { task } from "@project/shared";
+const { update, rename, create: made, ...others } = task.methods;
+update.input; // here: reads a schema of \`update\`
+made.output; // here: reads a schema of \`create\`
+rename.input;
+update.kind;
+others.list.input; // here: reads a schema of \`list\`
+const { update: { input: patch } } = task.methods; // here: reads a schema of \`update\`
+const { rename: { input: own } } = task.methods;
+const methods = task.methods;
+methods.update.input; // here: reads a schema of \`update\`
+methods[name].output; // here: the code doesn't show which one
+methods.rename.input;
+const { get } = methods;
+(get as Method).input; // here: reads a schema of \`get\`
+const { methods: all } = task;
+all.update.input; // here: reads a schema of \`update\`
+all.rename.input;
+`,
+      "apps/web/src/lists.ts": `import { task } from "@project/shared";
+Object.values(task.methods).map((method) => method.input); // here: the code doesn't show which one
+Object.values(task.methods).map((method) => method.kind);
+Object.values(task.methods).forEach(({ output }) => output); // here
+Object.entries(task.methods).map(([name, method]) => [name, method.input]); // here
+Object.entries(task.methods).map(([name, { input }]) => [name, input]); // here
+Object.entries(task.methods).map((entry) => entry[1].input); // here
+Object.entries(task.methods).map((entry) => entry[0].input);
+Object.keys(task.methods).map((name) => name.input);
+Object.values(task.methods)
+  .filter((method) => method.kind === "query")
+  .map((method) => method.input); // here
+const list = Object.values(task.methods);
+for (const method of list) {
+  method.input; // here
+}
+for (const [name, method] of Object.entries(task.methods)) {
+  method.output; // here
+}
+Object.values(task.collections).map((one) => one.input);
+`,
       // What only a server or a test runs has the whole contract
       "apps/web/src/server.ts": `import { createServer } from "@fitzzero/quickdraw-core/server";
 task.methods.update.input;

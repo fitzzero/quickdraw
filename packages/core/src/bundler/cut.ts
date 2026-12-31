@@ -174,6 +174,20 @@ function makesSchema(steps: readonly string[], from: "zod" | "schema"): boolean 
   return steps.at(-1) === CALL;
 }
 
+/** Whether `node` is `task.brand()`, `task.shape.title.brand()` and the like: zod gives the same schema back. */
+function isSame(node: AnyNode): boolean {
+  let at = node;
+  while (
+    at.type === "CallExpression" &&
+    at.callee.type === "MemberExpression" &&
+    !at.callee.computed &&
+    nameOf(at.callee.property) === "brand"
+  ) {
+    at = at.callee.object;
+  }
+  return at !== node && at.type !== "CallExpression";
+}
+
 /** The values that a statement of the module gives a name, or exports. */
 function valuesOf(node: AnyNode): { readonly name?: string; readonly value: AnyNode }[] {
   if (node.type === "ExportDefaultDeclaration") {
@@ -276,6 +290,44 @@ function finderOf(zod: Names, schemas: Names): (node: AnyNode, hidden: Names) =>
   };
 }
 
+/** What a contract calls the things that a peer can host, and the option that says so. */
+const HOSTED: ReadonlySet<string> = new Set(["channels", "streams", "serve"]);
+const isServer = (one: AnyNode): boolean =>
+  one.type === "Property" && one.value.type === "Literal" && one.value.value === "server";
+
+/**
+ * Whether a module may make a copy of a channel or a stream that a peer hosts, and ask it for its room. `serve` in a
+ * channel that is written out whole makes no copy. All else that goes near one counts: only running it would tell.
+ */
+function mayHostCopy(body: readonly AnyNode[]): boolean {
+  const isCopy = (node: AnyNode): boolean => {
+    switch (node.type) {
+      case "MemberExpression":
+        return !node.computed && HOSTED.has(nameOf(node.property));
+      case "ObjectPattern":
+        return node.properties.some((one) => HOSTED.has(keyOf(one) ?? ""));
+      case "ObjectExpression": {
+        const keys = node.properties.map(keyOf);
+        const isWhole =
+          !keys.includes(undefined) && (keys.includes("payload") || keys.includes("item"));
+        return !isWhole && node.properties.some((one) => keyOf(one) === "serve" && !isServer(one));
+      }
+      default:
+        return false;
+    }
+  };
+  /** A name in brackets, or for `Object.defineProperty`: `[key]: "host"`, `game["channels"]`. */
+  const isWord = (node: AnyNode): boolean =>
+    node.type === "Literal" && typeof node.value === "string" && HOSTED.has(node.value);
+  const look = (node: AnyNode): boolean =>
+    isCopy(node) ||
+    isWord(node) ||
+    (node.type === "Property" && !node.computed
+      ? look(node.value)
+      : partsOf(node).some((one) => look(one)));
+  return body.some(look);
+}
+
 /** The edits inside of what a module runs. `commas` are those behind the last option or item of something. */
 function editsOf(
   body: readonly AnyNode[],
@@ -286,6 +338,7 @@ function editsOf(
   const edits: Edit[] = [];
   const [z = ""] = zod;
   const isSchema = finderOf(zod, schemas);
+  const mayCopy = mayHostCopy(body);
   /** Inside a function or a block, a name can be its own, such as the row of a view. */
   let inside = false;
   let hidden: Names = new Set();
@@ -298,7 +351,8 @@ function editsOf(
     const all = node.properties;
     // What `...more` or `[name]: 1` gives can't be told from here
     const isKnown = all.every((one) => keyOf(one) !== undefined);
-    const canHost = !isKnown || all.some((one) => keyOf(one) === "serve");
+    const canHost =
+      mayCopy || !isKnown || all.some((one) => keyOf(one) === "serve" && !isServer(one));
     const goes = (rule: Rule | undefined, one: Property): boolean =>
       rule === "never" ||
       // Without it, `...more` could say something else
@@ -337,7 +391,7 @@ function editsOf(
       return;
     }
     if (node.type === "CallExpression") {
-      if (isSchema(node, hidden)) {
+      if (isSchema(node, hidden) && !isSame(node)) {
         edits.push({ start: node.start, end: node.end, text: `${z}()`, order: 2 });
         return;
       }
@@ -375,16 +429,62 @@ function uses(node: AnyNode, names: Names): boolean {
   return partsOf(node).some((one) => uses(one, names));
 }
 
+/** What a call or a chain of them begins with, if it's a name: `levels` for `levels.options[0].trim()`. */
+function rootOf(node: AnyNode): string | undefined {
+  switch (node.type) {
+    case "Identifier":
+      return node.name;
+    case "CallExpression":
+    case "NewExpression":
+      return rootOf(node.callee);
+    case "TaggedTemplateExpression":
+      return rootOf(node.tag);
+    case "MemberExpression":
+      return rootOf(node.object);
+    case "ChainExpression":
+      return rootOf(node.expression);
+    default:
+      return undefined;
+  }
+}
+/** What only makes another object, though it isn't ours. */
+const ONLY_MAKES = /^Object\.(?:freeze|fromEntries|keys|values|entries)\.\(\)$/u;
+
+/**
+ * Whether making a value could do something else, too: it calls a function of the app's own, which may add to a list, or
+ * it sets something. What `edits` take out isn't called, and what stands in a function isn't called yet.
+ */
+function doesMore(value: AnyNode, ours: Names, edits: readonly Edit[]): boolean {
+  if (
+    isFunction(value) ||
+    edits.some(({ start, end }) => start <= value.start && value.end <= end)
+  ) {
+    return false;
+  }
+  if (/^(?:Call|New|TaggedTemplate)Expression$/u.test(value.type)) {
+    const { root = "", steps } = chainOf(value);
+    if (!ours.has(rootOf(value) ?? "") && !ONLY_MAKES.test([root, ...steps].join("."))) {
+      return true;
+    }
+  }
+  return (
+    /^(?:Assignment|Update)Expression$/u.test(value.type) ||
+    partsOf(value).some((one) => doesMore(one, ours, edits))
+  );
+}
+
 /**
  * What no page uses isn't made there: each value of the module that has to do with a schema or a contract is made inside a
- * function that a bundler may drop. It only drops a value when it's told that making it does nothing else.
+ * function that a bundler may drop. It only drops a value when it's told that making it does nothing else, so one that may
+ * do more stays as it is (`doesMore`).
  */
-function wrapped(body: readonly AnyNode[], ours: Names): Edit[] {
+function wrapped(body: readonly AnyNode[], ours: Names, edits: readonly Edit[]): Edit[] {
   return body.flatMap(valuesOf).flatMap(({ value }): Edit[] => {
     const isLeft =
       /^(?:Function|Class|Arrow)/u.test(value.type) ||
       !uses(value, ours) ||
-      has(value, (one) => one.type === "AwaitExpression");
+      has(value, (one) => one.type === "AwaitExpression") ||
+      doesMore(value, ours, edits);
     const { start, end } = value;
     return isLeft
       ? []
@@ -420,10 +520,11 @@ export function cut(code: string): string | undefined {
       schemas.add(name);
     }
   }
+  const inside = editsOf(body, imports, schemas, commas);
   const edits = [
     ...imports.edits,
-    ...editsOf(body, imports, schemas, commas),
-    ...wrapped(body, new Set([...zod, ...asking, ...schemas, ...makers.keys()])),
+    ...inside,
+    ...wrapped(body, new Set([...zod, ...asking, ...schemas, ...makers.keys()]), inside),
   ].sort((a, b) => a.start - b.start || a.order - b.order);
   let out = "";
   let at = 0;

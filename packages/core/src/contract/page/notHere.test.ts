@@ -270,6 +270,40 @@ describe("the stand-in for a schema", () => {
     expect(isStandardSchema(page.string().openapi({}))).toBe(true);
   });
 
+  it("is the same schema where zod gives the same back", () => {
+    const task = page.object({ one: page.string(), two: page.string() });
+    expect(task.brand("Task")).toBe(task);
+    expect(task.shape).toBe(task.shape);
+    expect(task.shape.one).toBe(task.shape.one);
+    expect(task.shape.one.brand()).toBe(task.shape.one);
+    expect(task.shape.one).not.toBe(task.shape.two);
+    expect(task.partial()).not.toBe(task);
+    expect(task.shape.brand).not.toBe(task.shape);
+    const real = z.object({ one: z.string() });
+    expect(real.brand("Task")).toBe(real);
+    expect(real.shape.one).toBe(real.shape.one);
+  });
+
+  it("stays as it was when somebody freezes another one", () => {
+    const [one, two] = [page.object({}), page.object({})];
+    for (const value of [one, one.shape, page, refuse]) {
+      expect(() => Object.freeze(value)).toThrow(SENTENCE);
+      expect(() => Object.preventExtensions(value)).toThrow(SENTENCE);
+    }
+    for (const value of [one, one.shape, refuse]) {
+      expect(() => Object.defineProperty(value, "label", { value: "Task" })).toThrow(SENTENCE);
+    }
+    expect(Object.hasOwn(two, "length")).toBe(false);
+    expect(Object.isFrozen(two)).toBe(false);
+    expect(() => Object.hasOwn(two.shape, "title")).toThrow(SENTENCE);
+    expect(() => Object.keys(two)).toThrow(SENTENCE);
+  });
+
+  it("lets a library define a method on zod's classes", () => {
+    Object.defineProperty(page.ZodType.prototype, "openapi", { value: () => "a value" });
+    expect(isStandardSchema(page.string().openapi({}))).toBe(true);
+  });
+
   it("breaks nobody who only prints it or compares it", () => {
     const task = page.object({ title: page.string() });
     for (const value of [page, task, task.shape, task.shape.title]) {

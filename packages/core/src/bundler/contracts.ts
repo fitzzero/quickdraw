@@ -17,16 +17,29 @@ export interface PageContracts {
   readonly contracts: string;
 }
 
-const MODULE = /\.[cm]?[jt]s$/u;
+/** A file that can have JSX in it. */
+const JSX = /\.[jt]sx$/u;
 /** Without a flag: esbuild takes it for one of Go's. */
 const ANY_MODULE = /\.[cm]?[jt]sx?$/;
-const COMMENT = /\/\/.*|\/\*[\s\S]*?\*\//gu;
+/** A string, which can have the start of a comment in it (`"https://…"`), or a comment, and then it has a group. */
+const STRING_OR_COMMENT =
+  /\\.|"(?:\\[\s\S]|[^"\\\n])*"|'(?:\\[\s\S]|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`|(\/\/.*|\/\*[\s\S]*?\*\/)/gu;
 /** Files that name none of these have nothing to cut. */
 const IS_OURS = /["'](?:zod(?:\/[^"']*)?|@fitzzero\/quickdraw-core)["']/u;
 /** A call, or another name for it, as in a file that was minified. */
 const DEFINES = /\bdefineContract(?:\s*[(<]|\s+as\b)/u;
 
-const definesContract = (text: string): boolean => DEFINES.test(text.replaceAll(COMMENT, ""));
+const definesContract = (text: string): boolean =>
+  DEFINES.test(
+    text.replaceAll(STRING_OR_COMMENT, (all, comment?: string) =>
+      comment === undefined ? all : "",
+    ),
+  );
+/** The same for a file that nobody named to us: a function with that name, or a sentence about it, is no contract. */
+const callsIt = (text: string): boolean =>
+  definesContract(
+    text.replaceAll(STRING_OR_COMMENT, `""`).replaceAll(/\bfunction\s+defineContract\b/gu, ""),
+  );
 const isWhole = (path: string, why: string): string =>
   `forPages: ${path} ${why}, so a page gets all of it`;
 const OUTSIDE = "makes a contract outside of the folder for them";
@@ -71,8 +84,11 @@ function textOf(file: string): string {
 
 /** Whether a module outside of the folder makes a contract, so that somebody should hear of it. */
 function isMissed(path: string, text: string): boolean {
-  return text.includes(CORE) && IS_OURS.test(text) && definesContract(text) && !isInstalled(path);
+  return !isInstalled(path) && callsIt(text);
 }
+/** Whether a file is there for something else than a contract, such as a form: its schemas are for the page. */
+const isComponent = (path: string, text: string): boolean =>
+  JSX.test(path) && !definesContract(text);
 const isInstalled = (path: string): boolean => /[\\/]node_modules[\\/]/u.test(path);
 
 /** `code` cut, or the sentence that says why it wasn't. */
@@ -83,7 +99,8 @@ function cutOrWhy(path: string, code: string): { readonly code: string } | { why
       ? { why: isWhole(path, `takes all of ${CORE} under one name (import * as)`) }
       : { code: less };
   } catch (error) {
-    return { why: isWhole(path, `can't be read (${String(error)})`) };
+    const why = JSX.test(path) ? "makes a contract beside JSX" : `can't be read (${String(error)})`;
+    return { why: isWhole(path, why) };
   }
 }
 
@@ -104,16 +121,19 @@ export function esbuildContracts({ contracts }: PageContracts): EsbuildPlugin["s
         }
         const text = textOf(path);
         const warning = (what: string): EsbuildLoaded => ({ warnings: [{ text: what }] });
-        if (!folder.has(path) || !MODULE.test(path)) {
+        if (!folder.has(path)) {
           return isMissed(path, text) ? warning(isWhole(path, OUTSIDE)) : undefined;
         }
-        if (!IS_OURS.test(text)) {
+        if (!IS_OURS.test(text) || isComponent(path, text)) {
           return undefined;
         }
         let code: string;
         try {
           ({ code } = await build.esbuild.transform(text, {
-            loader: "ts",
+            // Only the app's own build knows what JSX becomes. A file that has some can't be read then, and stays whole
+            ...(JSX.test(path)
+              ? { loader: path.endsWith(".tsx") ? "tsx" : "jsx", jsx: "preserve" }
+              : { loader: "ts" }),
             target: "es2022",
             sourcemap: "inline",
             sourcefile: basename(path),
@@ -153,13 +173,13 @@ export function viteContracts({ contracts }: PageContracts): VitePlugin {
       if (isTest || options?.ssr === true || id.startsWith("\0") || !ANY_MODULE.test(path)) {
         return undefined;
       }
-      if (!folder.has(path) || !MODULE.test(path)) {
+      if (!folder.has(path)) {
         if (isMissed(path, code)) {
           this.warn(isWhole(path, OUTSIDE));
         }
         return undefined;
       }
-      if (!IS_OURS.test(code)) {
+      if (!IS_OURS.test(code) || isComponent(path, code)) {
         return undefined;
       }
       const result = cutOrWhy(path, code);

@@ -46,6 +46,31 @@ console.log(defineContract("elsewhereService", { entity: z.object({ id: z.string
   "src/comment.ts": `import { QuickdrawError } from "${CORE}";
 // Whoever calls defineContract() does it in src/contracts
 console.log(QuickdrawError);`,
+  "src/contracts/party.tsx": `import { defineContract } from "${CORE}";
+import { z } from "zod";
+const only = <T,>(value: T): T => value;
+export const NAME = only<string>("partyService");
+export const party = defineContract("partyService", { entity: z.object({ id: z.string().min(1, "words of a schema") }) });`,
+  "src/contracts/older.jsx": `import { defineContract } from "${CORE}";
+import { z } from "zod";
+export const older = defineContract("olderService", { entity: z.object({ id: z.string().min(1, "words of a schema") }) });`,
+  "src/contracts/Form.tsx": `import { z } from "zod";
+export const name = z.string().min(1, "words of a form");`,
+  "src/tsx.ts": `import { party } from "./contracts/party";\nimport { older } from "./contracts/older";\nconsole.log(party, older);`,
+  "src/form.ts": `import { name } from "./contracts/Form";\nconsole.log(name);`,
+  "src/contracts/drawn.tsx": `import { defineContract } from "${CORE}";
+import { z } from "zod";
+const h = (name: string): string => name;
+export const Drawn = (): unknown => <b>drawn</b>;
+export const drawn = defineContract("drawnService", { entity: z.object({ id: z.string().min(1, "words of a schema") }) });`,
+  "src/drawn.ts": `import { drawn } from "./contracts/drawn";\nconsole.log(drawn);`,
+  "src/qd.ts": `export { defineContract } from "${CORE}";`,
+  "src/through.ts": `import { defineContract } from "./qd";\nconsole.log(defineContract("throughService", {}));`,
+  "src/own.ts": `function defineContract(name: string): string { return name; }
+export const own = "whoever calls defineContract() hears of it";
+console.log(own, typeof defineContract);`,
+  "minified/contracts.js": `import{defineContract}from"${CORE}";const at="https://example.com",one='//';export const task=defineContract("minifiedService",{describe:"Words of a description."});`,
+  "minified/page.ts": `import { task } from "./contracts";\nconsole.log(task);`,
   "all/contracts.ts": `import * as qd from "${CORE}";\nexport const task = qd.defineContract("allService", {});`,
   "all/page.ts": `import { task } from "./contracts";\nconsole.log(task);`,
   "none/helpers.ts": `// defineContract() is somewhere else\nexport const helper = 1;`,
@@ -159,11 +184,43 @@ describe.each(Object.keys(BUNDLERS))("forPages with contracts, in %s", (name) =>
     expect((await build("src/comment.ts")).warnings).toEqual([]);
   });
 
+  it("names one outside the folder that takes defineContract from a file of the app", async () => {
+    expect((await build("src/through.ts")).warnings).toEqual([
+      expect.stringMatching(/through\.ts makes a contract outside of the folder/u),
+    ]);
+    expect((await build("src/own.ts")).warnings).toEqual([]);
+  });
+
+  it("cuts a contract in a .tsx or a .jsx file of the folder, and leaves a form there", async () => {
+    const { text, warnings } = await build("src/tsx.ts");
+    expect(text).toContain("partyService");
+    expect(text).toContain("olderService");
+    expect(text).not.toContain("words of a schema");
+    expect(warnings).toEqual([]);
+    const form = await build("src/form.ts");
+    expect(form.text).toContain("words of a form");
+    expect(form.warnings).toEqual([]);
+  });
+
+  it("finds a contract behind a web address on the same line", async () => {
+    const { text, warnings } = await build("minified/page.ts", "minified");
+    expect(text).toContain("minifiedService");
+    expect(text).not.toContain("Words of a description");
+    expect(warnings).toEqual([]);
+  });
+
   it("names a file that takes all of quickdraw-core under one name", async () => {
     const { text, warnings } = await build("all/page.ts", "all");
     expect(text).toContain("allService");
     expect(warnings).toEqual([expect.stringContaining("under one name (import * as)")]);
   });
+});
+
+it("esbuild says why a contract beside JSX stays whole: only the app's build knows what JSX becomes", async () => {
+  const build = BUNDLERS.esbuild as (typeof BUNDLERS)[string];
+  const { text, warnings } = await build("src/drawn.ts", "src/contracts");
+  expect(text).toContain("words of a schema");
+  expect(warnings).toEqual([expect.stringMatching(/drawn\.tsx makes a contract beside JSX/u)]);
 });
 
 it("esbuild's source map still finds a line of a contract", async () => {
