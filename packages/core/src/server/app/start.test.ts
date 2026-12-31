@@ -1,7 +1,7 @@
-// An app's start and its end, each in a process of its own: the fixture app
-// (`__tests__/shelfApp.ts`) writes a line for each thing that happens, and
-// these tests read what came after what. The refusals were in the quickdraw
-// template (`apps/api/src/__tests__/boot.test.ts`).
+// An app's start and its end, each in a process of its own: the fixture apps
+// (`__tests__/shelfApp.ts`, and `peopleApp.ts` with `APP=people`) write a line
+// for each thing that happens, and these tests read what came after what. The
+// refusals were in the quickdraw template (`apps/api/src/__tests__/boot.test.ts`).
 
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -171,10 +171,67 @@ describe.concurrent("an app doesn't start", { timeout: TIMEOUT_MS }, () => {
     const app = start({ ...DEVELOPMENT, PORT: String(port) });
     expect(await app.ended).toBe(1);
     other.close();
-    expect(inOrder(app.output(), ["EADDRINUSE", "the shelf is stored", "the shelf is up"])).toEqual(
-      ["the shelf is up", "the shelf is stored", "EADDRINUSE"],
-    );
+    const steps = [
+      "the shelf is up",
+      "the shelf is stored",
+      "EADDRINUSE",
+      "the database is closed",
+    ];
+    expect(inOrder(app.output(), [...steps].reverse())).toEqual(steps);
     expect(app.output()).toContain(`0.0.0.0:${port} — refusing to start`);
+  });
+
+  it("and leaves a database alone that it never opened", async () => {
+    const app = start({ ...DEVELOPMENT, SHELVES: "many" });
+    expect(await app.ended).toBe(1);
+    expect(app.output()).not.toContain("the database is closed");
+  });
+});
+
+describe.concurrent("an app that leaves its sign-in to quickdraw", { timeout: TIMEOUT_MS }, () => {
+  const PEOPLE = { APP: "people" };
+  const NO_SESSION =
+    "The Prisma schema has no model Session. Add it, or give signIn sessions of the app's own";
+
+  it("starts over its tables, and deletes the sessions there that are over", async () => {
+    const app = start({ ...DEVELOPMENT, ...PEOPLE, DATABASE: "here", ENABLE_MOCK_OAUTH: "true" });
+    const url = await app.address();
+    expect(await (await fetch(`${url}/auth/providers`)).json()).toMatchObject({
+      providers: [{ id: "mock" }],
+    });
+    await app.says('Deleted expired sessions {"count":1}');
+    app.tell("SIGTERM");
+    expect(await app.ended).toBe(0);
+  });
+
+  it("doesn't start without one of them, and closes the database that it opened to look", async () => {
+    const app = start({ ...PRODUCTION, ...PEOPLE, LACKS: "Session" });
+    expect(await app.ended).toBe(1);
+    const steps = ["a client opens", `${NO_SESSION} — refusing to start`, "the database is closed"];
+    expect(inOrder(app.output(), [...steps].reverse())).toEqual(steps);
+  });
+
+  it("waits only a moment for a database that doesn't close", async () => {
+    const env = { ...PRODUCTION, ...PEOPLE, LACKS: "Session", DATABASE_END: "60000" };
+    const app = start(env);
+    expect(await app.ended).toBe(1);
+    expect(app.output()).toContain("the database closes");
+    expect(app.output()).not.toContain("the database is closed");
+  });
+
+  it("opens no database while a setting is missing", async () => {
+    const { DATABASE_URL: _url, ...unset } = PRODUCTION;
+    const app = start({ ...unset, ...PEOPLE, LACKS: "Session" });
+    expect(await app.ended).toBe(1);
+    expect(app.output()).toContain("Missing required environment variables: DATABASE_URL — ");
+    expect(app.output().match(/refusing to start/g)).toHaveLength(1);
+    expect(app.output()).not.toMatch(/a client opens|the database closes/);
+  });
+
+  it("says in development, too, that DATABASE_URL is missing", async () => {
+    expect(await refusals({ ...DEVELOPMENT, ...PEOPLE })).toEqual([
+      "DATABASE_URL environment variable is not set",
+    ]);
   });
 });
 

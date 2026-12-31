@@ -4,7 +4,8 @@
 
 import { describe, expect, it, vi } from "vitest";
 import { createHarness } from "../../prisma/__tests__/harness";
-import { people, profileOf, withSchemaText } from "./__tests__/people";
+import { withSchemaText } from "../../prisma/__tests__/withSchemaText";
+import { people, profileOf } from "./__tests__/people";
 import { withFreeName } from "./freeName";
 import { upsertOAuthUser } from "./users";
 

@@ -65,7 +65,8 @@
 //   the packages for traces and the MCP bridge only once they are wanted, and
 //   serves an app that `defineApp` made: its own route, its sign-in and a call;
 //   `./testing`'s `testServer` runs the same app, and neither its code nor its
-//   declarations name Express;
+//   declarations name Express; both refuse one that leaves its sign-in to
+//   quickdraw over a database without the tables for it;
 // - the built tracked-writes adapter (`./prisma`) imports nothing from Prisma,
 //   refuses a value that is not a Prisma client, and shares one storage
 //   lookup with `./server`;
@@ -231,6 +232,7 @@ const expectations = {
       "defaultServiceAccess",
       "isDevelopmentEnv",
       "jwtSecretFromEnv",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -256,6 +258,14 @@ const expectations = {
       "optionalSessionOf",
       "createRequireAuth",
       "extractBearerOrCookieToken",
+      "upsertOAuthUser",
+      "withFreeName",
+      "prismaSessions",
+      "deleteExpiredSessions",
+      "createGrantsLoader",
+      "listDemoUsers",
+      "prismaDevCredentials",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -388,6 +398,7 @@ const expectations = {
       "entityKey",
       "collectionKey",
       "KEY_ROOT",
+      "safeImageUrl",
     ],
     client: false,
   },
@@ -1697,6 +1708,19 @@ await builtApp.close();
 const testedApp = await testing.testServer(smallApp, { database: smallDatabase });
 assert.equal(await testedApp.as(null).echoService.say("in process"), "IN PROCESS");
 await testedApp.close();
+// Left to quickdraw, the sign-in wants its tables, and says so before anybody signs in.
+const peopleApp = defineApp(app, {
+  name: "smoke-people",
+  database: smallDatabase,
+  services: [echoService],
+  signIn: { with: ["demo"] },
+  logger: quiet,
+});
+const noTables = /^The database has no Prisma client, as `prisma`\. Add it/;
+await assert.rejects(peopleApp.build({ database: smallDatabase }), { message: noTables });
+await assert.rejects(testing.testServer(peopleApp, { database: smallDatabase }), {
+  message: noTables,
+});
 if (builtEnv === undefined) {
   delete process.env.NODE_ENV;
 } else {

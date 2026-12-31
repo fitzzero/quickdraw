@@ -1,7 +1,8 @@
 // How one signs in to an app that `defineApp` made: what the app says of it
 // (`SignIn`), and what quickdraw makes of that, namely the auth routes for
 // Express and `createServer`'s `auth`. The template had it in
-// `apps/api/src/auth/index.ts`.
+// `apps/api/src/auth/index.ts`. What an app may leave out is made in
+// `managedSignIn.ts`.
 
 import type { Logger } from "../../contract/logger";
 import {
@@ -11,6 +12,7 @@ import {
   google,
   mock,
   socketAuth,
+  type AuthProfile,
   type AuthProvider,
   type AuthRoutes,
   type AuthRoutesOptions,
@@ -21,8 +23,16 @@ import {
   type SessionKeys,
   type SessionStore,
 } from "../auth";
+import type { SessionTable, SignInDatabase, USER_COLUMNS, UserTable } from "../auth/tables";
 import type { ServerAuth } from "../transports/auth";
-import type { MaybePromise, Principal, PrincipalOf, QuickdrawTypes, ServiceGrants } from "../types";
+import type {
+  DbOf,
+  MaybePromise,
+  Principal,
+  PrincipalOf,
+  QuickdrawTypes,
+  ServiceGrants,
+} from "../types";
 import { grantsSourceOf } from "./app";
 import { apiUrl, isDevelopmentEnv, jwtSecretFromEnv, localApiUrl } from "./settings";
 
@@ -32,6 +42,7 @@ type HostedSignIn = "google" | "discord" | "github";
 /** One way to sign in: a name that quickdraw knows, or a provider as `createAuthRoutes` takes it. */
 type WayToSignIn = HostedSignIn | "demo" | AuthProvider;
 
+/** What every app can say of its sign-in, whatever its database is. */
 interface SignInParts<P extends Principal> {
   /**
    * The ways to sign in, in the order in which a page lists them.
@@ -44,30 +55,115 @@ interface SignInParts<P extends Principal> {
    * - Anything else that `createAuthRoutes` takes, such as `guest(…)`.
    */
   readonly with: readonly WayToSignIn[];
-  /** Where sessions are stored. */
+  /**
+   * Who may sign in: asked at each sign-in, before anybody is looked for or
+   * stored. Whoever gets anything but `true` lands on `errorPath` with
+   * `?error=denied`. Without it, everybody may who has an account there.
+   *
+   * `profile.email` is `null` unless the provider has verified it, since
+   * anybody can type in somebody else's. A guest has no profile, and isn't
+   * asked about. Whoever is signed in already stays so.
+   *
+   * @example
+   * allow: ({ email }) => email?.endsWith("@example.com") ?? false,
+   */
+  readonly allow?: (profile: AuthProfile, provider: string) => MaybePromise<boolean>;
+  /**
+   * Called once somebody signed out of a session (its id), or of all that they
+   * have (`null`), after the pages of it were closed: for what else the app
+   * keeps open with it. A failure is logged, and the sign-out stands.
+   */
+  readonly onRevoke?: AuthRoutesOptions["onRevoke"];
+  /**
+   * Who `"demo"` shows. Default: the first twenty users, in an app whose
+   * Prisma schema has the table `User`.
+   */
+  readonly demoUsers?: () => Promise<MockOAuthUser[]>;
+  /**
+   * Somebody by their id alone, or `null`: for tools on a developer's machine.
+   * It's only asked with `ENABLE_DEV_CREDENTIALS=true`, in development and in
+   * tests. Default: anybody in the table `User`, in an app without an
+   * `onLogin` of its own, and nobody in any other. `false` is nobody.
+   */
+  readonly devCredentials?: DevCredentials<P> | false;
+  /** Where a sign-in ends, in the web app. Default: `/auth/callback`. */
+  readonly successPath?: string;
+  /** Where one ends that failed, with `?error=`. Default: `/auth/login`. */
+  readonly errorPath?: string;
+}
+
+interface Sessions {
+  /**
+   * Where sessions are stored. Default: the table `Session` of the app's
+   * Prisma schema (`prismaSessions`). When TypeScript asks for it, the schema
+   * lacks that table or a column of it. The README lists them.
+   */
   readonly sessions: SessionStore;
-  /** Who somebody is in this app: their id, or `null` to refuse them. */
+}
+
+interface Login {
+  /**
+   * Who somebody is in this app: their id, or `null` to refuse them. Default:
+   * their row in the table `User` of the app's Prisma schema, which their
+   * first sign-in makes (`upsertOAuthUser`). When TypeScript asks for it, the
+   * schema lacks `User`, `Account` or a column of them. The README lists them.
+   */
   readonly onLogin: AuthRoutesOptions["onLogin"];
-  /** What somebody may do in each service. It's asked again whenever their stored grants change. */
+}
+
+/** Without an `onLogin` of the app's own: what somebody new starts with. */
+interface Newcomers<Db> {
+  readonly onLogin?: undefined;
+  /**
+   * What somebody new starts with. It runs right after their first sign-in made
+   * their row, in the same transaction: write through `tx`, and when it fails,
+   * nothing of them is stored and they aren't signed in. It may run again for
+   * the same person after a try that was undone, so do nothing in here that a
+   * transaction can't take back.
+   *
+   * @example
+   * onNewUser: ({ id }, tx) => tx.list.create({ data: { title: "My first list", ownerId: id } }),
+   */
+  readonly onNewUser?: (user: { readonly id: string }, tx: Db) => MaybePromise<unknown>;
+}
+
+interface Grants {
+  /**
+   * What somebody may do in each service. It's asked again whenever their
+   * stored grants change. Default: `serviceAccess` in the table `User` of the
+   * app's Prisma schema, over `SERVICE_DEFAULT_ACCESS`, and Admin in every
+   * service for whoever has a verified address of `ADMIN_EMAILS`
+   * (`createGrantsLoader`). When TypeScript asks for it, the schema lacks a
+   * column of these. The README lists them.
+   */
   readonly grants: (userId: string) => MaybePromise<ServiceGrants>;
   /**
    * Where the grants are stored, in a row whose id is the user's. Default:
    * `{ model: "user", column: "serviceAccess" }`.
    */
   readonly grantsIn?: { readonly model: string; readonly column: string };
-  /** Who `"demo"` shows. */
-  readonly demoUsers?: () => Promise<MockOAuthUser[]>;
-  /**
-   * Somebody by their id alone, or `null`: for tools on a developer's machine.
-   * It's only asked with `ENABLE_DEV_CREDENTIALS=true`, in development and in
-   * tests.
-   */
-  readonly devCredentials?: DevCredentials<P>;
-  /** Where a sign-in ends, in the web app. Default: `/auth/callback`. */
-  readonly successPath?: string;
-  /** Where one ends that failed, with `?error=`. Default: `/auth/login`. */
-  readonly errorPath?: string;
 }
+
+/** Without `grants` of the app's own, they are where quickdraw keeps them. */
+interface NoGrants {
+  readonly grants?: undefined;
+  readonly grantsIn?: undefined;
+}
+
+// Each part can be left out when the database `D` has the tables for it. With
+// any other, and with one that nobody has said (`unknown`), it has to be there.
+
+type SessionsOver<D> = D extends { readonly prisma: { readonly session: SessionTable } }
+  ? Partial<Sessions>
+  : Sessions;
+
+type LoginOver<D, Db> = D extends { readonly db: SignInDatabase } ? Login | Newcomers<Db> : Login;
+
+type GrantsOver<D> = D extends {
+  readonly prisma: { readonly user: UserTable<(typeof USER_COLUMNS)["grants"][number]> };
+}
+  ? Grants | NoGrants
+  : Grants;
 
 /** Who somebody is without a `loadPrincipal`. */
 interface SignedIn {
@@ -91,19 +187,43 @@ type LoadPrincipal<P extends Principal> = SignedIn extends P
 
 /**
  * How one signs in to an app, as `defineApp` takes it. `T` are the app's types
- * (`initQuickdraw<T>()`).
+ * (`initQuickdraw<T>()`), and `D` is its database (`typeof database`).
+ *
+ * With the tables `User`, `Account` and `Session` in the app's Prisma schema
+ * (the README lists their columns), it takes no more than the ways to sign in:
+ * where sessions are, who somebody is and what they may do is there. Whichever
+ * of these an app says itself is its own from then on. An app with another
+ * database, or with other tables, says them all. So does a `SignIn<T>`
+ * without its `D`.
  *
  * @example
- * export const signIn = ({ db, prisma }: typeof database): SignIn<AppTypes> => ({
- *   with: ["google", "discord", "demo"],
- *   sessions: prismaSessions(prisma),
- *   onLogin: (profile, provider) => qd.run(() => upsertUser(db, profile, provider)),
- *   grants: (userId) => grantsOf(prisma, userId),
- *   demoUsers: () => listDemoUsers(prisma),
+ * signIn: {
+ *   with: ["google", "discord", "github", "demo"],
+ *   onNewUser: ({ id }, tx) => tx.list.create({ data: { title: "My first list", ownerId: id } }),
+ * },
+ *
+ * @example
+ * // All of it the app's own
+ * export const signIn = ({ db }: typeof database): SignIn<AppTypes> => ({
+ *   with: ["google", "discord"],
+ *   sessions: sessionStore(db),
+ *   onLogin: (profile, provider) => findOrCreateUser(db, profile, provider),
+ *   grants: (userId) => grantsOf(db, userId),
  * });
  */
-export type SignIn<T extends QuickdrawTypes = QuickdrawTypes> = SignInParts<PrincipalOf<T>> &
+export type SignIn<T extends QuickdrawTypes = QuickdrawTypes, D = unknown> = SignInParts<
+  PrincipalOf<T>
+> &
+  SessionsOver<D> &
+  LoginOver<D, DbOf<T>> &
+  GrantsOver<D> &
   LoadPrincipal<PrincipalOf<T>>;
+
+/** The same of an app whose types nobody knows any more, whatever it leaves out. */
+export type GivenSignIn = SignInParts<Principal> &
+  Partial<Sessions & Grants & Login> &
+  Pick<Newcomers<unknown>, "onNewUser"> &
+  LoadPrincipal<Principal>;
 
 const HOSTED: Readonly<
   Record<HostedSignIn, (keys: OptionalClientOptions) => OAuthSignInProvider | undefined>
@@ -130,7 +250,7 @@ function settingsOf(id: HostedSignIn): readonly [id: string, secret: string] {
  * only in development and in tests, since nobody is offered it elsewhere.
  */
 export function signInProblems(
-  { with: named }: Pick<SignIn, "with">,
+  { with: named }: Pick<GivenSignIn, "with">,
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
   const isSet = (name: string): boolean => (env[name] ?? "") !== "";
@@ -202,7 +322,7 @@ export function openSignIn(
       authenticate: socketAuth({
         ...keys,
         allowedOrigins,
-        ...(byIdAlone && devCredentials !== undefined && { devCredentials }),
+        ...(byIdAlone && devCredentials && { devCredentials }),
         ...(loadPrincipal !== undefined && {
           loadPrincipal: (userId: string) => loadPrincipal(userId),
         }),

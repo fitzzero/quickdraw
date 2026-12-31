@@ -68,13 +68,14 @@ type LoadPrincipal<P extends Principal> = (userId: string) => MaybePromise<P | n
  * setting of the app's own beside that, as `defineApp` does with
  * `ENABLE_DEV_CREDENTIALS`.
  */
-export function prismaDevCredentials(prisma: {
-  readonly user: UserTable<"id">;
-}): DevCredentials<Principal>;
 export function prismaDevCredentials<P extends Principal>(
   prisma: { readonly user: UserTable<"id"> },
   loadPrincipal: LoadPrincipal<P>,
 ): DevCredentials<P>;
+export function prismaDevCredentials(
+  prisma: { readonly user: UserTable<"id"> },
+  loadPrincipal?: LoadPrincipal<Principal>,
+): DevCredentials<Principal>;
 export function prismaDevCredentials(
   prisma: { readonly user: UserTable<"id"> },
   loadPrincipal: LoadPrincipal<Principal> = (userId) => ({ userId, kind: "user" }),

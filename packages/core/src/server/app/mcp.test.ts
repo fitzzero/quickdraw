@@ -1,6 +1,6 @@
 // `startMcp` as an MCP client runs it: a process of its own with stdin and
 // stdout, whose app writes to stdout while it is loaded
-// (`__tests__/shelfApp.ts`).
+// (`__tests__/shelfApp.ts`, and `peopleApp.ts` with `APP=people`).
 
 import { spawn } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -151,6 +151,27 @@ describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
     const [count, reader] = await Promise.all(asked.map((id) => agent.answer(id)));
     expect(count).toEqual({ content: [{ type: "text", text: "3" }] });
     expect(JSON.stringify(reader)).toContain("tillService");
+  });
+
+  it("finds a person's grants in the tables that quickdraw's own sign-in has", async () => {
+    const agent = client({ APP: "people", DATABASE: "here", MCP_USER_ID: "ada" });
+    expect(await agent.call("aboutService_me")).toEqual({
+      userId: "ada",
+      kind: "agent",
+      serviceAccess: { aboutService: "Moderate" },
+    });
+    agent.end();
+    expect(await agent.ended).toBe(0);
+  });
+
+  it("doesn't start without those tables", async () => {
+    const DATABASE_URL = "postgresql://boot:boot@127.0.0.1:1/boot";
+    const agent = client({ APP: "people", LACKS: "User", DATABASE_URL });
+    expect(await agent.ended).toBe(1);
+    expect(agent.lines()).toEqual([]);
+    expect(agent.stderr()).toContain(
+      "The Prisma schema has no model User. Add it, or give signIn onLogin, grants and demoUsers of the app's own — refusing to start",
+    );
   });
 
   it("refuses by what is wrong, on stderr alone", async () => {

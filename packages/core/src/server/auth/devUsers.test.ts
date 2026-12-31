@@ -1,7 +1,8 @@
 // The sign-ins for development over the table `User` (`devUsers.ts`).
 
 import { describe, expect, it, vi } from "vitest";
-import { people, withSchemaText } from "./__tests__/people";
+import { withSchemaText } from "../../prisma/__tests__/withSchemaText";
+import { people } from "./__tests__/people";
 import { listDemoUsers, prismaDevCredentials } from "./devUsers";
 
 const at = people();

@@ -30,8 +30,15 @@ export interface AppDefinition<
   /** What `openDatabase` gives. A test hands in another one. */
   readonly database: D;
   readonly services: S;
-  /** How one signs in. A function of the database, so that a test signs people in with its own. */
-  readonly signIn: SignIn<T> | OfDatabase<DatabaseOf<D>, SignIn<T>>;
+  /**
+   * How one signs in. With the tables `User`, `Account` and `Session` in the
+   * app's Prisma schema, the ways to do it are enough. What needs the database
+   * itself is a function of it, so that a test signs people in with its own.
+   *
+   * @example
+   * signIn: { with: ["google", "discord", "github", "demo"] },
+   */
+  readonly signIn: SignIn<T, DatabaseOf<D>> | OfDatabase<DatabaseOf<D>, SignIn<T, DatabaseOf<D>>>;
   /**
    * Files with settings for a developer's own machine, the first one first.
    * What is set already stays, and a file that isn't there is no mistake.

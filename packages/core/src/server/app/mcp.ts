@@ -8,40 +8,20 @@
 // a function, and not the app.
 
 import type { Writable } from "node:stream";
-import { QuickdrawError } from "../../protocol/errors";
 import { guardLogger, type Logger } from "../observability/guardLogger";
 import type { AnyService } from "../service";
-import type { Principal } from "../types";
-import { definedBy, grantsSourceOf, signInOver, type AnyDefined, type App } from "./app";
+import { definedBy, grantsSourceOf, type App } from "./app";
 import { createServerLogger } from "./logger";
+import { resolveSignIn } from "./managedSignIn";
+import { agentOf } from "./mcpAgent";
 import { endAll, exit, readEnvFiles, refuse, takeStdout } from "./ownProcess";
 import { Refusal } from "./problems";
 import { defaultAccessProblem, jwtSecretFromEnv, versionFromEnv } from "./settings";
 
-type AnyDefinition = AnyDefined["definition"];
-type AnySignIn = ReturnType<typeof signInOver>;
-
-/** Who the agent is: it acts for the person of `MCP_USER_ID`, with their grants, or for nobody. */
-async function agentOf(signIn: AnySignIn, mcp: AnyDefinition["mcp"]): Promise<Principal | null> {
-  const userId = process.env.MCP_USER_ID ?? "";
-  if (userId === "") {
-    return null;
-  }
-  const byDefault = async (): Promise<Principal | null> => {
-    const { loadPrincipal } = signIn;
-    const person = loadPrincipal === undefined ? { userId } : await loadPrincipal(userId);
-    return person && { ...person, kind: "agent" };
-  };
-  const agent = await (mcp?.loadPrincipal === undefined ? byDefault() : mcp.loadPrincipal(userId));
-  if (agent === null) {
-    throw new QuickdrawError("UNAUTHENTICATED", "MCP_USER_ID names nobody who may sign in");
-  }
-  return { ...agent, serviceAccess: agent.serviceAccess ?? (await signIn.grants(userId)) };
-}
-
 /** Serves an app's tools on `output`. Resolves with what the end needs, once an agent may ask. */
 async function serve(app: unknown, output: Writable, ends: AbortSignal) {
-  const { qd, definition } = definedBy(app, "startMcp");
+  const defined = definedBy(app, "startMcp");
+  const { qd, definition } = defined;
   const { database, services, mcp } = definition;
   const logger: Logger = guardLogger(definition.logger ?? createServerLogger());
   readEnvFiles(definition.envFiles);
@@ -55,7 +35,7 @@ async function serve(app: unknown, output: Writable, ends: AbortSignal) {
 
   // An app without agents never loads it
   const { createMcpRegistry, createMcpStdioServer } = await import("../mcp");
-  const signIn = signInOver(definition, database);
+  const signIn = resolveSignIn(defined, database, logger);
   const dispatcher = qd.createDispatcher({
     ...definition.server,
     services,

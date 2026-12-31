@@ -9,7 +9,7 @@ import { errorText, type Logger } from "../../contract/logger";
 import { describeError } from "../pipeline/metrics";
 import { Refusal } from "./problems";
 
-/** How long the end waits for the last lines to leave. */
+/** How long the end waits for the last lines to leave, and before them for what a refusal ends. */
 const FLUSH_MS = 1_000;
 
 /**
@@ -30,11 +30,23 @@ export function readEnvFiles(files: readonly URL[] = []): void {
   }
 }
 
+/** Resolves with `work`, or after {@link FLUSH_MS} without it. */
+async function forAMoment(work: Promise<unknown>): Promise<void> {
+  const timeout = new Promise((resolve) => {
+    setTimeout(resolve, FLUSH_MS);
+  });
+  await Promise.race([work, timeout]);
+}
+
+/** What has to end, by the name that the log has for it. */
+type Ends = Readonly<Record<string, () => Promise<unknown>>>;
+
 /**
  * Says why this process doesn't start, a line for each reason, and ends it.
- * What nobody saw coming has its stack beside it.
+ * What nobody saw coming has its stack beside it. What is open by then is in
+ * `ends`. It has only a moment for its end: it may be what is broken.
  */
-export async function refuse(logger: Logger, error: unknown): Promise<never> {
+export async function refuse(logger: Logger, error: unknown, ends: Ends = {}): Promise<never> {
   if (error instanceof Refusal) {
     for (const reason of error.reasons) {
       logger.error(`${reason} — refusing to start`);
@@ -42,6 +54,7 @@ export async function refuse(logger: Logger, error: unknown): Promise<never> {
   } else {
     logger.error(`${errorText(error)} — refusing to start`, { error: describeError(error) });
   }
+  await forAMoment(endAll(logger, ends));
   return await exit(1);
 }
 
@@ -69,10 +82,7 @@ export async function exit(code: number, ...others: readonly Writable[]): Promis
         stream.write("", resolve);
       }),
   );
-  const timeout = new Promise((resolve) => {
-    setTimeout(resolve, FLUSH_MS);
-  });
-  await Promise.race([Promise.all(written), timeout]);
+  await forAMoment(Promise.all(written));
   process.exit(code);
 }
 
@@ -94,10 +104,7 @@ export function toldToStop(logger: Logger): Promise<void> {
 }
 
 /** Ends one after the other, also when one of them fails. Resolves with whether none did. */
-export async function endAll(
-  logger: Logger,
-  ends: Readonly<Record<string, () => Promise<unknown>>>,
-): Promise<boolean> {
+export async function endAll(logger: Logger, ends: Ends): Promise<boolean> {
   let isClean = true;
   for (const [what, end] of Object.entries(ends)) {
     try {

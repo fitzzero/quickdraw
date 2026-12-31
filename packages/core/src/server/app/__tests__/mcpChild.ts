@@ -3,4 +3,6 @@
 
 import { startMcp } from "../index";
 
-await startMcp(() => import("./shelfApp"));
+await (process.env.APP === "people"
+  ? startMcp(() => import("./peopleApp"))
+  : startMcp(() => import("./shelfApp")));

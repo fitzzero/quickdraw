@@ -4,7 +4,6 @@
 
 import { afterAll, beforeAll, beforeEach } from "vitest";
 import { createHarness, type Harness } from "../../../prisma/__tests__/harness";
-import { schemaTextOf } from "../../../prisma/schemaText";
 import { captureLogger, type CapturingLogger } from "../../__tests__/fixtures";
 import type { WriteRecord } from "../../uow/types";
 import type { AuthProfile } from "../routes/providers";
@@ -118,16 +117,4 @@ export function people() {
       return { users, accounts, sessions };
     },
   };
-}
-
-/**
- * `client`, in an app whose Prisma schema is another one: its text is what
- * `edit` makes of it. The database stays as it is.
- */
-export function withSchemaText<C extends object>(client: C, edit: (text: string) => string): C {
-  const text = edit(schemaTextOf(client) ?? "");
-  return new Proxy(client, {
-    get: (target, name) =>
-      name === "_engineConfig" ? { inlineSchema: text } : (Reflect.get(target, name) as unknown),
-  });
 }
