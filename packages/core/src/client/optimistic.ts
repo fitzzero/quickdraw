@@ -472,7 +472,7 @@ function expire(layers: Layers): void {
   discard(
     layers,
     [...layers.byRow.values()].flat().filter(isDue),
-    layers.additions.all().filter(isDue),
+    layers.additions.due(now, FINISHED_LAYER_MS),
   );
   armExpiry(layers);
 }

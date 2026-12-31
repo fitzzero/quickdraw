@@ -18,7 +18,14 @@ import type { Revision } from "../../protocol/envelope";
 import { QuickdrawError, fromWire } from "../../protocol/errors";
 import { isRecord } from "../../protocol/guards";
 import type { ScopeEvidence, ScopeRef } from "../additions";
-import { DEFAULT_BACKOFF_MS, retryAfterOf } from "../backoff";
+import {
+  DEFAULT_BACKOFF_MS,
+  isFinalSubscriptionRefusal,
+  refusalRetryDelayMs,
+  retryAfterOf,
+} from "../backoff";
+
+export { isFinalSubscriptionRefusal, refusalRetryDelayMs };
 import type { QuickdrawConnection } from "../connection";
 import type { CollectionQueryKey, EntityQueryKey } from "../keys";
 import { subscriptionLimits, type SubscriptionEvent, type SubscriptionLimits } from "../lane";

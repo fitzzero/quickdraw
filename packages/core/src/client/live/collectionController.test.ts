@@ -10,6 +10,7 @@
 // `live.test.ts`.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { QuickdrawError } from "../../protocol/errors";
 import { deferred, tick } from "../../server/__tests__/fixtures";
 import { collectionKey } from "../keys";
 import { mutateOptimistically } from "../optimisticCall";
@@ -66,6 +67,7 @@ function frame(rev: number, deltas: readonly unknown[], collection = "byChat") {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -528,6 +530,252 @@ describe.each(CACHES)("over $name", (kind) => {
       // The write's own frame ends it.
       fake.deliver("qd:c", frame(301, [{ t: "patched", id: "a", d: { v: 9 } }]));
       expect(shown()).toEqual(row("a", 1));
+    });
+  });
+
+  describe("transient refusal retries", () => {
+    it("retries non-final refusals with 1 s -> 3 s -> 10 s -> 30 s backoff, keeps cached rows, honors retryAfterMs, and settles refresh()", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const { fake, live, entry, ids } = setup();
+      const { controller } = live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      expect(ids()).toEqual(["a"]);
+
+      // Reconnect hits a transient INTERNAL refusal; cached rows stay visible.
+      fake.disconnect();
+      fake.reconnect();
+      expect(fake.sent("qd:col:sub")).toHaveLength(2);
+      fake.answer("qd:col:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      expect(ids()).toEqual(["a"]);
+      expect(entry()?.error?.code).toBe("INTERNAL");
+
+      // Step 0 -> 1 s, step 1 -> 3 s, step 2 -> 10 s, step 3 -> 30 s, step 4 -> 30 s.
+      for (const [sentIndex, delay] of [
+        [2, 1_000],
+        [3, 3_000],
+        [4, 10_000],
+        [5, 30_000],
+      ] as const) {
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(fake.sent("qd:col:sub")).toHaveLength(sentIndex);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(fake.sent("qd:col:sub")).toHaveLength(sentIndex + 1);
+        expect(fake.sent("qd:col:sub")[sentIndex]?.frame).toMatchObject({ since: 100 });
+        fake.answer("qd:col:sub", sentIndex, {
+          ok: false,
+          e: { code: "TIMEOUT", message: "Database busy" },
+        });
+      }
+      // Clamped at 30 s.
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(fake.sent("qd:col:sub")).toHaveLength(6);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.sent("qd:col:sub")).toHaveLength(7);
+      // Explicit retryAfterMs larger than the step is honored.
+      fake.answer("qd:col:sub", 6, {
+        ok: false,
+        e: { code: "TIMEOUT", message: "Try later", data: { retryAfterMs: 45_000 } },
+      });
+      await vi.advanceTimersByTimeAsync(44_999);
+      expect(fake.sent("qd:col:sub")).toHaveLength(7);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fake.sent("qd:col:sub")).toHaveLength(8);
+
+      // Recovery clears error and resumes live deltas.
+      fake.answer("qd:col:sub", 7, {
+        ok: true,
+        resumed: true,
+        rev: 200,
+        deltas: [{ t: "added", item: row("b", 2) }],
+      });
+      expect(entry()?.error).toBeNull();
+      expect(ids()).toEqual(["a", "b"]);
+      fake.deliver("qd:c", frame(300, [{ t: "added", item: row("c", 3) }]));
+      expect(ids()).toEqual(["a", "b", "c"]);
+
+      // refresh() settles promptly even when a transient refusal arms a retry timer.
+      const refreshed = controller.refresh();
+      fake.answer("qd:col:sub", 8, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await expect(refreshed).resolves.toBeUndefined();
+      // Backoff reset after recovery, so next retry fires at 1 s.
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.sent("qd:col:sub")).toHaveLength(10);
+    });
+
+    it("does not retry final refusals and cancels pending retry timers on dispose or close", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      for (const code of ["FORBIDDEN", "NOT_FOUND", "VALIDATION", "UNAUTHENTICATED"] as const) {
+        const { fake, live, entry } = setup();
+        const holding = live.collections.subscribe(target, SCOPE);
+        fake.answer("qd:col:sub", 0, { ok: false, e: { code, message: code } });
+        expect(entry()?.error?.code).toBe(code);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(fake.sent("qd:col:sub")).toHaveLength(1);
+        holding.release();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+
+      // Disposing cancels the retry timer immediately and stops deferring additions.
+      const disposed = setup();
+      const holding = disposed.live.collections.subscribe(target, SCOPE);
+      disposed.fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      const add = mutateOptimistically(
+        disposed.overlays,
+        { service: "chatService", entityOutput: false },
+        (_input, cache) => {
+          cache.addItem("byChat", SCOPE, { id: "new-1", v: 2 });
+        },
+        {},
+        () => Promise.resolve({ id: "new-1", v: 2 }),
+      );
+      await add;
+      disposed.fake.disconnect();
+      disposed.fake.reconnect();
+      disposed.fake.answer("qd:col:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      holding.release();
+      await vi.advanceTimersByTimeAsync(1);
+      // After 10 s the addition expires because the scope was released, leaving zero timers.
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(disposed.overlays.view("chatService").added("byChat", SCOPE)).toEqual([]);
+      expect(disposed.fake.sent("qd:col:sub")).toHaveLength(2);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Closing the connection while a scope retries with a finished addition leaves zero timers.
+      const closed = setup();
+      closed.live.collections.subscribe(target, SCOPE);
+      closed.fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      closed.fake.disconnect();
+      closed.fake.reconnect();
+      closed.fake.answer("qd:col:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await mutateOptimistically(
+        closed.overlays,
+        { service: "chatService", entityOutput: false },
+        (_input, cache) => {
+          cache.addItem("byChat", SCOPE, { id: "new-2", v: 3 });
+        },
+        {},
+        () => Promise.resolve({ id: "new-2", v: 3 }),
+      );
+      closed.fake.close();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("keeps a finished optimistic addition alive past 10 s while the scope retries transiently, then settles it", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const { fake, live, overlays, ids } = setup();
+      live.collections.subscribe(target, SCOPE);
+      fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      fake.disconnect();
+      fake.reconnect();
+      fake.answer("qd:col:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      const added = mutateOptimistically(
+        overlays,
+        { service: "chatService", entityOutput: false },
+        (_input, cache) => {
+          cache.addItem("byChat", SCOPE, { id: "new-1", v: 2 });
+        },
+        {},
+        () => Promise.resolve({ id: "new-1", v: 2 }),
+      );
+      await added;
+      // Fail 1 s and 3 s retries -> still retrying across the 10 s expiry mark.
+      await vi.advanceTimersByTimeAsync(1_000);
+      fake.answer("qd:col:sub", 2, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await vi.advanceTimersByTimeAsync(3_000);
+      fake.answer("qd:col:sub", 3, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await vi.advanceTimersByTimeAsync(9_999);
+      // At 13.999 s the finished addition is still alive!
+      expect(overlays.view("chatService").added("byChat", SCOPE)).toEqual([
+        { item: { id: "new-1", v: 2 }, pending: false, unknown: false },
+      ]);
+      // At 14 s the 10 s retry fires and succeeds with the real row.
+      await vi.advanceTimersByTimeAsync(1);
+      fake.answer("qd:col:sub", 4, {
+        ok: true,
+        resumed: true,
+        rev: 200,
+        deltas: [{ t: "added", item: row("new-1", 2) }],
+      });
+      expect(overlays.view("chatService").added("byChat", SCOPE)).toEqual([]);
+      expect(ids()).toEqual(["a", "new-1"]);
+    });
+
+    it("retries the outcome-check load after a TIMEOUT mutation until the server confirms or refuses it", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      for (const stored of [true, false]) {
+        const { fake, live, overlays, ids } = setup();
+        live.collections.subscribe(target, SCOPE);
+        fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+        const done = mutateOptimistically(
+          overlays,
+          { service: "chatService", entityOutput: false },
+          (_input, cache) => {
+            cache.addItem("byChat", SCOPE, { id: "m-1", v: 2 }, { onRefused: "keep" });
+          },
+          {},
+          () => Promise.reject(new QuickdrawError("TIMEOUT", "No answer")),
+        );
+        await expect(done).rejects.toMatchObject({ code: "TIMEOUT" });
+        await Promise.resolve();
+        // Immediate outcome-check qd:col:sub fails transiently with INTERNAL.
+        expect(fake.sent("qd:col:sub")).toHaveLength(2);
+        fake.answer("qd:col:sub", 1, {
+          ok: false,
+          e: { code: "INTERNAL", message: "Internal error" },
+        });
+        expect(overlays.view("chatService").added("byChat", SCOPE)).toEqual([
+          { item: { id: "m-1", v: 2 }, pending: true, unknown: true },
+        ]);
+        expect(overlays.view("chatService").refused("byChat", SCOPE)).toEqual([]);
+
+        // Retry after 1 s succeeds.
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(fake.sent("qd:col:sub")).toHaveLength(3);
+        fake.answer("qd:col:sub", 2, {
+          ok: true,
+          resumed: true,
+          rev: 200,
+          deltas: stored ? [{ t: "added", item: row("m-1", 2) }] : [],
+        });
+        expect(overlays.view("chatService").added("byChat", SCOPE)).toEqual([]);
+        if (stored) {
+          expect(ids()).toEqual(["a", "m-1"]);
+          expect(overlays.view("chatService").refused("byChat", SCOPE)).toEqual([]);
+        } else {
+          expect(ids()).toEqual(["a"]);
+          expect(overlays.view("chatService").refused("byChat", SCOPE)).toEqual([
+            expect.objectContaining({
+              item: { id: "m-1", v: 2 },
+              error: expect.objectContaining({ code: "TIMEOUT" }),
+            }),
+          ]);
+        }
+      }
     });
   });
 });

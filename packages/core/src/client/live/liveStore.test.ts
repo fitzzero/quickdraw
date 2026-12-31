@@ -5,7 +5,7 @@
 // (`__tests__/caches.ts`), and `test/client-core/liveStore.test.ts` runs it
 // against a real server with React and TanStack refused.
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineContract } from "../../contract/defineContract";
 import { mutation } from "../../contract/methods";
@@ -118,6 +118,11 @@ async function loaded() {
   expect(scope.current().items).toEqual([message("m1")]);
   return { ...t, scope, row, rowKey, scopeKey };
 }
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe("liveStoreOf", () => {
   it("keeps one store per connection, with one listener per frame type", () => {
@@ -643,5 +648,219 @@ describe("what the holdings show", () => {
       new TypeError("holdStream: chatService declares no stream nope"),
     );
     expect(() => liveCacheOf({} as never)).toThrow(TypeError);
+  });
+
+  describe("transient refusal retries for held entities and collections", () => {
+    it("retries batch and per-id non-final entity refusals with 1 s -> 3 s -> 10 s -> 30 s backoff while keeping cached rows", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const { fake, live } = setup();
+      const m1 = holdEntity(live, { contract: chat, id: "m1" }, () => undefined);
+      const m2 = holdEntity(live, { contract: chat, id: "m2" }, () => undefined);
+      await flush();
+      fake.answer("qd:sub", 0, {
+        ok: true,
+        r: [
+          { ok: true, rev: 100, d: message("m1", 1) },
+          { ok: true, rev: 100, d: message("m2", 2) },
+        ],
+      });
+      await flush();
+      expect(m1.current().data).toEqual(message("m1", 1));
+      expect(m2.current().data).toEqual(message("m2", 2));
+
+      // Reconnect: batch-level INTERNAL keeps cached rows and retries with backoff.
+      fake.disconnect();
+      fake.reconnect();
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(2);
+      fake.answer("qd:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await flush();
+      expect(m1.current()).toMatchObject({
+        data: message("m1", 1),
+        error: { code: "INTERNAL" },
+      });
+      expect(m2.current()).toMatchObject({
+        data: message("m2", 2),
+        error: { code: "INTERNAL" },
+      });
+
+      // Step 0 -> 1 s: per-id mixed result — m1 succeeds, m2 fails transiently with retryAfterMs.
+      await vi.advanceTimersByTimeAsync(999);
+      expect(fake.sent("qd:sub")).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(3);
+      fake.answer("qd:sub", 2, {
+        ok: true,
+        r: [
+          { ok: true, rev: 100, nm: true },
+          {
+            ok: false,
+            e: { code: "TIMEOUT", message: "Busy", data: { retryAfterMs: 4_500 } },
+          },
+        ],
+      });
+      await flush();
+      expect(m1.current()).toMatchObject({ data: message("m1", 1), error: null });
+      expect(m2.current()).toMatchObject({
+        data: message("m2", 2),
+        error: { code: "TIMEOUT" },
+      });
+
+      // Only m2 retries, honoring retryAfterMs (4.5 s > 3 s step).
+      await vi.advanceTimersByTimeAsync(4_499);
+      expect(fake.sent("qd:sub")).toHaveLength(3);
+      await vi.advanceTimersByTimeAsync(1);
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(4);
+      expect(fake.sent("qd:sub")[3]?.frame).toEqual({
+        s: "chatService",
+        ids: ["m2"],
+        revs: [100],
+      });
+      fake.answer("qd:sub", 3, { ok: true, r: [{ ok: true, rev: 200, d: message("m2", 9) }] });
+      await flush();
+      expect(m2.current()).toMatchObject({ data: message("m2", 9), error: null });
+
+      // refresh() settles promptly even when its refusal arms a retry timer.
+      const refreshed = m1.refresh();
+      await flush();
+      fake.answer("qd:sub", 4, { ok: false, e: { code: "INTERNAL", message: "Busy" } });
+      await expect(refreshed).resolves.toBeUndefined();
+      // Releasing both cancels pending timers immediately.
+      m1.release();
+      m2.release();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("does not retry final entity refusals", async () => {
+      vi.useFakeTimers();
+      for (const code of ["FORBIDDEN", "NOT_FOUND", "VALIDATION", "UNAUTHENTICATED"] as const) {
+        const { fake, live } = setup();
+        const row = holdEntity(live, { contract: chat, id: "m1" }, () => undefined);
+        await flush();
+        fake.answer("qd:sub", 0, { ok: true, r: [{ ok: false, e: { code, message: code } }] });
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(fake.sent("qd:sub")).toHaveLength(1);
+        row.release();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+    });
+
+    it("retries outcome checks for mutationOf + holdCollection when the immediate check fails transiently", async () => {
+      vi.useFakeTimers();
+      vi.spyOn(Math, "random").mockReturnValue(0.5);
+      const { fake, live } = setup();
+      const scope = holdCollection(
+        live,
+        { contract: chat, collection: "byChat", scope: "c1" },
+        () => undefined,
+      );
+      fake.answer("qd:col:sub", 0, snapshot([message("m1")]));
+      await flush();
+      const post = mutationOf(live, {
+        contract: chat,
+        method: "post",
+        optimistic: (item, cache) => {
+          cache.addItem("byChat", item.chatId, item, { onRefused: "keep" });
+        },
+      });
+      const sent = post.mutateAsync(message("m2", 5));
+      fake.answer("qd:call", 0, { ok: false, e: { code: "TIMEOUT", message: "No answer" } });
+      await expect(sent).rejects.toMatchObject({ code: "TIMEOUT" });
+      await flush();
+      expect(scope.current().checking.has("m2")).toBe(true);
+      expect(fake.sent("qd:col:sub")).toHaveLength(2);
+      // Outcome-check fails with INTERNAL; keeps checking and retries at 1 s.
+      fake.answer("qd:col:sub", 1, { ok: false, e: { code: "INTERNAL", message: "Down" } });
+      await flush();
+      expect(scope.current().checking.has("m2")).toBe(true);
+      expect(scope.current().refused).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(fake.sent("qd:col:sub")).toHaveLength(3);
+      fake.answer("qd:col:sub", 2, { ok: true, resumed: true, rev: 200, deltas: [] });
+      await flush();
+      expect(scope.current().checking.size).toBe(0);
+      expect(scope.current().refused).toHaveLength(1);
+      expect(scope.current().refused[0]?.error.code).toBe("TIMEOUT");
+      scope.release();
+      await vi.advanceTimersByTimeAsync(1);
+    });
+
+    it("coalesces per-id transient refusals into one retry batch and cancels retries on fresh frames or newer settlements", async () => {
+      vi.useFakeTimers();
+      let calls = 0;
+      vi.spyOn(Math, "random").mockImplementation(() => {
+        calls += 1;
+        return calls % 2 === 0 ? 0.1 : 0.9;
+      });
+      const { fake, live } = setup();
+      const m1 = holdEntity(live, { contract: chat, id: "m1" }, () => undefined);
+      const m2 = holdEntity(live, { contract: chat, id: "m2" }, () => undefined);
+      await flush();
+      fake.answer("qd:sub", 0, {
+        ok: true,
+        r: [
+          { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+          { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+        ],
+      });
+      // Both rows share one coalesced timer and flush in a single qd:sub batch.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_200);
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(2);
+      expect(fake.sent("qd:sub")[1]?.frame).toEqual({
+        s: "chatService",
+        ids: ["m1", "m2"],
+      });
+      fake.answer("qd:sub", 1, {
+        ok: true,
+        r: [
+          { ok: true, rev: 100, d: message("m1", 1) },
+          { ok: true, rev: 100, d: message("m2", 2) },
+        ],
+      });
+      await flush();
+
+      // A stale frame must not cancel an active retry, while a newer patch clears the error and cancels it.
+      void m1.refresh();
+      await flush();
+      fake.answer("qd:sub", 2, { ok: false, e: { code: "INTERNAL", message: "Busy" } });
+      await flush();
+      expect(m1.current().error?.code).toBe("INTERNAL");
+      fake.deliver("qd:e", { t: "p", s: "chatService", id: "m1", rev: 50, d: { body: "old" } });
+      await flush();
+      expect(m1.current().error?.code).toBe("INTERNAL");
+      fake.deliver("qd:e", { t: "p", s: "chatService", id: "m1", rev: 200, d: { body: "fresh" } });
+      await flush();
+      expect(m1.current()).toMatchObject({ data: { body: "fresh" }, error: null });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.sent("qd:sub")).toHaveLength(3);
+
+      // An overlapping newer settlement (ok or final refusal) cancels a retry armed by an earlier batch.
+      void m2.refresh();
+      await flush();
+      void m2.refresh();
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(5);
+      fake.answer("qd:sub", 3, { ok: false, e: { code: "INTERNAL", message: "Busy" } });
+      fake.answer("qd:sub", 4, {
+        ok: true,
+        r: [{ ok: false, e: { code: "FORBIDDEN", message: "No" } }],
+      });
+      await flush();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.sent("qd:sub")).toHaveLength(5);
+
+      m1.release();
+      m2.release();
+      await vi.advanceTimersByTimeAsync(1);
+    });
   });
 });

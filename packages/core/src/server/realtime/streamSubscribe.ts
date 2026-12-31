@@ -33,7 +33,7 @@
 import { QuickdrawError } from "../../protocol/errors";
 import type { Hub } from "../emit/hub";
 import type { PendingKeys } from "../emit/pending";
-import { enterSettled, raceMoved, raceStart, settleJoin, type RaceStart } from "../emit/race";
+import { authorizeRace, enterSettled, raceMoved, settleJoin, type RaceStart } from "../emit/race";
 import type { QuickdrawServerSocket } from "../transports/types";
 import { computeSeed, streamKey, type StreamSeeds } from "./seeds";
 import { subscriptionOf, type StreamIndex } from "./streamIndex";
@@ -63,6 +63,7 @@ export interface StreamState {
 interface Held {
   readonly own: StreamSubscription;
   readonly start: RaceStart;
+  readonly rounds: number;
   readonly unsubscribes: number;
 }
 
@@ -110,19 +111,26 @@ async function settleFeed(
   held: Held,
 ): Promise<StreamSubscription | undefined> {
   const { hub, index } = state;
-  return await settleJoin(hub, socket, held.start, held.own, {
-    current: () => index.get(socket, target.room),
-    withdrawn: () => withdrawn(state, socket, target, held.unsubscribes),
-    authorize: async (subscription) => await anchorsNow(hub, socket, subscription),
-    reanchor: (_subscription, anchors) => {
-      const next = subscriptionOf(target, anchors);
-      index.set(socket, next);
-      return next;
+  return await settleJoin(
+    hub,
+    socket,
+    held.start,
+    held.own,
+    {
+      current: () => index.get(socket, target.room),
+      withdrawn: () => withdrawn(state, socket, target, held.unsubscribes),
+      authorize: async (subscription) => await anchorsNow(hub, socket, subscription),
+      reanchor: (_subscription, anchors) => {
+        const next = subscriptionOf(target, anchors);
+        index.set(socket, next);
+        return next;
+      },
+      leave: () => {
+        index.delete(socket, target.room);
+      },
     },
-    leave: () => {
-      index.delete(socket, target.room);
-    },
-  });
+    held.rounds,
+  );
 }
 
 /**
@@ -179,13 +187,17 @@ export async function subscribeFeed(
   unsubscribes: number,
 ): Promise<SeedReply> {
   const { room } = target;
-  const start = raceStart(state.hub, socket);
-  let held: StreamSubscription | undefined;
-  await authorizeStream(state.hub, socket, target);
-  const anchors = await streamAnchors(state.hub, socket, target);
-  held = holdFeed(state, socket, target, [anchors, unsubscribes]);
+  const {
+    start,
+    value: anchors,
+    rounds,
+  } = await authorizeRace(state.hub, socket, async () => {
+    await authorizeStream(state.hub, socket, target);
+    return await streamAnchors(state.hub, socket, target);
+  });
+  let held = holdFeed(state, socket, target, [anchors, unsubscribes]);
   if (held !== undefined && raceMoved(state.hub, socket, start)) {
-    held = await settleFeed(state, socket, target, { own: held, start, unsubscribes });
+    held = await settleFeed(state, socket, target, { own: held, start, rounds, unsubscribes });
   }
   if (held !== undefined) {
     held = enterSettled(

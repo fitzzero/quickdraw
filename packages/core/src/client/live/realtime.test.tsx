@@ -265,6 +265,49 @@ describe("useStream", () => {
     view.getByText("refused FORBIDDEN []");
   });
 
+  it("retries automatically when a reconnect hits a transient INTERNAL refusal, keeping items and resuming pushes", async () => {
+    const app = await start();
+    const ticker = app.server.stream(room, "ticker");
+    ticker.push("lobby", { n: 1 });
+    function LiveTicker() {
+      const { items, isLoading, error } = qd.room.ticker.useStream("lobby");
+      return (
+        <p>
+          {isLoading
+            ? "loading"
+            : `ticks [${items.map((item) => item.n).join(",")}] err [${error?.code ?? ""}]`}
+        </p>
+      );
+    }
+    const view = await renderWithQuickdraw(<LiveTicker />, { app, as: ada, client: qd });
+    await view.findByText("ticks [1] err []");
+
+    let refusedOnce = false;
+    app.server.io.on("connection", (socket) => {
+      socket.use((packet, next) => {
+        const ack = packet[2];
+        if (!refusedOnce && packet[0] === "qd:stream:sub" && typeof ack === "function") {
+          refusedOnce = true;
+          (ack as (reply: unknown) => void)({
+            ok: false,
+            e: { code: "INTERNAL", message: "Internal error" },
+          });
+          return;
+        }
+        next();
+      });
+    });
+
+    app.server.rotate({ withinMs: 0 });
+    // Cached items stay visible while the transient error is shown.
+    await view.findByText("ticks [1] err [INTERNAL]", undefined, { timeout: 5_000 });
+    // Automatic ~1 s retry recovers and clears the error.
+    await view.findByText("ticks [1] err []", undefined, { timeout: 5_000 });
+    // Live pushes arrive again.
+    ticker.push("lobby", { n: 2 });
+    await view.findByText("ticks [1,2] err []", undefined, { timeout: 5_000 });
+  });
+
   it("shows the next user on the connection none of the last user's items", async () => {
     const app = await createTestApp({
       services: [roomService],

@@ -797,4 +797,103 @@ describe("an optimistic create whose connection drops before its answer (the fin
     ).toEqual(["card First"]);
     expect(await rows(board.p1, "First")).toHaveLength(1);
   });
+
+  it.each([
+    ["confirms a stored row", true, "First"],
+    ["refuses an unstored row", false, "conflict"],
+  ] as const)(
+    "retries a transiently refused outcome-check load after a TIMEOUT mutation and %s",
+    async (_label, persisted, title) => {
+      const { app } = await e2e.start();
+      const board = e2e.board();
+      const view = await renderWithQuickdraw(<ClientIdBoard projectId={board.p1} />, {
+        app,
+        as: as(board.bo),
+        client: qd,
+      });
+      await view.findByText("card T1");
+
+      let timedOutOnce = false;
+      let refusedCheckOnce = false;
+      let dropFrames = false;
+      const interceptPacket = (packet: unknown[], next: () => void): void => {
+        const ack = packet[2];
+        const call = packet[1] as { readonly m?: unknown } | undefined;
+        if (
+          !timedOutOnce &&
+          packet[0] === "qd:call" &&
+          call?.m === "create" &&
+          typeof ack === "function"
+        ) {
+          timedOutOnce = true;
+          if (persisted) {
+            dropFrames = true;
+            // Simulate the DB committing the row while the client missed the frame and got TIMEOUT.
+            void app
+              .as(as(board.bo))
+              .taskService.create({
+                id: `made-${title}`,
+                projectId: board.p1,
+                title,
+                ordinal: 99,
+              })
+              .then(() => {
+                (ack as (reply: unknown) => void)({
+                  ok: false,
+                  e: { code: "TIMEOUT", message: "No answer" },
+                });
+              });
+          } else {
+            (ack as (reply: unknown) => void)({
+              ok: false,
+              e: { code: "TIMEOUT", message: "No answer" },
+            });
+          }
+          return;
+        }
+        if (
+          timedOutOnce &&
+          !refusedCheckOnce &&
+          packet[0] === "qd:col:sub" &&
+          typeof ack === "function"
+        ) {
+          refusedCheckOnce = true;
+          dropFrames = false;
+          (ack as (reply: unknown) => void)({
+            ok: false,
+            e: { code: "INTERNAL", message: "Database recovering" },
+          });
+          return;
+        }
+        next();
+      };
+      const wrapSocket = (socket: {
+        emit: (event: string, ...args: unknown[]) => boolean;
+        use: (fn: (packet: unknown[], next: () => void) => void) => void;
+      }): void => {
+        const emit = socket.emit.bind(socket);
+        socket.emit = (event, ...args) =>
+          dropFrames && event === "qd:c" ? false : emit(event, ...args);
+        socket.use(interceptPacket);
+      };
+      for (const socket of app.server.io.sockets.sockets.values()) {
+        wrapSocket(socket as unknown as Parameters<typeof wrapSocket>[0]);
+      }
+
+      fireEvent.click(view.getByText(`add ${title}`));
+      await view.findByText(`checking ${title}`, undefined, { timeout: 5_000 });
+      await waitFor(() => {
+        expect(refusedCheckOnce).toBe(true);
+      });
+      if (persisted) {
+        await view.findByText(`card ${title}`, undefined, { timeout: 5_000 });
+        expect(view.queryByText(new RegExp(`^failed ${title}`))).toBeNull();
+      } else {
+        await view.findByText(`failed ${title} TIMEOUT`, undefined, { timeout: 5_000 });
+        expect(view.getByText(`retry ${title}`)).toBeTruthy();
+      }
+      view.unmount();
+    },
+    10_000,
+  );
 });

@@ -40,10 +40,48 @@ export interface Backoff {
   clear(): void;
 }
 
-/** The `retryAfterMs` a `RATE_LIMITED` error carries in its data, if it carries one. */
+/** The `retryAfterMs` a `RATE_LIMITED` or transient refusal error carries in its data, if it carries one. */
 export function retryAfterOf(error: QuickdrawError): number | undefined {
   const retryAfterMs: unknown = isRecord(error.data) ? error.data.retryAfterMs : undefined;
   return typeof retryAfterMs === "number" ? retryAfterMs : undefined;
+}
+
+/** Subscription refusal codes that are final and must not retry automatically. */
+export const FINAL_SUBSCRIPTION_REFUSALS: ReadonlySet<string> = new Set([
+  "FORBIDDEN",
+  "NOT_FOUND",
+  "VALIDATION",
+  "UNAUTHENTICATED",
+]);
+
+/** True when `code` is a final subscription refusal that must not retry automatically. */
+export function isFinalSubscriptionRefusal(code: string): boolean {
+  return FINAL_SUBSCRIPTION_REFUSALS.has(code);
+}
+
+/** Backoff steps in milliseconds before jitter for retrying a held subscription on a non-final refusal. */
+export const REFUSAL_RETRY_STEPS_MS: readonly number[] = Object.freeze([
+  1_000, 3_000, 10_000, 30_000,
+]);
+
+/**
+ * How long to wait before retrying a held subscription after a non-final
+ * refusal (`attempt` 0, 1, 2, 3+ → ~1 s, 3 s, 10 s, 30 s with bounded jitter),
+ * honoring a larger explicit `retryAfterMs` in `error.data` (capped at `MAX_BACKOFF_MS`).
+ */
+export function refusalRetryDelayMs(
+  attempt: number,
+  error?: QuickdrawError,
+  random: () => number = Math.random,
+): number {
+  const index = Math.min(Math.max(0, Math.floor(attempt)), REFUSAL_RETRY_STEPS_MS.length - 1);
+  const step = REFUSAL_RETRY_STEPS_MS[index] ?? 30_000;
+  const jittered = step * (0.85 + 0.3 * random());
+  const explicit = error === undefined ? undefined : retryAfterOf(error);
+  if (explicit !== undefined && Number.isFinite(explicit) && explicit > 0) {
+    return Math.min(Math.max(jittered, explicit), MAX_BACKOFF_MS);
+  }
+  return jittered;
 }
 
 function waitFor(retryAfterMs: number | undefined): number {

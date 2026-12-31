@@ -4,6 +4,23 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **Collection scopes, change topic watches, and realtime stream feeds re-check an initial `FORBIDDEN` when access moved concurrently.** A subscribe to `qd:col:sub`, `qd:watch`, or `qd:stream:sub` whose first authorization check was refused while access changed or the same user's grants were replaced now re-checks up to `MAX_RECHECKS` times instead of returning a stale `FORBIDDEN`, matching entity subscription readmission. Denials with no concurrent access change, non-`FORBIDDEN` errors, and socket identity switches still fail immediately.
+- **Held live collections, entities, and streams retry automatically after a
+  non-final refusal.** When a server refuses a subscription right after a reconnect
+  or while a database recovers (`INTERNAL`, `TIMEOUT`, etc.), held collections,
+  entities, and streams now keep their cached items visible and retry with jittered
+  `1s, 3s, 10s, 30s` backoff (honoring `retryAfterMs`) instead of waiting up to
+  five minutes for the idle check. In-flight `"Checking…"` outcomes and recently
+  added optimistic rows stay alive past the 10-second expiry mark while their held
+  collection retries without news, and settle once the retry succeeds. Final
+  refusals (`FORBIDDEN`, `NOT_FOUND`, `VALIDATION`, `UNAUTHENTICATED`) still stop
+  without retrying. Apps can remove manual `holdCollection` transient-error
+  `refresh()` timers.
+
 ## [5.7.0] - 2026-12-31
 
 ### Behavior changes
