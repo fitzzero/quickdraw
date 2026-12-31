@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **`useAdminServices` on a mock client takes a refusal as the typed client does.** A service
+  whose `adminMeta` stub answered first and then refused stayed in the list; now it leaves.
+  And a stub that refused is asked again once `$session`, or a `$Provider`'s `session`, gives
+  the user another grant on the service or names another user. Before, `refresh()` skipped it
+  for good.
+
 ## [5.11.0] - 2026-12-31
 
 ### Behavior changes

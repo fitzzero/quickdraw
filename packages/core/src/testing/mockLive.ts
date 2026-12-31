@@ -22,6 +22,8 @@ import { idle, mockCollectionMember } from "./mockCollections";
 import { mockRealtimeMembers } from "./mockRealtime";
 import type { EntityMock, MockScope, SessionState } from "./mockTypes";
 
+export { forgetMockRefusals } from "./mockRefusals";
+
 /** What one mocked row shows: the row, its removal, or an error. */
 type RowState =
   | { readonly row: { readonly id: string } }
