@@ -151,6 +151,12 @@ Add `setData: () => undefined` to the object, or it doesn't compile. A stand-in 
 
 - [ ] `apps/web/test/held.ts:4` a `QueryHolding` without `setData`
 
+### What `useAdminServices` and `holdAdminServices` show has `error`, and the hook's result has `refresh` (`admin-services-fields`, 5.1.6)
+
+Add `error: null` to the object, and `refresh: () => Promise.resolve()` to a `UseAdminServicesResult`, or it doesn't compile. Two kinds of places don't name the type, so they aren't listed here: a mock's `mockReturnValue({ services, isLoading })` doesn't compile either, and a test that compares a whole result or snapshot fails. Let such a test compare the fields that it's about, with `toMatchObject` for example.
+
+- [ ] `apps/web/test/services.ts:4` a `UseAdminServicesResult` without `error` and `refresh`
+
 ### A hook that returns a Prisma query runs it (`hook-returns-query`, 5.1.6)
 
 If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.

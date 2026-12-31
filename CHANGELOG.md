@@ -4,6 +4,60 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`useAdminServices` and `holdAdminServices` say why a service is missing.** What they show
+  has `error`: a service's `adminMeta` that failed, with `TIMEOUT` or `INTERNAL` for example,
+  was left out without a word before. A service that refuses the user is still left out, and
+  is no error. `refresh()`, on the hook's result and on the holding, asks again, but not a
+  service that refused. An object that an app writes out as an `AdminServicesSnapshot` or a
+  `UseAdminServicesResult` doesn't compile without the new fields. (note:
+  admin-services-fields)
+- **`editsOf` keeps what somebody typed when their session ends.** Before, all that wasn't
+  saved was gone. Now it stays in the fields, they can type on, and what they were done with
+  says `"waiting"`. It goes once the same user has signed in again, also when they looked at
+  the page before that (`whoIsHere` asks the server then), or when the app showed its sign-in
+  instead of the page. When another user signs in, all of it is gone at once, and nothing of
+  it was ever sent as them. After `setAuth` with credentials that name nobody, nothing is
+  left, as before. The rows of the live store still go when a session ends: a page that wants
+  to show the fields meanwhile hands `edits.of` the row that it had. (note: none, the inputs
+  of a page take it as they took what waits without a line)
+- **`waysToSignIn` rejects with a `TypeError` for a number that can't be right,** before it
+  asks the server: a `timeoutMs` that isn't above 0, a `retryDelayMs` below 0, either of them
+  above 2^31 - 1, or `retries` that aren't a whole number of 0 or more. Before, a wrong time
+  ended each attempt at once, as if the server were down, and `retries: Infinity` asked for
+  good. (note: none, the numbers that it refuses never did what they say)
+- **`ADMIN_EMAILS` keeps a right for a service that the server doesn't have.** Before, giving
+  somebody Admin in every service replaced all that was stored on their row. Now a right
+  under another name stays there, and is among the grants that they get. (note: none, no
+  service of the app reads a right under a name that isn't its own)
+- **Lint's `prefer-kit` reports a hand-written `adminSetGrants`,** as it does the admin kit's
+  other methods. (note: none, lint names the place itself)
+
+### Added
+
+- **An admin changes single rights, not the whole set.** `admin.contract({ grants: true })`
+  adds `adminSetGrants({ id, changes: { taskService: "Moderate", chatService: null } })`: a
+  level sets a right, `null` takes it away, and every right it doesn't name stays. With
+  `adminUpdate`, which replaces the set, a save that waited for a lost connection could bring
+  back a right that another admin had taken away, and of two saves at once the later undid
+  the earlier. `admin.handlers` needs `grants: true` too, only a service-wide Admin may call
+  it, and it works when `editable` leaves the grants out. `prepare`, `onWrite` and
+  `onCommitted` hear it as an `adminUpdate`; the first two can run again when another write
+  was in the way. A contract without `grants: true` has the methods it had.
+
+### Fixed
+
+- **`whoIsHere` tells its listeners what happened in order.** When one of them closed or
+  opened the connection as it was told, those after it heard the newer state first and the
+  older one last. Now they hear only the newer one.
+- **`app-ci.yml` starts the API of an app that has only hosted sign-ins.** Its `images` job
+  gave the API no keys for Google, Discord or GitHub, so a `defineApp` server with no other
+  way to sign in, `guest` for example, refused to start and the job failed. Now the job gives
+  it made-up keys for all three.
+
 ## [5.10.0] - 2026-12-31
 
 ### Behavior changes

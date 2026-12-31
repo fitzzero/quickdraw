@@ -34,9 +34,18 @@ import type { AdminContext, AdminPrepare, AdminPrepareCall, AdminWrite } from ".
 import { checkWrite, prepareWrite, runOnWrite, writeRefusal } from "./writes";
 import { errorText } from "../../../contract/logger";
 
+/** The row as it is stored, read through `table`; `NOT_FOUND` when there is none. */
+export async function storedRow(
+  call: AdminCall,
+  table: ModelDelegate,
+  id: string,
+): Promise<object> {
+  const row = await table.findUnique({ where: { id }, select: call.projection.select });
+  return requireRow(row, `No such ${call.model}`);
+}
+
 async function readRow(call: AdminCall, id: string): Promise<unknown> {
-  const row = await call.table.findUnique({ where: { id }, select: call.projection.select });
-  return rowOut(call, requireRow(row, `No such ${call.model}`));
+  return rowOut(call, await storedRow(call, call.table, id));
 }
 
 /** The column values a write sets. */
@@ -72,7 +81,7 @@ type Perform = (args: WriteArgs) => Promise<{
  * throw (or a rejection) is logged with the call's logger, never the
  * caller's.
  */
-function committed(context: AdminContext, args: KitHandlerArgs, write: AdminWrite): void {
+export function committed(context: AdminContext, args: KitHandlerArgs, write: AdminWrite): void {
   const { onCommitted } = context;
   if (onCommitted === undefined) {
     return;
@@ -111,12 +120,11 @@ async function rowBefore(
   if (write.method === "adminCreate" || readsAsItDeletes) {
     return undefined;
   }
-  const row = await table.findUnique({ where: { id: write.id }, select: call.projection.select });
-  return requireRow(row, `No such ${call.model}`);
+  return await storedRow(call, table, write.id);
 }
 
 /** What `prepare` hears of a write: a frozen copy of the caller's data, so it changes nothing in place. */
-function prepareCall(write: WriteCall, before: unknown): AdminPrepareCall {
+export function prepareCall(write: WriteCall, before: unknown): AdminPrepareCall {
   if (write.method === "adminCreate") {
     return Object.freeze({ method: write.method, data: Object.freeze({ ...write.data }) });
   }

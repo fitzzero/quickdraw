@@ -479,7 +479,14 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   On a users service, `admin.handlers(user, { grants: true })` lets the admin
   screen edit `serviceAccess` (or the column `auth.serviceAccessSource`
   names, whatever its name) through `adminUpdate` (service-wide Admins
-  only); never hand-write a `setServiceAccess` method for it. A dispatcher
+  only); never hand-write a `setServiceAccess` method for it. A page that
+  changes rights one by one adds `grants: true` to `admin.contract` too, leaves
+  the field out of `editable`, and calls
+  `adminSetGrants({ id, changes: { taskService: "Moderate", chatService: null } })`:
+  it changes only the rights it names (`null` takes one away), where
+  `adminUpdate` replaces the whole set and can bring back a right that another
+  admin just took. The hooks below hear it as an `adminUpdate`; its transaction
+  can run them again, so write with `db` only in `prepare` and `onWrite`. A dispatcher
   made without `createServer` (HTTP only, an MCP process) names that column
   as `createDispatcher({ serviceAccessSource })`. Without
   `grants: true` the kit hides that column. `adminMeta`

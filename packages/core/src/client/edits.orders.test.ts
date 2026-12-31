@@ -2,7 +2,7 @@
 // in `edits.test.ts` are the orders that one can think of, and those that these stories have found.
 //
 // Each seed is a story: somebody types, presses, leaves and comes back, the server answers late or not at all, the line breaks,
-// somebody else writes the same field or signs in. New credentials come, and nobody knows for a while whose they are. At times
+// somebody else writes the same field or signs in. The server ends their session, and they go on typing. New credentials come, and nobody knows for a while whose they are. At times
 // the page isn't drawn again for a few steps, and an app acts with the inputs of an older drawing. After each step the page has
 // to show what they typed or pressed last, and before a hello nothing of what was typed under other credentials. Once all goes
 // well again, the server has to have whatever they were done with last, unless it has said no to that. And nothing may go that
@@ -109,6 +109,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
   const they = (): Person => ({ wants, meant, inDoubt, pressed, done });
   /** Whoever was here when the credentials changed, until a hello says who is here now. */
   let before: Person | undefined;
+  /** The server has ended their session. */
+  let isOut = false;
   /** When they did something in a field last. */
   const stirred = new Map<Field, number>();
   let leave: (() => void) | undefined = w.leave;
@@ -409,6 +411,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
         before = undefined;
       }
       w.connect();
+      isOut = false;
     }
   };
   /** Nobody knows whose they are before the next hello, and the line of the last ones ends its calls. */
@@ -430,8 +433,22 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     before ??= they();
     whoIsHere(somebody());
     w.setAuth();
+    isOut = false;
     for (const [call, how] of ends) {
       await (how === "unsent" ? call.unsent() : call.lost());
+    }
+  };
+  /** They see all of it as before, also what they type from now on, and nothing goes before they are back. */
+  const endSession = async (): Promise<void> => {
+    if (before !== undefined) {
+      return;
+    }
+    told.push("the session ends");
+    endPause();
+    w.signOut();
+    isOut = true;
+    for (const call of open()) {
+      await answer(call, pick(["lost", "lost, written"]));
     }
   };
   const wait = async (): Promise<void> => {
@@ -481,7 +498,8 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       if (isEach) {
         finish(field, true);
       }
-      if (!want.isDone) {
+      // An app takes its page away to have them sign in
+      if (!want.isDone && !isOut) {
         wants.delete(field);
         // What they were done with there since they have new credentials is their last word then, and not an older one
         if (done.has(field)) {
@@ -518,6 +536,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     }
     before = undefined;
     w.signIn(`user ${told.length}`);
+    isOut = false;
     // All rows of the page come anew for them. An app may still have the inputs from before
     isLate = 0;
     theirs = former.length;
@@ -547,6 +566,7 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
     writeElsewhere,
     signIn,
     () => (next() < 0.3 ? newCredentials() : undefined),
+    () => (next() < 0.3 ? endSession() : undefined),
   ];
 
   let looked = 0;
@@ -616,12 +636,17 @@ async function tell(seed: number, saves: "each" | "together", isKind: boolean): 
       wrong(`${field} = ${String(value)} was meant, and the server has another one`);
     }
   }
+  if (leave === undefined && told.some((what) => /session|credentials/u.test(what))) {
+    // What their page has left for them waits, and somebody listens for whoever comes, until they have seen it again
+    leave = w.comeBack();
+    draw();
+  }
   leave?.();
   for (const call of open()) {
     await call.ok();
   }
   // Only what nobody knows for sure is remembered
-  const isKnown = isKind && !told.some((what) => /lost|break|credentials/u.test(what));
+  const isKnown = isKind && !told.some((what) => /lost|break|credentials|session/u.test(what));
   const kept = isKnown ? w.edits.size() : 0;
   const left = [w.layers(), w.showing(), w.listens(), vi.getTimerCount(), kept];
   if (left.some((count) => count > 0)) {

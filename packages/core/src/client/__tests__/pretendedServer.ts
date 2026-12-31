@@ -64,6 +64,8 @@ export function pretend(rules: Partial<EditsRules> = {}) {
   /** Whom a hello has named last. */
   let user = "ada";
   let isResting = false;
+  /** The server has ended their session, and nobody has signed in since. */
+  let isOut = false;
   const change = (to: () => void): void => {
     to();
     for (const hear of [...moved]) {
@@ -150,6 +152,7 @@ export function pretend(rules: Partial<EditsRules> = {}) {
       },
       line: () => hello,
       isResting: () => isResting,
+      isSignedOut: () => isOut,
       sign: () => visitor,
       isTheirs: (signed) => {
         const { name } = signed as Visitor;
@@ -209,6 +212,14 @@ export function pretend(rules: Partial<EditsRules> = {}) {
       change(() => {
         visitor = { name: undefined };
         hello = undefined;
+        isOut = false;
+      });
+    },
+    /** The server ends their session, or a hello names nobody after that: there's no line for them, and nobody else is here. */
+    signOut: () => {
+      change(() => {
+        hello = undefined;
+        isOut = true;
       });
     },
     /** A new line, with a hello of its own. The rows come after it. */
@@ -216,6 +227,7 @@ export function pretend(rules: Partial<EditsRules> = {}) {
       change(() => {
         visitor.name ??= user;
         hello = {};
+        isOut = false;
       });
       for (const its of stored.values()) {
         heardOf.set(its.id, its);
@@ -228,6 +240,7 @@ export function pretend(rules: Partial<EditsRules> = {}) {
         visitor = visitor.name === undefined ? visitor : { name: undefined };
         visitor.name = next;
         hello = {};
+        isOut = false;
         layers.length = 0;
       });
       for (const its of stored.values()) {

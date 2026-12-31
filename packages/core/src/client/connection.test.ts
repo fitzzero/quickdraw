@@ -16,6 +16,7 @@ import {
   createQuickdrawConnection,
   credentialsEpochOf,
   endedSessionOf,
+  lastUserOf,
   callHoldOf,
   isServerDisconnect,
   isSessionRefusal,
@@ -393,6 +394,35 @@ describe("createQuickdrawConnection", () => {
     // A connection made elsewhere (a mock's) has none.
     expect(credentialsEpochOf({} as QuickdrawConnection)).toBe(0);
     expect(endedSessionOf({} as QuickdrawConnection)).toBeUndefined();
+  });
+
+  it("knows whose page it is through an ended session and anonymous hellos, until other credentials", async () => {
+    const { app } = await harness.start();
+    const auth: { principal?: typeof alice } = { principal: alice };
+    const connection = await harness.connect(app.url, { auth });
+    // As a cookie that is another one by the next connect
+    const reconnect = async (principal: typeof alice | undefined): Promise<void> => {
+      const before = connection.getState().hello;
+      auth.principal = principal;
+      connection.close();
+      connection.open();
+      await until(() => ![null, before].includes(connection.getState().hello));
+    };
+    await until(() => connection.getState().hello !== null);
+    expect(lastUserOf(connection)).toBe(alice.userId);
+    app.server.access.disconnectUser(alice.userId);
+    await whenStatus(connection, "disconnected");
+    expect(lastUserOf(connection)).toBe(alice.userId);
+    await reconnect(undefined);
+    expect(connection.getState().hello?.userId).toBeNull();
+    expect(lastUserOf(connection)).toBe(alice.userId);
+    await reconnect(bob);
+    await reconnect(undefined);
+    expect(lastUserOf(connection)).toBe(bob.userId);
+    connection.setAuth({ refreshed: true });
+    expect(lastUserOf(connection)).toBeUndefined();
+    await until(() => connection.getState().hello !== null);
+    expect(lastUserOf(connection)).toBeNull();
   });
 
   it("reconnects with new credentials, and only when they change", async () => {

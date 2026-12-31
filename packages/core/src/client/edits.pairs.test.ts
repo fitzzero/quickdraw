@@ -152,6 +152,13 @@ async function tell(seed: number): Promise<string[]> {
     w.setAuth();
     await endCalls();
   };
+  const endSession = async (): Promise<void> => {
+    if (before === undefined) {
+      told.push("the session ends");
+      w.signOut();
+      await endCalls();
+    }
+  };
   const connect = (): void => {
     if (open().length === 0) {
       told.push("the line is back");
@@ -227,7 +234,7 @@ async function tell(seed: number): Promise<string[]> {
     ...[type, type, type, type, end, end, end, slide, save].map((act) => () => byHand(act)),
     () => byItself(goOrCome),
     ...["ok", "ok", "no", "lost", "unsent"].map((how) => () => byItself(() => answer(how))),
-    ...[drop, connect, connect, newCredentials, write, wait, wait].map(
+    ...[drop, connect, connect, newCredentials, endSession, write, wait, wait].map(
       (act) => () => byItself(() => act()),
     ),
     quietDown,

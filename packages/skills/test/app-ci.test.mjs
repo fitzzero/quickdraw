@@ -176,6 +176,21 @@ describe("the workflow that checks an app", () => {
     }
   });
 
+  it("starts the API with made-up keys for each sign-in that defineApp knows by name", () => {
+    const start = shells(ci.job("images")).find((text) => text.includes("--name api "));
+    assert.ok(start);
+    for (const name of [
+      "JWT_SECRET",
+      "ENCRYPTION_KEY",
+      ...["GOOGLE", "DISCORD", "GITHUB"].flatMap((way) => [
+        `${way}_CLIENT_ID`,
+        `${way}_CLIENT_SECRET`,
+      ]),
+    ]) {
+      assert.match(start, new RegExp(` -e ${name}=[^\\s\\\\]`), name);
+    }
+  });
+
   it("has one check for all browser tests, which fails unless they passed or there are none", () => {
     const job = ci.job("browser-tests");
     assert.match(job, /^ {4}needs: \[discover, browser-shards\]\n {4}if: \$\{\{ always\(\) \}\}$/m);

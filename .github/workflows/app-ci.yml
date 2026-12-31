@@ -451,6 +451,8 @@ jobs:
             bun run db:migrate:deploy
           fi
 
+      # In production an API doesn't start when nobody could sign in. So each sign-in that
+      # defineApp knows by name has made-up keys here, whichever of them the app has.
       - name: The API starts and answers /health
         run: |
           docker run -d --name api --network host \
@@ -458,6 +460,12 @@ jobs:
             -e JWT_SECRET=ci-images-jwt-secret-of-at-least-32-chars \
             -e CLIENT_URL=http://localhost:3000 -e API_URL=http://localhost:4100 \
             -e ENCRYPTION_KEY="$(printf '%064d' 0)" \
+            -e GOOGLE_CLIENT_ID=ci-images-google-client-id \
+            -e GOOGLE_CLIENT_SECRET=ci-images-google-client-secret \
+            -e DISCORD_CLIENT_ID=ci-images-discord-client-id \
+            -e DISCORD_CLIENT_SECRET=ci-images-discord-client-secret \
+            -e GITHUB_CLIENT_ID=ci-images-github-client-id \
+            -e GITHUB_CLIENT_SECRET=ci-images-github-client-secret \
             app-api:ci
           for _ in $(seq 1 30); do
             if curl -fsS -o /dev/null http://localhost:4100/health; then exit 0; fi

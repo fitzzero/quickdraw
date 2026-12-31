@@ -26,7 +26,7 @@ import { useMemo } from "react";
 import type { AccessLevel } from "../contract/access";
 import type { ContractFacts } from "../contract/facts";
 import type { AdminMethodName } from "../contract/kits/admin";
-import { useClientAdminGrants, useClientAdminMeta } from "./adminMeta";
+import { useClientAdminGrants, useClientAdminMeta, useClientAdminRefresh } from "./adminMeta";
 import {
   adminMethodsIn,
   allowed,
@@ -35,6 +35,7 @@ import {
   type AdminServicesOptions,
   type AdminServicesSnapshot,
 } from "./adminServices";
+import type { Refreshable } from "./live/holding";
 
 export type { AdminMetaState, AdminServiceInfo } from "./adminServices";
 
@@ -63,10 +64,17 @@ export type UseAdminMeta = (
 /** The user's service-wide grants, from the hello on the current credentials; `null` before it. A hook. */
 export type UseAdminGrants = () => Readonly<Record<string, AccessLevel>> | null;
 
+/** What asks the `adminMeta` of `queries` again, but for those that refused the user; nothing unless `enabled`. A hook. */
+export type UseAdminRefresh = (
+  queries: readonly AdminMetaQuery[],
+  enabled: boolean,
+) => () => Promise<void>;
+
 /** How a client runs its admin namespaces' hooks: the real client's, or a mock's. */
 export interface AdminHooks {
   readonly useMeta: UseAdminMeta;
   readonly useGrants: UseAdminGrants;
+  readonly useRefresh: UseAdminRefresh;
 }
 
 /** What `useAdminServices` and `adminOf` read of one service's `admin` namespace. */
@@ -136,9 +144,17 @@ export interface UseAdminServicesOptions extends AdminServicesOptions {
 }
 
 /** What `useAdminServices` returns. */
-export interface UseAdminServicesResult<
-  Key extends string = string,
-> extends AdminServicesSnapshot<Key> {}
+export interface UseAdminServicesResult<Key extends string = string>
+  extends AdminServicesSnapshot<Key>, Refreshable {
+  /**
+   * Asks the `adminMeta` of each service again that the user's grants allow,
+   * after an `error` for example. One that refused the user is not asked
+   * until their grant on it changes, and one still on its way for the first
+   * time is waited for. While queries can't run, it asks nothing. It never
+   * rejects: the result says how that went.
+   */
+  refresh(): Promise<void>;
+}
 
 /** A client's `adminMeta` queries, and how the client runs them. */
 interface AdminQueries {
@@ -150,9 +166,15 @@ const NOTHING: readonly AdminMetaState[] = Object.freeze([]);
 
 const NO_GRANTS: Readonly<Record<string, AccessLevel>> = Object.freeze({});
 
+const refreshNothing = (): Promise<void> => Promise.resolve();
+
 const NO_QUERIES: AdminQueries = Object.freeze({
   queries: Object.freeze([]),
-  hooks: { useMeta: () => NOTHING, useGrants: () => NO_GRANTS },
+  hooks: {
+    useMeta: () => NOTHING,
+    useGrants: () => NO_GRANTS,
+    useRefresh: () => refreshNothing,
+  },
 });
 
 const QUERIES = new WeakMap<object, AdminQueries>();
@@ -190,6 +212,7 @@ function queriesOf(client: object): AdminQueries {
           hooks: first.namespace.hooks ?? {
             useMeta: useClientAdminMeta,
             useGrants: useClientAdminGrants,
+            useRefresh: useClientAdminRefresh,
           },
         });
   QUERIES.set(client, queries);
@@ -199,6 +222,8 @@ function queriesOf(client: object): AdminQueries {
 const NONE: UseAdminServicesResult = Object.freeze({
   services: Object.freeze([]),
   isLoading: false,
+  error: null,
+  refresh: refreshNothing,
 });
 
 /**
@@ -208,8 +233,9 @@ const NONE: UseAdminServicesResult = Object.freeze({
  * `UNAUTHENTICATED`, is left out), with the display name it gives. It asks
  * only the services the user's grants allow (`requires`, `Admin` by
  * default), once the server's hello named them, and asks a refused one
- * again only when the user's grant on it changes. Pass the same client on
- * every render.
+ * again only when the user's grant on it changes. When an `adminMeta` fails
+ * otherwise, `error` says why, and `refresh()` asks again. Pass the same
+ * client on every render.
  *
  * @example
  * const { services, isLoading } = useAdminServices(qd);
@@ -225,12 +251,14 @@ export function useAdminServices<Client extends object>(
   const enabled = options.enabled !== false;
   const { requires } = options;
   const { queries, hooks } = queriesOf(client);
-  const { useMeta, useGrants } = hooks;
+  const { useMeta, useGrants, useRefresh } = hooks;
   const grants = useGrants();
   const asked = useMemo(() => allowed(queries, grants, requires), [queries, grants, requires]);
-  const states = useMeta(asked, enabled && grants !== null);
+  const mayAsk = enabled && grants !== null;
+  const states = useMeta(asked, mayAsk);
+  const refresh = useRefresh(asked, mayAsk);
   return useMemo(
-    () => (enabled ? summarize(asked, states, grants !== null) : NONE),
-    [asked, states, enabled, grants],
+    () => (enabled ? { ...summarize(asked, states, grants !== null), refresh } : NONE),
+    [asked, states, enabled, grants, refresh],
   ) as UseAdminServicesResult<AdminKeysOf<Client>>;
 }

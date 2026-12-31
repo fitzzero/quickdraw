@@ -15,7 +15,7 @@
 // row, checked to have an id: the server leaves out the fields the caller's
 // level does not reach and those the service hides.
 
-import type { AccessLevel } from "../access";
+import { ACCESS_LEVELS, isAccessLevel, type AccessLevel } from "../access";
 import type { SortDirection } from "../collections";
 import type { StandardSchemaV1 } from "../standardSchema";
 import { ADMIN_FIELD_TYPES, dataIssues, writtenData, type AdminServiceMeta } from "./adminFields";
@@ -114,6 +114,19 @@ export interface AdminUpdateQuery {
   readonly id: string;
   readonly data: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * `adminSetGrants`: the user, and only the rights to change, by service name:
+ * a level sets one, `null` takes it away. A right that isn't named stays.
+ */
+export interface AdminSetGrantsInput {
+  readonly id: string;
+  /** At least one. */
+  readonly changes: Readonly<Record<string, AccessLevel | null>>;
+}
+
+/** `adminSetGrants`'s input as its handler receives it. */
+export type AdminSetGrantsQuery = AdminSetGrantsInput;
 
 /** `adminMeta` takes nothing: no input, or `{}`. */
 export type AdminMetaInput = Readonly<Record<string, never>>;
@@ -307,13 +320,72 @@ export function adminUpdateInput<Row, Field extends PropertyKey = AdminWritable<
   return writeInput(entity, writable, true);
 }
 
+function changesIssues(changes: unknown): Issues {
+  if (!isRecord(changes) || Object.keys(changes).length === 0) {
+    return [{ message: "Expected at least one right to change", path: ["changes"] }];
+  }
+  return Object.entries(changes).flatMap(([service, level]) => [
+    ...(service === ""
+      ? [{ message: "Expected a service's name", path: ["changes", service] }]
+      : []),
+    ...(level === null || isAccessLevel(level)
+      ? []
+      : [
+          {
+            message: `Expected ${ACCESS_LEVELS.map((known) => `"${known}"`).join(", ")} or null`,
+            path: ["changes", service],
+          },
+        ]),
+  ]);
+}
+
+/** `adminSetGrants`'s input: `{ id, changes }`, a level or `null` per service. */
+export function adminSetGrantsInput(): KitSchema<AdminSetGrantsInput, AdminSetGrantsQuery> {
+  return kitSchema<AdminSetGrantsInput, AdminSetGrantsQuery>(
+    (input) => {
+      if (!isRecord(input)) {
+        return invalid("Expected { id, changes }");
+      }
+      const issues = [
+        ...unknownKeys(input, ["id", "changes"]),
+        ...(isId(input.id) ? [] : [{ message: "Expected a non-empty string", path: ["id"] }]),
+        ...changesIssues(input.changes),
+      ];
+      return issues.length > 0
+        ? { issues }
+        : {
+            value: {
+              id: input.id as string,
+              changes: { ...(input.changes as AdminSetGrantsInput["changes"]) },
+            },
+          };
+    },
+    {
+      input: () =>
+        objectJson(
+          {
+            id: idJson(),
+            changes: {
+              type: "object",
+              minProperties: 1,
+              additionalProperties: {
+                anyOf: [{ type: "string", enum: [...ACCESS_LEVELS] }, { type: "null" }],
+              },
+            },
+          },
+          ["id", "changes"],
+        ),
+    },
+  );
+}
+
 function rowIssues(value: unknown): Issues {
   return isRecord(value) && isId(value.id)
     ? []
     : [{ message: "Expected a row with an id", path: [] }];
 }
 
-/** One row of the entity, as `adminGet`, `adminCreate` and `adminUpdate` return it. */
+/** One row of the entity, as `adminGet` and the writes but `adminDelete` return it. */
 export function adminRowOutput<Row>(entity: StandardSchemaV1): KitSchema<Row> {
   return kitSchema<Row>(
     (value) => {

@@ -11,6 +11,8 @@ import type { ContractFacts } from "../contract/facts";
 import type { ContractMap } from "../contract/infer";
 import type { AdminMethodName, AdminMethodsOf, AdminServiceMeta } from "../contract/kits/admin";
 import { adminKindOf } from "../contract/kits/marks";
+import { QuickdrawError } from "../protocol/errors";
+import { isAdminRefusal } from "./adminGrants";
 
 /** The keys of the contracts in a map that have the admin kit. */
 export type AdminContractKeysOf<Contracts extends ContractMap> = {
@@ -37,6 +39,13 @@ export interface AdminServicesSnapshot<Key extends string = string> {
   readonly services: readonly AdminServiceInfo<Key>[];
   /** True while some service's `adminMeta` has not answered. */
   readonly isLoading: boolean;
+  /**
+   * Why some service's `adminMeta` failed, the first in the order of the
+   * contracts: `TIMEOUT` or `INTERNAL` for example. `refresh()` asks again.
+   * A service that refuses the user (`FORBIDDEN`, `UNAUTHENTICATED`) is left
+   * out, and is no error.
+   */
+  readonly error: QuickdrawError | null;
 }
 
 /** Options of `holdAdminServices`, and of `useAdminServices`. */
@@ -110,6 +119,17 @@ export function allowed<Query extends Asked>(
       );
 }
 
+/** The first failure among `states` that is no refusal; a mock's stub may throw any value. */
+function failureIn(states: readonly (AdminMetaState | undefined)[]): QuickdrawError | null {
+  const error = states
+    .map((state) => state?.error ?? null)
+    .find((one) => one !== null && !isAdminRefusal(one));
+  if (error === undefined || error instanceof QuickdrawError) {
+    return error ?? null;
+  }
+  return new QuickdrawError("INTERNAL", error instanceof Error ? error.message : String(error));
+}
+
 /** What is shown of `queries`, whose `adminMeta` stand as `states` say; `known` once the hello named the user's grants. */
 export function summarize(
   queries: readonly Asked[],
@@ -125,5 +145,5 @@ export function summarize(
     const state = states[index];
     return state === undefined || (state.data === undefined && state.error === null);
   });
-  return { services, isLoading: !known || isLoading };
+  return { services, isLoading: !known || isLoading, error: known ? failureIn(states) : null };
 }

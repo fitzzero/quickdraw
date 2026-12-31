@@ -9,6 +9,7 @@
 
 import type { UpgradeApp } from "./app";
 import { adminEditable } from "./notes/admin-editable";
+import { adminServicesFields } from "./notes/admin-services-fields";
 import { callRecordStages } from "./notes/call-record-stages";
 import { channelRequires } from "./notes/channel-requires";
 import { codespacesOrigin } from "./notes/codespaces-origin";
@@ -93,5 +94,6 @@ export const NOTES: readonly UpgradeNote[] = [
   liveResultFields,
   pageLiveData,
   queryHoldingSetData,
+  adminServicesFields,
   hookReturnsQuery,
 ];

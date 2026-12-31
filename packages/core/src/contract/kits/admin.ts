@@ -21,7 +21,9 @@
 // `adminUpdate` and `adminDelete` read and write one row; `adminMeta`
 // describes the entity's fields for an admin screen; `adminSubscribers`
 // counts the sockets subscribed to a row and `adminReemit` sends it to them
-// again. `expose` picks the methods to add; all eight without it. `editable`
+// again. `expose` picks the methods to add; all eight without it. `grants: true`
+// (a users service) adds a ninth, `adminSetGrants`, which changes only the
+// rights it names, so two admins never undo each other's changes. `editable`
 // (finding R1.4 of the 5.0.0 review) names the only fields `adminCreate` and
 // `adminUpdate` take, in their checks, their JSON Schema (and so the MCP
 // tools made from it) and their types; without it they take every field but
@@ -52,6 +54,7 @@ import {
   adminMetaOutput,
   adminPageOutput,
   adminRowOutput,
+  adminSetGrantsInput,
   adminSubscribersOutput,
   adminUpdateInput,
   type AdminCreateInput,
@@ -60,6 +63,8 @@ import {
   type AdminListQuery,
   type AdminMetaInput,
   type AdminPage,
+  type AdminSetGrantsInput,
+  type AdminSetGrantsQuery,
   type AdminSubscribers,
   type AdminUpdateInput,
   type AdminUpdateQuery,
@@ -81,7 +86,8 @@ export type AdminMethodName =
   | "adminDelete"
   | "adminMeta"
   | "adminSubscribers"
-  | "adminReemit";
+  | "adminReemit"
+  | "adminSetGrants";
 
 /** Marks a method the admin kit made, and which one: the client reads it (`marks.ts`). */
 export interface AdminTag<Kind extends AdminMethodName> {
@@ -108,7 +114,13 @@ export interface AdminContractOptions {
    * and the timestamps. `admin.handlers` given a list too must give the same.
    */
   readonly editable?: readonly string[];
-  /** The methods to add; all eight when absent. */
+  /**
+   * Adds `adminSetGrants({ id, changes })`, for a users service: it sets or
+   * takes away only the rights `changes` names, and leaves the others as they
+   * are stored. `admin.handlers` needs `grants: true` too. Default `false`.
+   */
+  readonly grants?: boolean;
+  /** The methods to add; all when absent (`adminSetGrants` only with `grants: true`). */
   readonly expose?: readonly AdminMethodName[];
   /** Descriptions for people and agents, per method; the kit's own for the rest. */
   readonly describe?: { readonly [Name in AdminMethodName]?: string };
@@ -138,11 +150,27 @@ type EditableProblem<Wrong> = [Wrong] extends [never]
       readonly editable: `admin.contract: editable: ${Quoted<Wrong>} is not a field of the entity the kit may write`;
     };
 
-/** The check of `filter`, `sort` and `editable` against the entity that the option types alone cannot state. */
+/** The methods `expose` names; `never` without it, and for a list whose names aren't known. */
+type NamedIn<O> = O extends { readonly expose: readonly (infer Name)[] }
+  ? AdminMethodName extends Name
+    ? never
+    : Name
+  : never;
+
+/** `expose` naming `adminSetGrants` without `grants: true`, as a message. */
+type GrantsProblem<O> =
+  "adminSetGrants" extends NamedIn<O>
+    ? O extends { readonly grants: true }
+      ? unknown
+      : { readonly expose: `admin.contract: expose: "adminSetGrants" needs grants: true` }
+    : unknown;
+
+/** The check of `expose`, and of `filter`, `sort` and `editable` against the entity that the option types alone cannot state. */
 type AdminChecks<O> = O extends { readonly entity: infer Entity }
   ? Problem<"filter", Exclude<FieldsIn<O, "filter">, ScalarFieldOf<RowOf<Entity>>>> &
       Problem<"sort", Exclude<FieldsIn<O, "sort">, ScalarFieldOf<RowOf<Entity>>>> &
-      EditableProblem<Exclude<FieldsIn<O, "editable">, AdminWritable<RowOf<Entity>>>>
+      EditableProblem<Exclude<FieldsIn<O, "editable">, AdminWritable<RowOf<Entity>>>> &
+      GrantsProblem<O>
   : unknown;
 
 export type AdminListDef<Row, Filter extends string, Sort extends string> = QueryDef<
@@ -172,6 +200,11 @@ export type AdminSubscribersDef = QueryDef<KitSchema<IdInput>, KitSchema<AdminSu
   AdminTag<"adminSubscribers">;
 export type AdminReemitDef = MutationDef<KitSchema<IdInput>, KitSchema<AdminSubscribers>> &
   AdminTag<"adminReemit">;
+export type AdminSetGrantsDef<Row> = MutationDef<
+  KitSchema<AdminSetGrantsInput, AdminSetGrantsQuery>,
+  KitSchema<Row>
+> &
+  AdminTag<"adminSetGrants">;
 
 type EntityRowIn<O> = O extends { readonly entity: infer Entity } ? RowOf<Entity> : never;
 
@@ -189,11 +222,17 @@ type AdminDefOf<O, Name extends AdminMethodName> = {
   adminMeta: AdminMetaDef;
   adminSubscribers: AdminSubscribersDef;
   adminReemit: AdminReemitDef;
+  adminSetGrants: AdminSetGrantsDef<EntityRowIn<O>>;
 }[Name];
 
+/** The methods the kit can add with these options. */
+type AddableIn<O> = O extends { readonly grants: true }
+  ? AdminMethodName
+  : Exclude<AdminMethodName, "adminSetGrants">;
+
 type ExposedIn<O> = O extends { readonly expose: readonly (infer Name extends AdminMethodName)[] }
-  ? Name
-  : AdminMethodName;
+  ? Name & AddableIn<O>
+  : AddableIn<O>;
 
 /** The entries `admin.contract(options)` returns: one per method it adds. */
 export type AdminMethods<O> = { readonly [Name in ExposedIn<O>]: AdminDefOf<O, Name> };
@@ -211,6 +250,8 @@ export interface AdminSpec {
   readonly fields: readonly AdminEntityField[];
   /** The only fields the writes take, as `editable` named them; `undefined` without it. */
   readonly editable: readonly string[] | undefined;
+  /** Whether `admin.contract` was given `grants: true`, which the server half needs too. */
+  readonly grants: boolean;
 }
 
 const SPECS = new WeakMap<object, AdminSpec>();
@@ -232,11 +273,13 @@ const DESCRIBE: Readonly<Record<AdminMethodName, string>> = Object.freeze({
     "Describes the service's fields for an admin screen: their types, labels, and which can be edited, sorted and filtered.",
   adminSubscribers: "Counts the sockets subscribed to one row, per access level.",
   adminReemit: "Sends one row as it is now to every socket subscribed to it.",
+  adminSetGrants:
+    "Changes single service-wide rights of one user: a level sets the right for that service, null takes it away, and the rights that changes does not name stay as they are.",
 });
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
 
-const OPTIONS = ["entity", "filter", "sort", "editable", "expose", "describe"];
+const OPTIONS = ["entity", "filter", "sort", "editable", "grants", "expose", "describe"];
 
 function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -252,7 +295,7 @@ function quoted(names: readonly string[]): string {
 
 function checkOptions(options: unknown): UnknownRecord & { readonly entity: RowSchema } {
   if (!isRecord(options)) {
-    fail("options must be { entity, filter?, sort?, editable?, expose?, describe? }");
+    fail("options must be { entity, filter?, sort?, editable?, grants?, expose?, describe? }");
   }
   const unknownKey = Object.keys(options).find((key) => !OPTIONS.includes(key));
   if (unknownKey !== undefined) {
@@ -315,18 +358,31 @@ function checkEditable(
   return Object.freeze([...(names as string[])]);
 }
 
-/** The methods the options add: those `expose` names, or all of them. */
-function exposedOf(expose: unknown): readonly AdminMethodName[] {
+function checkGrants(grants: unknown): boolean {
+  if (grants !== undefined && typeof grants !== "boolean") {
+    fail("grants must be true or false");
+  }
+  return grants === true;
+}
+
+/** The methods the options add: those `expose` names, or all of them (`adminSetGrants` only with `grants`). */
+function exposedOf(expose: unknown, grants: boolean): readonly AdminMethodName[] {
+  const addable: readonly AdminMethodName[] = grants
+    ? [...ADMIN_METHODS, "adminSetGrants"]
+    : ADMIN_METHODS;
   if (expose === undefined) {
-    return ADMIN_METHODS;
+    return addable;
+  }
+  if (!grants && Array.isArray(expose) && expose.includes("adminSetGrants")) {
+    fail('expose: "adminSetGrants" needs grants: true');
   }
   const valid =
     Array.isArray(expose) &&
     expose.length > 0 &&
-    expose.every((name) => ADMIN_METHODS.some((known) => known === name)) &&
+    expose.every((name) => addable.some((known) => known === name)) &&
     new Set(expose).size === expose.length;
   if (!valid) {
-    fail(`expose must name one or more distinct admin methods: ${quoted(ADMIN_METHODS)}`);
+    fail(`expose must name one or more distinct admin methods: ${quoted(addable)}`);
   }
   return expose as AdminMethodName[];
 }
@@ -388,6 +444,8 @@ function build(
       return query({ input: adminMetaInput(), output: adminMetaOutput(), describe });
     case "adminSubscribers":
       return query({ input: idInput(), output: adminSubscribersOutput(), describe });
+    case "adminSetGrants":
+      return mutation({ input: adminSetGrantsInput(), output: adminRowOutput(entity), describe });
     default:
       return mutation({ input: idInput(), output: adminSubscribersOutput(), describe });
   }
@@ -406,8 +464,9 @@ function contract<const O extends AdminContractOptions>(
     sort: checkFields("sort", checked.sort, fields),
     fields,
     editable,
+    grants: checkGrants(checked.grants),
   });
-  const names = exposedOf(checked.expose);
+  const names = exposedOf(checked.expose, base.grants);
   const described = describedOf(names, checked.describe);
   const writable =
     editable ??
@@ -427,7 +486,7 @@ function contract<const O extends AdminContractOptions>(
 
 /**
  * The admin kit's contract half: `admin.contract({ entity, filter?, sort?,
- * editable?, expose?, describe? })` makes the admin methods, which the server half
+ * editable?, grants?, expose?, describe? })` makes the admin methods, which the server half
  * (`admin.handlers` on `./server`) implements, each open to a service-wide
  * `Admin` grant unless the service says otherwise.
  */

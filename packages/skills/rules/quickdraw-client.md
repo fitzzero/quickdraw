@@ -273,7 +273,8 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   admin kit members; `useAdminServices(qd)` lists the services whose
   `adminMeta` answers the user, asking only those the hello's grants allow
   (`Admin`; `{ requires: "Moderate" }` or `null` when the service opened
-  `adminMeta` wider). A screen served from metadata for every service takes
+  `adminMeta` wider). Its `error` is a failure, never a refusal: show it with
+  a button that calls the result's `refresh()`. A screen served from metadata for every service takes
   `adminOf(qd, key)`, one shape typed by field name: never cast
   `qd[key].admin`. The kit's rows are not live: after the screen's own
   write, read the page again (`qd.invalidate(qd.task.admin.adminList)`)
@@ -283,7 +284,9 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   rows default to `staleTime: 0`, read again on every mount (`adminMeta`
   stays cached): pass a `staleTime` only to keep a page longer. A generic
   form shows the fields whose `showInForm` is not `false`; a user's grants
-  field says `kind: "grants"`: find it by that, never by its name.
+  field says `kind: "grants"`: find it by that, never by its name. Save a
+  changed right with `adminSetGrants` when the contract has it, sending only
+  what changed, never the whole set with `adminUpdate`.
 
 ## Server components and other runtimes
 
@@ -386,7 +389,8 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   another one.
 - React-free admin pages:
   `holdAdminServices(live, { task, project }, listener, { requires })` lists
-  the services the user may see, and `adminScreenOf(live, { contract })` has
+  the services the user may see (a failed `adminMeta` is the snapshot's
+  `error`, and the holding's `refresh()` asks again), and `adminScreenOf(live, { contract })` has
   one's methods, typed by field name: `admin.adminList.hold(input, listener)`,
   `admin.adminUpdate?.call({ id, data })`. Never ask each `adminMeta`
   yourself. The rows are not live: after a write, `refresh()` the list and put
@@ -424,6 +428,9 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   something together (`saves: "together"`). Call the `subscribe` function's
   result when the page goes: that sends what is typed. Where a listener stays,
   call `its.save?.()` before a field is taken away.
+  Keep no copy of what is typed for a session that ends: it stays, and goes
+  once the same user is back. Only hand `edits.of` the row that the page had,
+  since the live store lets go of it.
 - Code that keeps a TanStack `QueryClient` without hooks (a React Native
   module) holds live rows in it: `liveDataOf(connection, queryClient)` from
   `./client`. A row or scope it holds keeps its entry past `gcTime` until it

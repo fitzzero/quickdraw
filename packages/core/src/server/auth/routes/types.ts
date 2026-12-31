@@ -88,7 +88,11 @@ export interface AuthRoutesOptions {
   readonly publicUrl: string;
   /** The path the routes are served under, whatever the app mounts them at. Default `"/auth"`. */
   readonly basePath?: string;
-  /** Where a sign-in lands on its return origin. Default `"/"`. */
+  /**
+   * Where a sign-in lands when its `returnTo` names an origin alone, is left
+   * out, or has more than 2,048 characters. One that names a page lands on
+   * that page. Default `"/"`.
+   */
   readonly successPath?: string;
   /** Where a failed sign-in lands, with `?error=state`, `denied` or `failed`. Default `successPath`. */
   readonly errorPath?: string;

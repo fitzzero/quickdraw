@@ -11,7 +11,7 @@ import { admin, defineContract } from "../../src/index";
 import * as core from "../../src/client/core";
 import { as, e2eApp, tick } from "../fixtures/app";
 import { officeContract, projectContract, taskContract } from "../fixtures/forPages";
-import { bringBack, drop, holdAnswers, liveStores } from "./live";
+import { bringBack, drop, failCalls, holdAnswers, liveStores } from "./live";
 import { startOffice } from "./office";
 
 const e2e = e2eApp();
@@ -29,11 +29,12 @@ afterEach(() => {
 const ADMIN = { officeService: "Admin" } as const;
 const MODERATOR = { officeService: "Moderate" } as const;
 
-const LOADING = { services: [], isLoading: true };
-const NONE = { services: [], isLoading: false };
+const LOADING = { services: [], isLoading: true, error: null };
+const NONE = { services: [], isLoading: false, error: null };
 const OFFICE = {
   services: [{ key: "office", serviceName: "officeService", displayName: "Work items" }],
   isLoading: false,
+  error: null,
 };
 
 /** The admin's services held in `live`, and every snapshot its listener heard. */
@@ -131,6 +132,54 @@ describe("holdAdminServices", () => {
     expect(outcomes("adminMeta")).toEqual(["ok", "FORBIDDEN", "FORBIDDEN"]);
   });
 
+  it("shows why an adminMeta failed, and asks again on refresh", async () => {
+    const { app, board, outcomes } = await startOffice(e2e, { [e2e.board().ed]: ADMIN });
+    const failing = failCalls(app, "adminMeta", { code: "TIMEOUT", message: "Try shortly" });
+    const live = lives.as(app, board.ed);
+    const { held, heard } = holdServices(live);
+    const failed = {
+      services: [],
+      isLoading: false,
+      error: expect.objectContaining({ code: "TIMEOUT", message: "Try shortly" }) as unknown,
+    };
+    await vi.waitFor(() => expect(held.current()).toEqual(failed));
+    // It fails once more, and says so without rejecting.
+    await held.refresh();
+    expect(held.current()).toEqual(failed);
+    expect(failing.asked()).toBe(2);
+    failing.stop();
+    await held.refresh();
+    expect(held.current()).toEqual(OFFICE);
+    await tick();
+    expect(heard).toEqual([LOADING, failed, LOADING, failed, LOADING, OFFICE]);
+    expect(outcomes("adminMeta")).toEqual(["ok"]);
+  });
+
+  it("takes no refusal for an error, and doesn't ask that service again on refresh", async () => {
+    const { app, board, outcomes } = await startOffice(e2e);
+    const live = lives.as(app, board.ed);
+    const { held, heard } = holdServices(live, { requires: null });
+    await vi.waitFor(() => expect(held.current()).toEqual(NONE));
+    await held.refresh();
+    await tick(50);
+    expect(heard).toEqual([LOADING, NONE]);
+    expect(outcomes("adminMeta")).toEqual(["FORBIDDEN"]);
+  });
+
+  it("asks nothing on refresh before the user is known, or once it is let go of", async () => {
+    const { app, board, outcomes } = await startOffice(e2e, { [e2e.board().ed]: ADMIN });
+    const live = lives.unopened(app, board.ed);
+    const { held } = holdServices(live);
+    await held.refresh();
+    expect(held.current()).toEqual(LOADING);
+    live.connection.open();
+    await vi.waitFor(() => expect(held.current()).toEqual(OFFICE));
+    held.release();
+    await held.refresh();
+    await tick(50);
+    expect(outcomes("adminMeta")).toEqual(["ok"]);
+  });
+
   it("is let go of in the middle of it, and asks and tells nothing more", async () => {
     const { app, board, grants, outcomes } = await startOffice(e2e, { [e2e.board().ed]: ADMIN });
     const live = lives.as(app, board.ed);
@@ -194,6 +243,12 @@ describe("adminScreenOf", () => {
       "adminSubscribers",
       "adminUpdate",
     ]);
+    const user = z.object({ id: z.string(), serviceAccess: z.json() });
+    const users = defineContract("userService", {
+      entity: user,
+      methods: admin.contract({ entity: user, editable: [], grants: true }),
+    });
+    expect(core.adminScreenOf(live, { contract: users })).toHaveProperty("adminSetGrants");
     const entity = z.object({ id: z.string() });
     const partial = defineContract("partialService", {
       entity,

@@ -5,6 +5,7 @@
 
 import { afterEach, expect, vi } from "vitest";
 import * as core from "../../src/client/core";
+import type { ErrorCode } from "../../src/index";
 import type { TestApp } from "../../src/testing/index";
 import { as } from "../fixtures/app";
 
@@ -140,5 +141,33 @@ export function holdHellos(socket: core.QuickdrawSocket): () => void {
     for (const packet of waiting.splice(0)) {
       deliver(packet);
     }
+  };
+}
+
+/** The server answers `method` with `error`, without running it, on the sockets that connect from now on, until `stop`. */
+export function failCalls(
+  app: Pick<App, "server">,
+  method: string,
+  error: { readonly code: ErrorCode; readonly message: string },
+): { asked(): number; stop(): void } {
+  let asked = 0;
+  let isFailing = true;
+  app.server.io.on("connection", (socket) => {
+    socket.use((packet: unknown[], next) => {
+      const call = packet[1] as { readonly m?: unknown } | undefined;
+      const answer = packet[2] as ((reply: unknown) => void) | undefined;
+      if (isFailing && packet[0] === "qd:call" && call?.m === method && answer !== undefined) {
+        asked += 1;
+        answer({ ok: false, e: error });
+      } else {
+        next();
+      }
+    });
+  });
+  return {
+    asked: () => asked,
+    stop() {
+      isFailing = false;
+    },
   };
 }

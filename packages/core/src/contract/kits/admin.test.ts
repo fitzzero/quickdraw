@@ -252,6 +252,80 @@ describe("the writes' input", () => {
   });
 });
 
+describe("grants: true", () => {
+  const user = z.object({
+    id: z.string(),
+    name: z.string(),
+    serviceAccess: z.record(z.string(), z.string()).nullable(),
+  });
+  const kit = admin.contract({ entity: user, editable: ["name"], grants: true });
+
+  it("adds adminSetGrants after the eight, and expose may name it or leave it out", () => {
+    expect(Object.keys(kit)).toEqual([...ADMIN_METHODS, "adminSetGrants"]);
+    expect(kit.adminSetGrants.kind).toBe("mutation");
+    expect(adminSpecOf(kit.adminSetGrants)).toMatchObject({
+      method: "adminSetGrants",
+      grants: true,
+    });
+    expect(adminSpecOf(all.adminUpdate)?.grants).toBe(false);
+    for (const expose of [["adminGet", "adminSetGrants"], ["adminGet"]] as const) {
+      const some = admin.contract({ entity: user, grants: true, expose });
+      expect(Object.keys(some)).toEqual([...expose]);
+    }
+  });
+
+  it("is needed to expose adminSetGrants, and is a boolean", () => {
+    const bad = (options: object) => () => admin.contract({ entity: user, ...options } as never);
+    const needs = 'admin.contract: expose: "adminSetGrants" needs grants: true';
+    expect(bad({ expose: ["adminSetGrants"] })).toThrow(needs);
+    expect(bad({ expose: ["adminSetGrants"], grants: false })).toThrow(needs);
+    expect(bad({ grants: "yes" })).toThrow("admin.contract: grants must be true or false");
+    expect(bad({ describe: { adminSetGrants: "x" } })).toThrow("which these options do not add");
+  });
+
+  it("takes a level or null for each service, at least one", async () => {
+    const { input } = kit.adminSetGrants;
+    const changes = { taskService: "Moderate", chatService: null };
+    expect(await check(input, { id: "u1", changes })).toEqual({ value: { id: "u1", changes } });
+    expect(await check(input, { id: "u1", changes: {} })).toEqual({ paths: [["changes"]] });
+    expect(await check(input, { id: "u1", changes: ["Read"] })).toEqual({ paths: [["changes"]] });
+    expect(await check(input, { id: "", data: {} })).toEqual({
+      paths: [["data"], ["id"], ["changes"]],
+    });
+    expect(
+      await check(input, { id: "u1", changes: { a: "Owner", b: undefined, c: 1, "": "Read" } }),
+    ).toEqual({
+      paths: [
+        ["changes", "a"],
+        ["changes", "b"],
+        ["changes", "c"],
+        ["changes", ""],
+      ],
+    });
+    expect(await check(input, "u1")).toEqual({ paths: [[]] });
+  });
+
+  it("describes its input as JSON Schema", () => {
+    const { input } = kit.adminSetGrants;
+    expect(input["~standard"].jsonSchema.input({ target: "draft-07" })).toMatchObject({
+      type: "object",
+      required: ["id", "changes"],
+      properties: {
+        changes: {
+          type: "object",
+          minProperties: 1,
+          additionalProperties: {
+            anyOf: [
+              { type: "string", enum: ["Public", "Read", "Moderate", "Admin"] },
+              { type: "null" },
+            ],
+          },
+        },
+      },
+    });
+  });
+});
+
 describe("the outputs", () => {
   it("check a row for an id, a page for its counts, and adminMeta's and the subscribers' shapes", async () => {
     expect(await check(all.adminGet.output as StandardSchemaV1, { id: "t1" })).toEqual({

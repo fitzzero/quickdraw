@@ -3,17 +3,21 @@
 //
 // - There's a line once the server has said hello on it, and not when the socket connects. Until then nobody knows whom a new
 //   connection acts for: after `setAuth`, a call made in between would go out as the next user.
-// - Whose change it is says a ticket (`issuer.ts`), as for a call: the user's whom the hello names that it was made under, or,
-//   made before any hello, the next one's under the same credentials. Another user's hello and a session that the server ends
-//   leave nothing of the others.
+// - A change is whose page it is (`lastUserOf`): the user's whom a hello has named last. It stays so once the server has ended
+//   their session, and through hellos that name nobody, as when somebody comes back to the page before they have signed in
+//   again. They go on typing, and see it all. But nothing goes before a hello names them: there's no line until then.
+// - Made before any hello, it's the next one's under the same credentials, as a call is (`issuer.ts`).
+// - Another user's hello leaves nothing of the others.
 // - New credentials may be the same user's, a newer token, or somebody else's. Until their hello says so, or for as long as the
-//   connection is closed, nobody sees what was changed before, nothing of it goes, and nothing of it is thrown away.
+//   connection is closed, nobody sees what was changed before, nothing of it goes, and nothing of it is thrown away. If they
+//   name nobody, somebody has signed out, and nothing is left.
 //
 // React-free, and TanStack-free.
 
 import { bringOverlays } from "./bringOverlays";
 import { failureOf, isUnknownOutcome, isUnsent } from "./call";
-import { credentialsEpochOf, endedSessionOf } from "./connection";
+import { userOf } from "./cacheSession";
+import { credentialsEpochOf, lastUserOf } from "./connection";
 import type { EditedRow, EditsWorld, Fate } from "./editsState";
 import { shownTo, ticketOf, type Ticket } from "./issuer";
 import { liveOverlaysOf, type LiveStore } from "./live/liveStore";
@@ -26,6 +30,9 @@ function fateOf(error: QuickdrawError): Fate {
   return isUnknownOutcome(error) ? "unknown" : "refused";
 }
 
+/** Whose a change is: the user's whose page it was made on, or, made before any hello, whoever its ticket says. */
+type Signed = { readonly ticket: Ticket } | { readonly user: string | null };
+
 /** The world of changes to the rows of `service`, which `send` saves. Without a `service`, nothing shows of a change. */
 export function worldOf(
   store: LiveStore,
@@ -34,6 +41,8 @@ export function worldOf(
 ): EditsWorld {
   const { connection } = store;
   const overlays = liveOverlaysOf(store).open(bringOverlays);
+  const isSignedOut = (): boolean =>
+    typeof lastUserOf(connection) === "string" && userOf(connection.getState().hello) === null;
   return {
     async send(input) {
       try {
@@ -51,22 +60,32 @@ export function worldOf(
     },
     line() {
       const { status, hello } = connection.getState();
-      return status === "connected" && hello !== null ? hello : undefined;
+      return status === "connected" && hello !== null && !isSignedOut() ? hello : undefined;
     },
+    isSignedOut,
     isResting: () => connection.backoffRemaining("mutation") > 0,
-    sign: () => ticketOf(connection),
+    sign(): Signed {
+      const user = lastUserOf(connection);
+      return user === undefined ? { ticket: ticketOf(connection) } : { user };
+    },
     isTheirs(signed) {
-      const ticket = signed as Ticket;
-      const { hello } = connection.getState();
-      if (hello !== null) {
-        // The ticket would hear of it a moment after whoever listens to the connection, and by then a change would have gone
-        ticket.hear(hello);
+      const by = signed as Signed;
+      let user: string | null | undefined;
+      if ("ticket" in by) {
+        const { hello } = connection.getState();
+        if (hello !== null) {
+          // The ticket would hear of it a moment after whoever listens to the connection, and by then a change would have gone
+          by.ticket.hear(hello);
+        }
+        user = by.ticket.user();
+        if (user === undefined) {
+          return shownTo(by.ticket, hello, credentialsEpochOf(connection));
+        }
+      } else {
+        ({ user } = by);
       }
-      if (shownTo(ticket, hello, credentialsEpochOf(connection))) {
-        return true;
-      }
-      const isOpen = hello === null && endedSessionOf(connection) === undefined;
-      return isOpen && ticket.user() !== undefined ? undefined : false;
+      const here = lastUserOf(connection);
+      return here === undefined ? undefined : here === user;
     },
     fateOf,
     listen: connection.subscribe,

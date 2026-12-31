@@ -7,7 +7,14 @@
 
 import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { ADMIN_METHODS, admin as adminKit, defineContract, type AdminServiceMeta } from "../index";
+import { z } from "zod";
+import {
+  ADMIN_METHODS,
+  QuickdrawError,
+  admin as adminKit,
+  defineContract,
+  type AdminServiceMeta,
+} from "../index";
 import { projectContract, projectService } from "../server/emit/__tests__/live";
 import type { CallRecord } from "../server/index";
 import {
@@ -19,7 +26,8 @@ import {
 } from "../server/kits/admin/__tests__/fixture";
 import { createMockClient, renderWithQuickdraw } from "../testing/client";
 import { createTestApp, type TestApp } from "../testing/index";
-import { useAdminServices } from "./admin";
+import { failCalls } from "../../test/client-core/live";
+import { useAdminServices, type UseAdminServicesResult } from "./admin";
 import { adminOf } from "./adminScreen";
 import { createQuickdrawClient } from "./createClient";
 
@@ -183,6 +191,18 @@ describe("the kit's reads of rows", () => {
 });
 
 describe("adminOf", () => {
+  it("has adminSetGrants for a contract made with grants: true, and not for another", () => {
+    const entity = z.object({ id: z.string(), serviceAccess: z.json() });
+    const users = defineContract("userService", {
+      entity,
+      methods: { ...adminKit.contract({ entity, editable: [], grants: true }) },
+    });
+    const client = createQuickdrawClient({ users });
+    expect(adminOf(client, "users").adminSetGrants).toBe(client.users.adminSetGrants);
+    expect(client.users.admin.adminSetGrants).toBe(client.users.adminSetGrants);
+    expect(adminOf(qd, "task").adminSetGrants).toBeUndefined();
+  });
+
   it("gives a service's admin members by what the kit made them for, the same object every time", () => {
     const screen = adminOf(qd, "task");
     expect(screen.adminList).toBe(qd.task.admin.adminList);
@@ -369,6 +389,97 @@ describe("useAdminServices", () => {
       ["adminMeta", "FORBIDDEN"],
       ["adminMeta", "FORBIDDEN"],
     ]);
+  });
+
+  /** Renders the list of `client`, and `seen.last` is what the hook returned last. */
+  function watched(client: object, options: { readonly enabled?: boolean } = {}) {
+    const seen: { last: UseAdminServicesResult | undefined } = { last: undefined };
+    function Watched() {
+      seen.last = useAdminServices(client, { requires: null, ...options });
+      const { services, isLoading, error } = seen.last;
+      const names = services.map(({ displayName }) => displayName).join(", ");
+      return <p>{isLoading ? "loading" : (error?.code ?? (names === "" ? "none" : names))}</p>;
+    }
+    const refresh = () =>
+      act(async () => {
+        await seen.last?.refresh();
+      });
+    return { list: <Watched />, seen, refresh };
+  }
+
+  it("shows why an adminMeta failed, and asks again on refresh", async () => {
+    const { app } = await kit.start({ displayName: "Work items" });
+    const failing = failCalls(app, "adminMeta", { code: "TIMEOUT", message: "Try shortly" });
+    const { list, seen, refresh } = watched(qd);
+    const view = await renderWithQuickdraw(list, {
+      app,
+      as: serviceAdmin(kit.board().ed),
+      client: qd,
+    });
+    await view.findByText("TIMEOUT");
+    const before = seen.last?.refresh;
+    await refresh();
+    // TanStack tells the hook a tick after the answer.
+    await view.findByText("TIMEOUT");
+    expect(failing.asked()).toBe(2);
+    failing.stop();
+    await refresh();
+    await view.findByText("Work items");
+    expect(seen.last?.error).toBeNull();
+    // An effect may depend on it.
+    expect(seen.last?.refresh).toBe(before);
+  });
+
+  it("takes no refusal for an error, and doesn't ask that service again on refresh", async () => {
+    const records: CallRecord[] = [];
+    const app = await createTestApp({
+      services: [projectService, defineTaskService({})],
+      db: kit.harness().db,
+      onCall: (record) => records.push(record),
+    });
+    kit.track(app as unknown as TestApp);
+    const { list, seen, refresh } = watched(qd);
+    const view = await renderWithQuickdraw(
+      <>
+        {list}
+        <Meta />
+      </>,
+      { app, as: as(kit.board().ada), client: qd },
+    );
+    await view.findByText("none");
+    expect(seen.last?.error).toBeNull();
+    const asked = records.length;
+    await refresh();
+    expect(view.getByText("none")).toBeTruthy();
+    expect(records).toHaveLength(asked);
+  });
+
+  it("asks a mock client's stub again on refresh, but for a refusal and while disabled", async () => {
+    const mock = createMockClient({ task: taskContract });
+    const { list, seen, refresh } = watched(mock);
+    let fail: Error | undefined = new Error("down");
+    mock.task.adminMeta.mockImplementation(() => {
+      if (fail !== undefined) {
+        throw fail;
+      }
+      return { serviceName: "taskService", displayName: "Tasks", fields: [] };
+    });
+    const view = render(list);
+    await view.findByText("INTERNAL");
+    expect(seen.last?.error?.message).toBe("down");
+    fail = undefined;
+    await refresh();
+    await view.findByText("Tasks");
+    fail = new QuickdrawError("FORBIDDEN", "Not yours");
+    await refresh();
+    expect(seen.last?.error).toBeNull();
+    const asked = mock.task.adminMeta.calls.length;
+    await refresh();
+    const off = watched(mock, { enabled: false });
+    view.rerender(off.list);
+    await off.refresh();
+    expect(off.seen.last?.error).toBeNull();
+    expect(mock.task.adminMeta.calls).toHaveLength(asked);
   });
 
   it("lists a mock client's services from their adminMeta stubs, as its session's grants allow", async () => {

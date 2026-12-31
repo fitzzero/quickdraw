@@ -2980,7 +2980,9 @@ Escape takes back what isn't on its way yet. One sees the new value at once
 in everything the live store holds. When the server says no, the text stays
 as it was typed, with the server's sentence: write that into the schema once,
 `z.string().min(1, "Give it a title")`. Without a line it all waits, and goes
-when the line is back, also when the page has gone meanwhile. `its.number`,
+when the line is back, also when the page has gone meanwhile. When the session
+ends, what somebody typed stays, and they can type on. Nothing goes before the
+same user has signed in again, and nothing is left once another one has. `its.number`,
 `its.toggle` and `its.long` (many lines) are the other fields. With
 `saves: "together"` nothing goes before `its.save()`, for values that only
 mean something together, and `saves: "new"` makes a row that isn't there yet.
@@ -3088,10 +3090,12 @@ export function showSearch(
 An admin's pages take two functions. `holdAdminServices(live, contracts,
 listener, { requires })` lists the services that the user may see, as
 `useAdminServices` does: it asks only those the user's grants allow, and one
-that refused only when the user's grant on it changes. `adminScreenOf(live, {
-contract })` has the admin kit's methods of one service, typed by field name as
-`adminOf`'s are. Its queries have `hold(input, listener)` and `call(input)`, and
-its writes `call(input)`. Whoever holds rows anew has them read again.
+that refused only when the user's grant on it changes. When an `adminMeta` fails
+otherwise, with `TIMEOUT` for example, the snapshot has its `error`, and the
+holding's `refresh()` asks again. `adminScreenOf(live, { contract })` has the
+admin kit's methods of one service, typed by field name as `adminOf`'s are. Its
+queries have `hold(input, listener)` and `call(input)`, and its writes
+`call(input)`. Whoever holds rows anew has them read again.
 
 <!-- example: apps/web/src/components/kits/showAdmin.ts#admin -->
 
@@ -3171,15 +3175,20 @@ import {
   type QuickdrawConnection,
   signInUrl,
   waysToSignIn,
+  type WhoIsHere,
   whoIsHere,
 } from "@fitzzero/quickdraw-core/client/core";
 
 const API_URL = "http://localhost:4000";
 
 /** Shows a link for each way to sign in, which comes back to this very page. */
-async function showSignIn(door: HTMLElement): Promise<void> {
+async function showSignIn(door: HTMLElement, here: WhoIsHere): Promise<void> {
   // asks once more when that fails, and never rejects
   const ways = await waysToSignIn({ apiUrl: API_URL });
+  // somebody may have signed in meanwhile, in another tab
+  if (here.current().is !== "signed out") {
+    return;
+  }
   if (ways === undefined) {
     door.textContent = "The server doesn't answer. Load the page again in a moment.";
     return;
@@ -3208,6 +3217,9 @@ export function showDoor(
     door.hidden = is === "signed in";
     if (is === "connecting") {
       door.textContent = isSlow ? "Still connecting…" : "";
+    } else if (is === "somebody else") {
+      // the page is about to load again, for them
+      door.textContent = "";
     }
     if (is === last) {
       return;
@@ -3216,7 +3228,7 @@ export function showDoor(
     if (userId !== undefined) {
       open(userId);
     } else if (is === "signed out") {
-      void showSignIn(door);
+      void showSignIn(door, here);
     }
   };
   const stop = here.subscribe(draw);
@@ -4044,6 +4056,24 @@ export function AdminTasks() {
   `fieldOverrides: { serviceAccess: { showInForm: false } }` keeps it out
   of a generic create or edit form (a form shows the fields whose
   `showInForm` is not `false`); the kit still reads and writes it.
+- Single rights: `adminUpdate` replaces a user's whole set of grants, so a save
+  that waited for a lost connection can bring back a right that another admin
+  took away. `admin.contract({ entity: userSchema, editable: ["name"], grants: true })`
+  adds a ninth method, `adminSetGrants({ id, changes })`, with
+  `changes: { taskService: "Moderate", chatService: null }`: a level sets the
+  right for that service, `null` takes it away, and every right it doesn't name
+  stays as it is stored, one for a service the app no longer has too. It returns
+  the row. `admin.handlers` needs `grants: true` as well, and `expose` can name
+  the method only with it. Leave the grants field out of `editable`, as here:
+  `adminUpdate` then refuses it, and `adminSetGrants` still writes it
+  (`adminMeta` says `editable: false` for the field). Whatever `access` says,
+  the caller's own service-wide grant must be `Admin` (`FORBIDDEN`). The change
+  runs in a transaction that begins again, up to three tries, when another write
+  was in the way, and is `CONFLICT` after that. `prepare`, `onWrite` and
+  `onCommitted` hear it as an `adminUpdate`, its `data` the whole new set;
+  `prepare` and `onWrite` run again with each try, so write with their `db` only
+  and send nothing from them. A typed screen calls
+  `qd.user.admin.adminSetGrants`, and `adminOf` and `adminScreenOf` have it too.
 - `admin.handlers(contract, { onWrite })` runs `onWrite({ method, id,
 before?, after }, ctx, db)` after each `adminCreate`, `adminUpdate` and
   `adminDelete`, in one transaction with the write (`db` is the
@@ -4098,7 +4128,7 @@ before?, after }, ctx, db)` after each `adminCreate`, `adminUpdate` and
   HTTP and MCP callers only: a socket client waits `limits.callTimeoutMs`
   plus 2 s, or its connection's `timeoutMs`. The limits are
   positive numbers of milliseconds, and `transaction` is refused without a
-  hook, which opens no transaction:
+  hook, which opens no transaction, unless the kit has `adminSetGrants`:
 
 <!-- example: apps/api/src/services/kits/admin.ts#prepare -->
 
@@ -4140,7 +4170,9 @@ export const taskAdmin = admin.handlers(task, {
   `useAdminServices(qd, { requires: "Moderate" })` for an `adminMeta` given
   another form, `requires: null` for every service. A service that refused
   is not asked again until the user's grant on it changes, reconnects
-  included, or another user signs in.
+  included, or another user signs in. When an `adminMeta` fails otherwise,
+  with `TIMEOUT` for example, the result's `error` says why, and `refresh()`
+  asks again.
 - The kit's rows are not live: `adminList` and `adminGet` are queries that
   watch nothing, so after its own write a screen reads the page again and
   puts the row the write returned in `adminGet`'s cache with `setData` (the
@@ -5317,7 +5349,9 @@ token is forgotten either way, and a refusal or an unreachable server
 rejects with a `QuickdrawError`. A socket keeps the user it signed in as
 until it connects again, so reconnect the provider's connection after
 signing out: `connection.close()`, then `open()`, as below, or a reload
-(with a token in `auth`, clearing it does that):
+(with a token in `auth`, clearing it does that). A page with `editsOf` needs
+the reload after a sign-out with a cookie, or what somebody typed and didn't
+save stays in its fields:
 
 <!-- example: apps/web/src/components/SignIn.tsx#browser -->
 

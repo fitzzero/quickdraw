@@ -12,7 +12,7 @@
 // | Route | Limiter | Answer |
 // |---|---|---|
 // | `GET /{provider}/start?returnTo=` | sign-in | 302 to the provider |
-// | `GET /{provider}/callback` | sign-in | 302 to the return origin, with the session cookie |
+// | `GET /{provider}/callback` | sign-in | 302 to the page of `returnTo`, or to `{origin}{successPath}`, with the session cookie |
 // | `POST /guest` (with `guest()`) | sign-in | `{ userId }`, with the session cookie |
 // | `GET /providers` | providers | `{ providers: [{ id, name, kind }] }`: the sign-ins served now |
 // | `GET /me` | session | `{ userId }`, or 401 |
