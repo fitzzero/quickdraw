@@ -325,9 +325,9 @@ rather than guess:
   address would sign in to the very row that the guest is using.
 - `allow` decides by `profile.email`, which is `null` unless the provider
   has verified it. Never read the address in `profile.raw` for that.
-- `defineApp` without an `onLogin` keeps the next rule by itself, and so
-  does `upsertOAuthUser`. An `onLogin(profile, provider)` of the app's own
-  links a sign-in to an existing `User` by
+- `defineApp` without an `onLogin` does the following by itself, and so
+  does `upsertOAuthUser`. An `onLogin(profile, provider)` of the app's
+  own has to: it links a sign-in to an existing `User` by
   email only when `profile.emailVerified === true`. An unverified profile
   gets a user of its own, keyed by `providerAccountId`, with a placeholder
   email that routes nowhere (`<providerAccountId>@<provider>.local`), and

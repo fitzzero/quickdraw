@@ -113,7 +113,12 @@ describe("a verified address", () => {
     });
     // Pages that show her hear of it
     expect(writes).toContainEqual(
-      expect.objectContaining({ model: "user", id, op: "update", fields: ["emailVerified"] }),
+      expect.objectContaining({
+        model: "user",
+        id,
+        op: "update",
+        fields: ["email", "emailVerified"],
+      }),
     );
   });
 
@@ -176,7 +181,7 @@ describe("somebody who has signed in before", () => {
     expect(await updates(false)).toEqual([]);
     expect(await at.person(id)).toMatchObject({ emailVerified: false });
     expect(await updates(true)).toEqual([
-      expect.objectContaining({ id, op: "update", fields: ["emailVerified"] }),
+      expect.objectContaining({ id, op: "update", fields: ["email", "emailVerified"] }),
     ]);
     expect(await at.person(id)).toMatchObject({ emailVerified: true, email: "known@example.com" });
     // Once is enough
@@ -369,6 +374,91 @@ describe("two sign-ins in one moment", () => {
     const ivy = profileOf("google-ivy", "invited@example.com", true);
     expect(await twice([ivy, "google"])).toEqual([id, id]);
     expect(await at.counts()).toMatchObject({ users: 1, accounts: 1 });
+  });
+});
+
+describe("what happens to a row while somebody signs in", () => {
+  /** The tracked client, where `first` happens right before each call that `isIt` picks. */
+  function interrupted(
+    isIt: (call: string, args: unknown) => boolean,
+    first: () => Promise<unknown>,
+  ): ReturnType<typeof at.h>["db"] {
+    const wrap = <T extends object>(target: T, path: string): T =>
+      new Proxy(target, {
+        get: (_, name) => {
+          const value = Reflect.get(target, name) as unknown;
+          const call = `${path}${String(name)}`;
+          if (["user", "account"].includes(call)) {
+            return wrap(value as object, `${call}.`);
+          }
+          return async (...args: unknown[]) => {
+            if (isIt(call, args[0])) {
+              await first();
+            }
+            return (await Reflect.apply(value as () => unknown, target, args)) as unknown;
+          };
+        },
+      });
+    return wrap(at.h().db, "");
+  }
+
+  const ivy = profileOf("google-ivy", "ivy@example.com", true);
+  const signInOn = (db: ReturnType<typeof at.h>["db"]) =>
+    upsertOAuthUser(db, ivy, "google", { logger: at.logger() });
+
+  it("doesn't make a stranger of somebody whose other sign-in was faster", async () => {
+    const { id } = await at.h().prisma.user.create({ data: { email: "ivy@example.com" } });
+    // Both have read that nobody has verified the address. Then the other one stores its account
+    const db = interrupted(
+      (call, args) => call === "account.findFirst" && "userId" in (args as { where: object }).where,
+      () => at.signIn(profileOf("github-ivy", "ivy@example.com", true), "github"),
+    );
+    expect(await signInOn(db)).toBe(id);
+    expect(await at.person(id)).toMatchObject({
+      emailVerified: true,
+      providers: ["github", "google"],
+    });
+    expect(at.logger().at("warn")).toEqual([]);
+  });
+
+  it("is found at the third try, when the address was taken first and then the account", async () => {
+    const faster = [
+      () => at.signIn(profileOf("github-ivy", "ivy@example.com", true), "github"),
+      () => at.signIn(ivy, "google"),
+    ];
+    const db = interrupted(
+      (call) => call === "$transaction",
+      async () => await faster.shift()?.(),
+    );
+    const id = await signInOn(db);
+    expect(faster).toEqual([]);
+    expect(await at.counts()).toMatchObject({ users: 1, accounts: 2 });
+    expect((await at.person(id ?? "")).providers).toEqual(["github", "google"]);
+  });
+
+  /** Somebody gives themselves another address, as an app may let them. */
+  const takeAddress = (id: string) => async () =>
+    await at.h().prisma.user.update({
+      where: { id },
+      data: { email: "boss@example.com", emailVerified: false },
+    });
+
+  it("never verifies an address that they took in between", async () => {
+    const { id } = await at.h().prisma.user.create({
+      data: {
+        email: "ivy@example.com",
+        accounts: { create: { provider: "google", providerAccountId: "google-ivy" } },
+      },
+    });
+    expect(await signInOn(interrupted((call) => call === "user.update", takeAddress(id)))).toBe(id);
+    expect(await at.person(id)).toMatchObject({ email: "ivy@example.com", emailVerified: true });
+  });
+
+  it("never does so at their first sign-in either", async () => {
+    const { id } = await at.h().prisma.user.create({ data: { email: "ivy@example.com" } });
+    const db = interrupted((call) => call === "$transaction", takeAddress(id));
+    expect(await signInOn(db)).toBe(id);
+    expect(await at.person(id)).toMatchObject({ email: "ivy@example.com", emailVerified: true });
   });
 });
 

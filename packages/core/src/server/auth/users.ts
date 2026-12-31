@@ -39,7 +39,7 @@ export interface UserRows {
   }): Promise<{ readonly id: string }>;
   update(args: {
     where: { id: string };
-    data: { email?: string; emailVerified: true };
+    data: { email: string; emailVerified: true };
     select: typeof ID;
   }): Promise<unknown>;
 }
@@ -168,6 +168,13 @@ async function ownerOf({ rows, account }: Attempt): Promise<KnownUser | null> {
 }
 
 /**
+ * What a row says from now on whose address its provider has verified. Always
+ * both in one write: since the row was read, somebody may have given it another
+ * address, and that one nobody has verified.
+ */
+const verifiedAs = (email: string) => ({ email, emailVerified: true }) as const;
+
+/**
  * Since somebody we know was here last, their provider may have verified an
  * address of theirs. When it's the one that we have, it counts as verified from
  * now on. A placeholder gives way to it, unless another user has it. Any other
@@ -177,16 +184,12 @@ async function noteVerified(
   { rows, verified, placeholder }: Attempt,
   { id, email, emailVerified }: KnownUser,
 ): Promise<void> {
-  const isOurs = email === verified;
   const isOpen = email === placeholder || email === null;
-  if (verified === null || (isOurs ? emailVerified === true : !isOpen)) {
+  if (verified === null || (email === verified ? emailVerified === true : !isOpen)) {
     return;
   }
-  const data = isOurs
-    ? { emailVerified: true as const }
-    : { email: verified, emailVerified: true as const };
   try {
-    await rows.user.update({ where: { id }, data, select: ID });
+    await rows.user.update({ where: { id }, data: verifiedAs(verified), select: ID });
   } catch (error) {
     // Another user has the address: the placeholder stays
     if (!isTaken(error)) {
@@ -221,43 +224,51 @@ async function createUser(attempt: Attempt): Promise<string> {
 }
 
 /**
+ * Whether somebody signs in to `holder` whose address nobody has verified. They
+ * may only have typed it in, to wait for its owner, who would then land in a
+ * user that somebody else has a key to.
+ */
+async function isSquatted({ rows }: Attempt, holder: KnownUser, email: string): Promise<boolean> {
+  if (holder.emailVerified === true) {
+    return false;
+  }
+  const other = await rows.account.findFirst({
+    where: { userId: holder.id },
+    select: { userId: true },
+  });
+  if (other === null) {
+    return false;
+  }
+  // It may be the owner's own, from another tab or another provider, stored since `holder` was
+  // read. Such a one is stored together with the verification, so the row says it by now
+  const now = await rows.user.findUnique({ where: { email }, select: KNOWN });
+  return now?.id !== holder.id || now.emailVerified !== true;
+}
+
+/**
  * Gives `holder` this account too: their address is the one that its provider
  * has verified. They are somebody who was there before (seeded, or invited),
- * or who signs in with a second provider.
- *
- * But when nobody has verified the address, and somebody signs in to that
- * user already, then that one may only have typed it in, to wait for its
- * owner. The owner would land in an account that somebody else has a key to.
- * So the sign-in is refused.
+ * or who signs in with a second provider. A squatter is refused the owner
+ * ({@link isSquatted}).
  */
-async function link(attempt: Attempt, holder: KnownUser): Promise<string | null> {
+async function link(attempt: Attempt, holder: KnownUser, email: string): Promise<string | null> {
   const { rows, account, tokens, logger } = attempt;
   const about = {
     category: "quickdraw.auth",
     provider: account.provider,
     userId: holder.id,
   };
-  if (holder.emailVerified !== true) {
-    const other = await rows.account.findFirst({
-      where: { userId: holder.id },
-      select: { userId: true },
-    });
-    if (other !== null) {
-      logger.warn(
-        "Refused a sign-in: another account signs in to the user with its address, which nobody had verified for them",
-        about,
-      );
-      return null;
-    }
+  if (await isSquatted(attempt, holder, email)) {
+    logger.warn(
+      "Refused a sign-in: another account signs in to the user with its address, which nobody had verified for them",
+      about,
+    );
+    return null;
   }
   await rows.$transaction(async (tx) => {
     await tx.account.create({ data: { ...account, ...tokens, userId: holder.id }, select: ID });
     if (holder.emailVerified !== true) {
-      await tx.user.update({
-        where: { id: holder.id },
-        data: { emailVerified: true },
-        select: ID,
-      });
+      await tx.user.update({ where: { id: holder.id }, data: verifiedAs(email), select: ID });
     }
   });
   logger.info("Linked a provider's account to a user", about);
@@ -274,12 +285,19 @@ async function findOrCreate(attempt: Attempt): Promise<string | null> {
     await noteVerified(attempt, known);
     return known.id;
   }
-  const holder =
-    verified === null
-      ? null
-      : await rows.user.findUnique({ where: { email: verified }, select: KNOWN });
-  return holder === null ? await createUser(attempt) : await link(attempt, holder);
+  if (verified === null) {
+    return await createUser(attempt);
+  }
+  const holder = await rows.user.findUnique({ where: { email: verified }, select: KNOWN });
+  return holder === null ? await createUser(attempt) : await link(attempt, holder, verified);
 }
+
+/**
+ * How often a sign-in begins. Somebody else's can take two things from it that
+ * weren't taken when it looked, the address and the account, one after the
+ * other. The next try finds what was taken, so the third one finds both.
+ */
+const TRIES = 3;
 
 /**
  * Finds or makes the user whom `profile` signs in, stores the provider's
@@ -300,8 +318,8 @@ async function findOrCreate(attempt: Attempt): Promise<string | null> {
  * - Tokens are encrypted with `ENCRYPTION_KEY`. Without one they are stored as
  *   they are in development and in tests, and anywhere else nobody signs in.
  * - Somebody new who signs in twice in one moment, in two tabs, is one user.
- *   The second one is refused the address or the account, begins once more,
- *   and finds what the first one has stored.
+ *   The second one is refused the address or the account, begins again, and
+ *   finds what the first one has stored.
  *
  * Give it the tracked client, inside `qd.run`: then pages that show the user
  * hear what a sign-in changes.
@@ -316,12 +334,14 @@ export async function upsertOAuthUser<Db extends SignInDatabase>(
   options: UpsertOAuthUserOptions<Db> = {},
 ): Promise<string | null> {
   const attempt = attemptOf(db, profile, provider, options as UpsertOAuthUserOptions);
-  try {
-    return await findOrCreate(attempt);
-  } catch (error) {
-    if (!isTaken(error)) {
-      throw error;
+  for (let left = TRIES - 1; ; left -= 1) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- once more only when something was taken
+      return await findOrCreate(attempt);
+    } catch (error) {
+      if (left === 0 || !isTaken(error)) {
+        throw error;
+      }
     }
-    return await findOrCreate(attempt);
   }
 }
