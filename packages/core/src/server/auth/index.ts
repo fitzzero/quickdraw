@@ -111,6 +111,17 @@ export {
   type SessionKeys,
 } from "./routes/tokens";
 export { HOST_OAUTH_STATE_COOKIE, OAUTH_STATE_COOKIE, OAUTH_STATE_TTL_MS } from "./routes/state";
+
+// People, their sessions and what they may do, in the tables of an app with
+// Prisma: what `defineApp` does by itself, for a server that is put together
+// by hand and for a sign-in of an app's own
+export { deleteExpiredSessions, prismaSessions } from "./prismaSessions";
+export { upsertOAuthUser, type UpsertOAuthUserOptions } from "./users";
+export { withFreeName } from "./freeName";
+export { createGrantsLoader, type GrantsLoaderOptions } from "./grants";
+export { listDemoUsers, prismaDevCredentials } from "./devUsers";
+export type { AccountTable, SessionTable, SignInDatabase, UserTable } from "./tables";
+export { safeImageUrl } from "../../utils/safeImageUrl";
 export type { AllowedOrigin } from "./routes/origins";
 export type { AuthMiddleware, AuthRateLimits } from "./routes/limits";
 export type { AuthRouteRequest, AuthRouteResponse } from "./routes/respond";
