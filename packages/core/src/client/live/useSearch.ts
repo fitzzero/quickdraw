@@ -27,35 +27,31 @@ import { useMethodQuery } from "../hooks";
 import { collectionKey } from "../keys";
 import type { CollectionEntry } from "./collectionLoads";
 import { entryQuery, useLiveData, useOverlayView } from "./liveHooks";
-import { searchCall, shownResults, type SearchCall, type SearchTarget } from "./searchResults";
+import {
+  heldScope,
+  keepResults,
+  searchCall,
+  shownResults,
+  shownSearch,
+  textOf,
+  whenPaused,
+  type SearchCall,
+  type SearchTarget,
+} from "./searchResults";
 import type { UseSearchOptions, UseSearchResult } from "./searchTypes";
 
 type LiveData = ReturnType<typeof useLiveData>["live"];
 
-/** How long typing must pause before `useSearch` sends a query, by default. */
-export const SEARCH_DEBOUNCE_MS = 200;
-
 /** `value` once it has stayed the same for `delayMs`; the first value at once. */
-function useDebounced(value: string, delayMs: number): string {
+function useDebounced(value: string, delayMs: number | undefined): string {
   const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    if (settled === value) {
-      return undefined;
-    }
-    const timer = setTimeout(() => {
-      setSettled(value);
-    }, delayMs);
-    return () => {
-      clearTimeout(timer);
-    };
-  }, [value, delayMs, settled]);
+  useEffect(() => whenPaused(value, settled, delayMs, setSettled), [value, delayMs, settled]);
   return settled;
 }
 
 /** The scope a search's cache key holds, or `""`. */
 function scopeOfKey(queryKey: QueryKey | undefined): string {
-  const input = queryKey?.[4] as SearchCall | undefined;
-  return typeof input?.scope === "string" ? input.scope : "";
+  return textOf((queryKey?.[4] as SearchCall | undefined)?.scope);
 }
 
 /** TanStack's `placeholderData`: the last results while a newer search loads, in the same scope only. */
@@ -75,9 +71,7 @@ function useHeldScope(live: LiveData, target: SearchTarget, scope: string) {
   const collection = target.collection ?? "";
   const key = collectionKey(target.service, collection, collection === "" ? "" : scope);
   const { data: entry } = useQuery(entryQuery<CollectionEntry>(key));
-  const held =
-    collection !== "" && scope !== "" && live.collections.holds(target.service, collection, scope);
-  return held ? (entry?.state ?? null) : null;
+  return heldScope(live.collections, target, scope, entry);
 }
 
 /** `qd.<service>.<search>.useSearch(q, options)`. */
@@ -87,9 +81,9 @@ export function useSearch<Item>(
   options: UseSearchOptions = {},
 ): UseSearchResult<Item> {
   const { queryClient, live } = useLiveData(`${target.service}.${target.method}.useSearch`);
-  const typed = typeof q === "string" ? q.trim() : "";
-  const debounced = useDebounced(typed, options.debounceMs ?? SEARCH_DEBOUNCE_MS);
-  const scope = typeof options.scope === "string" ? options.scope : "";
+  const typed = textOf(q).trim();
+  const debounced = useDebounced(typed, options.debounceMs);
+  const scope = textOf(options.scope);
   const wanted = options.enabled !== false && typed.length >= target.minLength;
   const active = wanted && debounced.length >= target.minLength;
   const { limit } = options;
@@ -104,8 +98,8 @@ export function useSearch<Item>(
   const state = useHeldScope(live, target, scope);
   const loaded = state !== null;
   useEffect(() => {
-    if (fresh?.rev !== undefined && loaded && target.collection !== undefined) {
-      live.collections.keep(target.service, target.collection, scope, fresh.items, fresh.rev);
+    if (loaded) {
+      keepResults(live.collections, target, scope, fresh);
     }
   }, [live, target, scope, fresh, loaded]);
   const view = useOverlayView(queryClient, target.service);
@@ -114,10 +108,9 @@ export function useSearch<Item>(
     [page, state, view, target.collection],
   );
   const isSearching = wanted && (debounced !== typed || result.isFetching);
-  const hasMore = (page?.nextCursor ?? null) !== null;
   const error = active ? result.error : null;
   return useMemo(
-    () => ({ items, hasMore, isSearching, isLoading: isSearching && page === undefined, error }),
-    [items, hasMore, isSearching, page, error],
+    () => shownSearch(items, page, isSearching, error),
+    [items, page, isSearching, error],
   );
 }

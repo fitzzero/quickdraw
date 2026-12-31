@@ -28,8 +28,12 @@ import { createRegistry, type Holding, type Registry } from "./registry";
 
 /** The queries one live store holds. */
 export interface QueryStore {
-  /** Holds query `target` with `input`, which is read if nobody holds it yet. */
-  hold(target: MethodTarget, input: unknown): Holding<HeldQuery>;
+  /**
+   * Holds query `target` with `input`, which is read if nobody holds it yet.
+   * With `again`, one that is held already is read again too, unless a read
+   * of it is in flight: its last answer may be old, and it watches nothing.
+   */
+  hold(target: MethodTarget, input: unknown, again?: boolean): Holding<HeldQuery>;
 }
 
 /** Follows `store`'s connection for the queries of `registry`. */
@@ -76,12 +80,16 @@ function createQueryStore(store: LiveStore): QueryStore {
   });
   follow(store, registry);
   return Object.freeze({
-    hold(target: MethodTarget, input: unknown): Holding<HeldQuery> {
+    hold(target: MethodTarget, input: unknown, again = false): Holding<HeldQuery> {
       const key = hashKey(methodKey(target.service, target.method, input));
-      return registry.acquire(key, () =>
+      const holding = registry.acquire(key, () =>
         // Each later question is for it, whatever the app does with its object meanwhile.
         openQuery({ connection, target, input: copyOf(input), key, now }),
       );
+      if (again && !holding.isNew && !holding.entry.isReading()) {
+        holding.entry.ask();
+      }
+      return holding;
     },
   });
 }

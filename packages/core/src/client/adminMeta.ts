@@ -8,38 +8,42 @@
 // does. A service whose `adminMeta` refused the user (`FORBIDDEN`,
 // `UNAUTHENTICATED`) is not asked again (not on a remount, not after a
 // reconnect) until the user's grant on that service changes: its access is
-// the service grant, which the hello and `qd:access` carry.
+// the service grant, which the hello and `qd:access` carry (`adminGrants.ts`).
 
 import { useQueries, type UseQueryResult } from "@tanstack/react-query";
-import type { ContractFacts } from "../contract/facts";
 import type { AdminServiceMeta } from "../contract/kits/admin";
-import { adminNamespace, type AdminMetaQuery, type AdminMetaState } from "./admin";
-import { grantOn, isRefusal, refusalsOf, useClientAdminGrants } from "./adminGrants";
+import type { AdminMetaQuery, AdminMetaState, UseAdminGrants } from "./admin";
+import { grantOn, rememberAnswer, standingRefusal } from "./adminGrants";
 import { shouldRetry } from "./call";
-import { useAwaitingHello, useQueriesHello, useQuickdrawContext } from "./context";
+import {
+  useAwaitingHello,
+  useQueriesHello,
+  useQuickdrawContext,
+  useServiceAccess,
+} from "./context";
 import { shareKeepingVersion } from "./hooks";
 import { methodKey } from "./keys";
 import { fetchMethodQuery } from "./query";
 
-/** The states of the queries: a stable function, so TanStack keeps the result while they do not change. */
-function statesOf(results: UseQueryResult<AdminServiceMeta>[]): AdminMetaState[] {
-  return results.map((result) => ({ data: result.data, error: result.error }));
-}
+/** The user's service-wide grants under the provider (`useServiceAccess`). */
+export const useClientAdminGrants: UseAdminGrants = () =>
+  useServiceAccess(useQuickdrawContext("useAdminServices").connection);
 
 /** The typed client's `adminMeta` queries, under the provider it renders in. */
-function useClientAdminMeta(
+export function useClientAdminMeta(
   queries: readonly AdminMetaQuery[],
   enabled: boolean,
 ): readonly AdminMetaState[] {
   const { connection, queryClient } = useQuickdrawContext("useAdminServices");
   const live = useQueriesHello(connection) !== null;
   const awaiting = useAwaitingHello(connection, queryClient);
-  const refused = refusalsOf(queryClient);
+  const refusals = queries.map(({ serviceName }) =>
+    standingRefusal(queryClient, connection, serviceName),
+  );
   const states = useQueries(
     {
-      queries: queries.map((query) => {
+      queries: queries.map((query, index) => {
         const queryKey = methodKey(query.serviceName, query.method, undefined);
-        const standing = refused.get(query.serviceName);
         return {
           queryKey,
           queryFn: async ({ signal }: { readonly signal: AbortSignal }) => {
@@ -56,25 +60,26 @@ function useClientAdminMeta(
                 },
                 signal,
               );
-              refused.delete(query.serviceName);
+              rememberAnswer(queryClient, query.serviceName, grant, null);
               return meta;
             } catch (error) {
-              if (isRefusal(error)) {
-                refused.set(query.serviceName, grant);
-              }
+              rememberAnswer(queryClient, query.serviceName, grant, error);
               throw error;
             }
           },
           // Refused under the grant the user still holds: not asked again.
-          enabled:
-            live &&
-            enabled &&
-            (standing === undefined || standing !== grantOn(connection, query.serviceName)),
+          enabled: live && enabled && refusals[index] === undefined,
           retry: shouldRetry,
           structuralSharing: shareKeepingVersion(undefined),
         };
       }),
-      combine: statesOf,
+      // A refusal that stands is the answer, also once TanStack has collected the refused query.
+      // A new function each time: TanStack keeps the result while what it returns is equal.
+      combine: (results: UseQueryResult<AdminServiceMeta>[]): AdminMetaState[] =>
+        results.map(({ data, error }, index) => ({
+          data,
+          error: error ?? refusals[index]?.error ?? null,
+        })),
     },
     queryClient,
   );
@@ -83,14 +88,3 @@ function useClientAdminMeta(
 }
 
 const NOTHING_YET: AdminMetaState = Object.freeze({ data: undefined, error: null });
-
-/** The typed client's `admin` member of a contract's service (`adminNamespace`). */
-export function clientAdminNamespace(
-  contract: ContractFacts,
-  methods: Readonly<Record<string, object>>,
-): Readonly<Record<string, object>> {
-  return adminNamespace(contract, methods, {
-    useMeta: useClientAdminMeta,
-    useGrants: useClientAdminGrants,
-  });
-}

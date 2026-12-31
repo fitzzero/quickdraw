@@ -343,6 +343,34 @@ describe("useAdminServices", () => {
     expect(metaCalls()).toEqual(["FORBIDDEN"]);
   });
 
+  it("still leaves out a service that refused once TanStack has collected the refused query", async () => {
+    const records: CallRecord[] = [];
+    const app = await createTestApp({
+      services: [projectService, defineTaskService({})],
+      db: kit.harness().db,
+      onCall: (record) => records.push(record),
+    });
+    kit.track(app as unknown as TestApp);
+    const list = <Services client={qd} requires={null} />;
+    const view = await renderWithQuickdraw(list, { app, as: as(kit.board().ada), client: qd });
+    await view.findByText("none");
+    view.rerender(<p>another page</p>);
+    view.queryClient.removeQueries({ queryKey: qd.task.adminMeta.key() });
+    view.rerender(list);
+    // The refusal stands, so nothing is asked: that is no loading.
+    expect(view.getByText("none")).toBeTruthy();
+    // Somebody else with the same grant, none, is asked for: the refusal was not theirs.
+    await act(async () => {
+      view.connection.setAuth({ principal: as(kit.board().bo) });
+      await Promise.resolve();
+    });
+    await view.findByText("none");
+    expect(records.map((record) => [record.method, record.outcome])).toEqual([
+      ["adminMeta", "FORBIDDEN"],
+      ["adminMeta", "FORBIDDEN"],
+    ]);
+  });
+
   it("lists a mock client's services from their adminMeta stubs, as its session's grants allow", async () => {
     const mock = createMockClient(
       { task: taskContract, project: projectContract },

@@ -178,6 +178,12 @@ export interface QuerySnapshot<Output> {
   readonly isLoading: boolean;
 }
 
+/** What `setData` writes: the new answer, or a function of the last one (`undefined` while there is none). */
+export type QueryUpdater<Output> =
+  | Output
+  | undefined
+  | ((last: Output | undefined) => Output | undefined);
+
 /** A query a script holds. */
 export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Refreshable {
   /**
@@ -190,6 +196,16 @@ export interface QueryHolding<Output> extends Holding<QuerySnapshot<Output>>, Re
    * rejects: the snapshot shows a failure.
    */
   refresh(): Promise<void>;
+  /**
+   * Shows another answer without asking, for everyone who holds the query:
+   * the row that a write returned, or the new state that an event carries.
+   * `updater` is that answer, or a function of the last one (`undefined`
+   * while there is none; returning `undefined` writes nothing). A question on
+   * its way, whose answer may be from before, is followed by one more.
+   * Returns the answer that the query then has, without optimistic edits.
+   * Once the holding is released, it writes nothing and returns `undefined`.
+   */
+  setData(updater: QueryUpdater<Output>): Output | undefined;
 }
 
 /** What `holdStream` shows of a feed: `useStream`'s result. */

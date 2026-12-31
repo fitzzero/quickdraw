@@ -25,6 +25,7 @@ import { mockSignInPath } from "./notes/mock-sign-in-path";
 import { ownMcpRoute } from "./notes/own-mcp-route";
 import { pageAsksAKit } from "./notes/page-asks-a-kit";
 import { pageLiveData } from "./notes/page-live-data";
+import { queryHoldingSetData } from "./notes/query-holding-set-data";
 import { redisKeyPrefix } from "./notes/redis-key-prefix";
 import { resolverReads } from "./notes/resolver-reads";
 import { rowlessMethods } from "./notes/rowless-methods";
@@ -89,5 +90,6 @@ export const NOTES: readonly UpgradeNote[] = [
   callRecordStages,
   liveResultFields,
   pageLiveData,
+  queryHoldingSetData,
   hookReturnsQuery,
 ];
