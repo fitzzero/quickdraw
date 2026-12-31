@@ -48,8 +48,8 @@ function refreshOnce(streams: StreamStore, key: string, times = 1): () => number
 }
 
 describe.each(CACHES)("over $name", (kind) => {
-  /** A connection whose socket hosts `ROOM`, over its in-process link: what its host hears, and how it answers. */
-  function hosted() {
+  /** A connection whose socket hosts `ROOM`, over its in-process link: what its host hears, and how it answers (`answer`: at once, before the subscribe returns). */
+  function hosted(answer?: (message: HostMessage) => HostMessage | undefined) {
     const fake = fakeConnection();
     (fake.connection.socket as { id?: string }).id = "socket-ada";
     const live = kind.make().open(fake.connection);
@@ -62,6 +62,10 @@ describe.each(CACHES)("over $name", (kind) => {
         host = controlOf(link);
         host?.on((message) => {
           heard.push(message);
+          const reply = answer?.(message);
+          if (reply !== undefined) {
+            host?.send("rel", reply);
+          }
         });
       },
       { createLink: createLocalLink, controlOf },
@@ -223,6 +227,53 @@ describe.each(CACHES)("over $name", (kind) => {
         expect(live.streams.state(key)).toMatchObject({ items: [{ tick: 2 }], error: null });
       },
     );
+
+    describe("seeded before its subscribe returns", () => {
+      const key = feedKey("gameService", "world", "w1");
+      const seedAtOnce = (message: HostMessage): HostMessage | undefined =>
+        message[0] === 4 ? [6, "gameService", "world", "w1", [{ tick: 1 }], true] : undefined;
+
+      it("unsubscribes when let go of, also after a listener's refresh() at that seed", async () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const refreshed = refreshOnce(live.streams, key);
+        const release = live.streams.hold(target, "w1", 10);
+        await tick();
+        expect(refreshed()).toBe(1);
+        expect(live.streams.state(key)).toMatchObject({ items: [{ tick: 1 }], isLoading: false });
+        expect(heard).toEqual([
+          [4, "gameService", "world", "w1"],
+          [4, "gameService", "world", "w1"],
+        ]);
+        release();
+        await tick();
+        expect(heard.slice(2)).toEqual([[5, "gameService", "world", "w1"]]);
+      });
+
+      it("unsubscribes when a listener lets go of its last holder at that seed", async () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const release = live.streams.hold(target, "w1", 10);
+        const stop = live.streams.listen(key, () => {
+          stop();
+          release();
+        });
+        void live.streams.refresh(key);
+        await tick();
+        expect(heard.at(-1)).toEqual([5, "gameService", "world", "w1"]);
+      });
+
+      it("unsubscribes when a listener stops the streams at that seed", () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const stop = live.streams.listen(key, () => {
+          stop();
+          live.streams.stop();
+        });
+        live.streams.hold(target, "w1", 10);
+        expect(heard).toEqual([
+          [4, "gameService", "world", "w1"],
+          [5, "gameService", "world", "w1"],
+        ]);
+      });
+    });
   });
 
   describe("refresh() of a server-served feed", () => {
