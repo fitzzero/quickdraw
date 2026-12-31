@@ -407,4 +407,59 @@ describe("refetchAfterReconnect", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(readsOf(watched)).toHaveLength(1);
   });
+
+  it("deduplicates overlapping reconnect calls per query and advances their cutoff", async () => {
+    const { client, coordinator, readsOf, watched, fresh, stale, isWatched } = await connected();
+    vi.spyOn(Math, "random")
+      .mockReturnValueOnce(0.5)
+      .mockReturnValueOnce(0.6)
+      .mockReturnValueOnce(0.7);
+    // First call schedules watched (1000 ms) and stale (1200 ms); fresh stays untouched.
+    coordinator.refetchAfterReconnect({ watched: (query) => isWatched(query.queryKey) });
+    expect(vi.getTimerCount()).toBe(2);
+    // A second call for every query keeps the two pending timers and adds one for fresh (1400 ms).
+    await vi.advanceTimersByTimeAsync(10);
+    coordinator.refetchAfterReconnect({ watched: () => true });
+    expect(vi.getTimerCount()).toBe(3);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(readsOf(watched)).toHaveLength(2);
+    expect(readsOf(stale)).toHaveLength(2);
+    expect(readsOf(fresh)).toHaveLength(2);
+
+    // Resolve those reads, then verify a second reconnect moves the cutoff past a read made in between.
+    readsOf(watched)[1]?.resolve({ title: "second" });
+    readsOf(stale)[1]?.resolve({ title: "second" });
+    readsOf(fresh)[1]?.resolve({ title: "second" });
+    await settle();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    coordinator.refetchAfterReconnect({ watched: (query) => isWatched(query.queryKey) });
+    await vi.advanceTimersByTimeAsync(100);
+    void client.refetchQueries({ queryKey: watched });
+    readsOf(watched)[2]?.resolve({ title: "between reconnects" });
+    await settle();
+    // Another reconnect arrives after that read: the pending timer must now read again.
+    await vi.advanceTimersByTimeAsync(100);
+    coordinator.refetchAfterReconnect({ watched: (query) => isWatched(query.queryKey) });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(readsOf(watched)).toHaveLength(4);
+  });
+
+  it("lets jitterMs 0 replace a pending timer without a duplicate read", async () => {
+    const { client, coordinator, readsOf, watched, fresh, isWatched } = await connected();
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    void client.refetchQueries({ queryKey: watched });
+    coordinator.refetchAfterReconnect({ watched: () => true });
+    await vi.advanceTimersByTimeAsync(1);
+    readsOf(watched)[1]?.resolve({ title: "in flight" });
+    await settle();
+    // A jitterMs 0 call cancels fresh's pending timer and reads it once immediately.
+    coordinator.refetchAfterReconnect({
+      watched: (query) => !isWatched(query.queryKey),
+      jitterMs: 0,
+    });
+    expect(readsOf(fresh)).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(readsOf(watched)).toHaveLength(2);
+    expect(readsOf(fresh)).toHaveLength(2);
+  });
 });

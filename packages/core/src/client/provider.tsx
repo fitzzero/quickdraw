@@ -215,7 +215,10 @@ function ConnectedProvider<Contracts extends ContractMap>(
       }),
     [connection, coordinator, client, jitterMs],
   );
-  React.useEffect(() => refetchOnAccessChanges(connection, coordinator), [connection, coordinator]);
+  React.useEffect(
+    () => refetchOnAccessChanges(connection, coordinator, { jitterMs }),
+    [connection, coordinator, jitterMs],
+  );
   const value = React.useMemo(
     () => ({ connection, queryClient, coordinator }),
     [connection, queryClient, coordinator],

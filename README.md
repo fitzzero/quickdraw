@@ -2402,9 +2402,11 @@ export function TaskDetail({ id }: { readonly id: string }) {
   meanwhile) or stale are refetched, each after a random delay of up to
   `reconnectJitterMs` (2,000 ms by default), so clients that reconnect
   together, after a server restart say, do not refetch in one burst; cached
-  data stays on screen until then. `reconnectJitterMs={0}` refetches them at
-  once; a client without React passes `jitterMs` to the coordinator's
-  `refetchAfterReconnect`.
+  data stays on screen until then. When the reconnect's `qd:hello` names other
+  service grants for the same user than before, every query is refetched with
+  that same jitter instead, and each one at most once. `reconnectJitterMs={0}`
+  refetches them at once; a client without React passes `jitterMs` to the
+  coordinator's `refetchAfterReconnect` and to `refetchOnAccessChanges`.
 - `useCollection` holds one scope: its index (the members, in order), the
   items loaded, and `loadMore`/`loadItems`; `view` filters the members by a
   view of the contract, for the user the server's hello names; `load: "all"`
@@ -2420,7 +2422,8 @@ export function TaskDetail({ id }: { readonly id: string }) {
   quickdraw cached, and no `useQuery` of the client shows a placeholder made
   from it (`placeholderData` such as `keepPreviousData`), nor `useSearch` its
   last results; new credentials for the same user refetch it; new grants
-  (`qd:access`) refetch every query. Live entries never take a placeholder,
+  (`qd:access`, or a reconnect's `qd:hello` with other grants for the same
+  user) refetch every query. Live entries never take a placeholder,
   whatever `placeholderData` default the `QueryClient` sets: `useEntity`,
   `useCollection` and a search's held scope show nothing of another row,
   scope or user while a new id, scope or user loads. A mounted mutation

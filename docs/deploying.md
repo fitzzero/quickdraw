@@ -189,10 +189,12 @@ until it is replaced.
   grants are reloaded or the sockets reconnect. Each node tells its own pages
   (`qd:access`), right after their sockets hold the grants: of a removal, or
   when nothing changes, at once, and of a grant that is given after its read.
-  While 5.3 or older runs beside a newer version during a deploy, a page on an
-  old node may not be told when a new node reloads the grants. A grant that's
-  taken away is gone there at once, but the page can go on showing what it has
-  loaded, also after it reconnects, until it loads that again.
+  A page whose grants changed while its line was down reloads its queries once
+  the new socket's `qd:hello` names the new grants, spread over the reconnect
+  jitter window. While 5.3 or older runs beside a newer version during a
+  deploy, a page on an old node may not be told when a new node reloads the
+  grants. A grant that's taken away is gone there at once, but the page can go
+  on showing what it has loaded until it reconnects or loads that again.
 - **Users and rooms.** `server.access.disconnectUser` (logout everywhere),
   `access.refresh`, presence (`isOnline`, `users`, `count`, `lastSeen`), app
   rooms and typed events work across nodes, also from code that is not a

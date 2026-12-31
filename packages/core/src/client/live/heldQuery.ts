@@ -25,9 +25,9 @@ import {
   RECONNECT_JITTER_MS,
   askAfterReconnect,
   createPace,
-  stopTimers,
+  stopDelayed,
+  type DelayedRefetch,
   type Pace,
-  type Timer,
 } from "../pacing";
 import { queriesHelloIn, readQuery } from "../queryRead";
 import { shareAnswer } from "../share";
@@ -77,8 +77,8 @@ interface State extends QuerySource {
   readonly pace: Pace;
   readonly waits: Waits;
   readonly listeners: Set<() => void>;
-  /** The delays before it is read after a reconnect. */
-  readonly delayed: Set<Timer>;
+  /** The delay before it is read after a reconnect, at most one at a time. */
+  readonly delayed: Map<number, DelayedRefetch>;
   entry: QueryEntry;
   /** The read in flight. */
   reading: AbortController | undefined;
@@ -197,7 +197,7 @@ function suspend(state: State): void {
   state.reading = undefined;
   reading?.abort();
   state.pace.stop();
-  stopTimers(state.delayed);
+  stopDelayed(state.delayed);
   state.due = true;
 }
 
@@ -215,7 +215,7 @@ export function openQuery(source: QuerySource): HeldQuery {
     }),
     waits: createWaits(),
     listeners: new Set(),
-    delayed: new Set(),
+    delayed: new Map(),
     entry: UNREAD,
     reading: undefined,
     due: false,
@@ -257,7 +257,7 @@ export function openQuery(source: QuerySource): HeldQuery {
         answeredAt: () => state.answeredAt,
         ask: askNow,
       };
-      askAfterReconnect(query, RECONNECT_JITTER_MS, state.delayed);
+      askAfterReconnect(0, query, RECONNECT_JITTER_MS, state.delayed);
     },
     suspend: () => {
       suspend(state);

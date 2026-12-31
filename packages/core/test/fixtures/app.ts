@@ -36,6 +36,7 @@ import {
   type AnyService,
   type CallRecord,
   type FlushSink,
+  type ServerAuth,
 } from "../../src/server/index";
 import { createTestApp, type TestApp } from "../../src/testing/index";
 import type { LossyLine } from "../prisma/lossyLine";
@@ -161,6 +162,7 @@ export function tick(ms = 0): Promise<void> {
  */
 export interface StartOptions {
   readonly services?: readonly AnyService[];
+  readonly auth?: ServerAuth;
   readonly flushSink?: FlushSink;
   readonly logger?: Logger;
   readonly strictWarnings?: boolean;
@@ -181,6 +183,7 @@ export async function startApp(
     db: harness.db,
     storage,
     onCall: (record) => records.push(record),
+    ...(options.auth === undefined ? {} : { auth: options.auth }),
     ...(options.flushSink === undefined ? {} : { flushSink: options.flushSink }),
     ...(options.logger === undefined ? {} : { logger: options.logger }),
     ...(options.strictWarnings === undefined ? {} : { strictWarnings: options.strictWarnings }),

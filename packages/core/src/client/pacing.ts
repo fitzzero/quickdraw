@@ -119,38 +119,63 @@ export interface ReconnectingQuery {
   ask(): void;
 }
 
+/** One query's pending refetch after a reconnect. */
+export interface DelayedRefetch {
+  readonly timer: Timer;
+  /** The newest reconnect waiting on this timer, in epoch milliseconds. */
+  since: number;
+}
+
 /**
  * The connection has just come back: asks for `query` after a random delay
  * of up to `jitterMs` (at once for 0), unless by then it is being read, or
- * it was answered since. The timer stays in `delayed` meanwhile.
+ * it was answered since. Keyed by `key` in `delayed`: a query already
+ * waiting on a timer keeps that one timer (moving its `since` forward so a
+ * second reconnect or a changed-grants hello does not ask twice, nor skip a
+ * query read before it).
  */
-export function askAfterReconnect(
+export function askAfterReconnect<Key>(
+  key: Key,
   query: ReconnectingQuery,
   jitterMs: number,
-  delayed: Set<Timer>,
+  delayed: Map<Key, DelayedRefetch>,
 ): void {
   const since = Date.now();
-  const ask = (): void => {
+  const ask = (cutoff: number): void => {
     // Strictly later: an answer that landed in the reconnect's millisecond may be from before it.
-    if (!query.reading() && query.answeredAt() <= since) {
+    if (!query.reading() && query.answeredAt() <= cutoff) {
       query.ask();
     }
   };
+  const existing = delayed.get(key);
   if (jitterMs === 0) {
-    ask();
+    if (existing !== undefined) {
+      clearTimeout(existing.timer);
+      delayed.delete(key);
+    }
+    ask(since);
     return;
   }
-  const timer = setTimeout(() => {
-    delayed.delete(timer);
-    ask();
-  }, Math.random() * jitterMs);
-  delayed.add(timer);
+  if (existing !== undefined) {
+    existing.since = since;
+    return;
+  }
+  const entry: DelayedRefetch = {
+    since,
+    timer: setTimeout(() => {
+      if (delayed.get(key) === entry) {
+        delayed.delete(key);
+      }
+      ask(entry.since);
+    }, Math.random() * jitterMs),
+  };
+  delayed.set(key, entry);
 }
 
-/** Stops every timer of `timers`. */
-export function stopTimers(timers: Set<Timer>): void {
-  for (const timer of timers) {
+/** Stops every timer in `delayed`. */
+export function stopDelayed<Key>(delayed: Map<Key, DelayedRefetch>): void {
+  for (const { timer } of delayed.values()) {
     clearTimeout(timer);
   }
-  timers.clear();
+  delayed.clear();
 }
