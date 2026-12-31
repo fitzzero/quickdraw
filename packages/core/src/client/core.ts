@@ -76,6 +76,7 @@ export {
 // A script's live data (RFC 0003 section 11.5): the live stores of one
 // connection over a cache of their own, and what a script holds of them.
 export { liveStoreOf, type LiveStore } from "./live/liveStore";
+export type { LiveData } from "./live/stores";
 export { holdCollection, type HoldCollectionTarget } from "./live/holdCollection";
 export { holdEntity, type HoldEntityTarget } from "./live/holdEntity";
 export { holdEntities, type EntitiesHolding, type HoldEntitiesTarget } from "./live/holdEntities";
@@ -91,13 +92,15 @@ export type {
   QuerySnapshot,
   Refreshable,
   Releasable,
+  StreamHolding,
   StreamSnapshot,
 } from "./live/holding";
 // A query that asks again when what it watches changes (RFC 0003 section 11.3).
 export { holdQuery, type HoldQueryTarget, type QueryName } from "./live/holdQuery";
 // Rooms without React (RFC 0003 section 12.5): stays in one over every
 // connection, sends on a contract's channels, hears its events, and says who
-// is there.
+// is there. These, and `holdStream`, take the live data of a React page too
+// (`useQuickdraw().live`, on ./client).
 export { holdJoin, type HoldJoinTarget, type JoinHolding } from "./live/holdJoin";
 export type { JoinSnapshot, JoinStatus } from "./joins";
 export { channelOf, type ChannelTarget, type LiveChannel } from "./live/channelOf";

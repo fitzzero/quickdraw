@@ -1,5 +1,5 @@
-// Who waits for an answer (RFC 0003 section 11.5). The `refresh()` of a row
-// or a query resolves with the answer to a request sent after it was called,
+// Who waits for an answer (RFC 0003 section 11.5). The `refresh()` of a row,
+// a query or a feed resolves with the answer to a request sent after it was called,
 // never with one that was on its way already: that may have been read before
 // what the caller wants to see. Whoever sends the requests numbers them, from
 // 1. Nobody waits for an answer that no connection is coming to bring
@@ -10,7 +10,7 @@
 
 import { mayConnect, type QuickdrawConnection } from "../connection";
 
-/** Who waits for one row, or one query. */
+/** Who waits for one row, one query or one feed. */
 export interface Waits {
   /** Calls `done` once a request numbered above `sent` is answered, or nobody holds it any more (`end`). */
   after(sent: number, done: () => void): void;
@@ -41,6 +41,11 @@ export function createWaits(): Waits {
   });
 }
 
+/** True while no connection is coming that could bring an answer (`mayConnect`). */
+export function isGone(connection: QuickdrawConnection): boolean {
+  return !connection.socket.connected && !mayConnect(connection);
+}
+
 /**
  * Resolves once `ask` calls what it is given, as the answer to what it asked
  * for arrives, or as soon as no connection is coming, by the rule a call
@@ -58,7 +63,7 @@ export function answeredOrGone(
       resolve();
     };
     const check = (): void => {
-      if (!connection.socket.connected && !mayConnect(connection)) {
+      if (isGone(connection)) {
         done();
       }
     };

@@ -7,6 +7,7 @@
 // connection and opens it again. The host is a client without React.
 
 import { act, fireEvent, waitFor } from "@testing-library/react";
+import { useEffect } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { alice, bob } from "../../server/__tests__/fixtures";
 import {
@@ -21,6 +22,10 @@ import { call } from "../call";
 import { createQuickdrawConnection, type QuickdrawConnection } from "../connection";
 import { createQuickdrawClient } from "../createClient";
 import { useJoin } from "../join";
+import { channelOf } from "../live/channelOf";
+import { holdStream } from "../live/holdStream";
+import type { LiveData } from "../live/stores";
+import { useQuickdraw } from "../provider";
 import { defineHost, type HostChannelContext } from "./host";
 import { hostOf } from "./hosts";
 
@@ -150,5 +155,49 @@ describe("host mode from React", () => {
       host.push(2);
     });
     await view.findByText("ticks 1,2");
+  });
+
+  it("gives a game loop of the page the same feed, and a whole new state when it asks", async () => {
+    const app = (await createTestApp({
+      services: [defineGameService()],
+      peers: true,
+    })) as unknown as TestApp;
+    apps.push(app);
+    const host = await hostWorld(app);
+    const taken: LiveData[] = [];
+    function Game() {
+      const { live } = useQuickdraw();
+      useEffect(() => {
+        taken.push(live);
+      }, [live]);
+      return <Player />;
+    }
+    const view = await renderWithQuickdraw(<Game />, { app, client: qd, as: bob });
+    const live = taken[0] as LiveData;
+    const feed = holdStream(
+      live,
+      { contract: gameContract, stream: "world", scope: WORLD_ID },
+      () => undefined,
+    );
+    await view.findByText("ticks 0");
+    act(() => {
+      host.push(1);
+      host.push(2);
+    });
+    await view.findByText("ticks 0,1,2");
+    channelOf(live, { contract: gameContract, channel: "move" }).send({ ...world, dx: 0, dy: 1 });
+    await waitFor(() => {
+      expect(host.moves.map(([move]) => move)).toEqual([{ ...world, dx: 0, dy: 1 }]);
+    });
+    await act(async () => {
+      await feed.refresh();
+    });
+    expect(feed.current().items).toEqual([snapshot(2)]);
+    view.getByText("ticks 2");
+    act(() => {
+      host.push(3);
+    });
+    await view.findByText("ticks 2,3");
+    feed.release();
   });
 });

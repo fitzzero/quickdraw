@@ -647,7 +647,16 @@ describe("what the holdings show", () => {
     expect(() => holdStream(live, { contract: loose, stream: "nope" } as never, nothing)).toThrow(
       new TypeError("holdStream: chatService declares no stream nope"),
     );
-    expect(() => liveCacheOf({} as never)).toThrow(TypeError);
+    expect(() => holdStream({} as never, { contract: chat, stream: "news" }, nothing)).toThrow(
+      new TypeError(
+        "not live data: pass useQuickdraw().live, or what liveDataOf or liveStoreOf returns",
+      ),
+    );
+    // A page's live data, past the types: its rows are the hooks'.
+    const page = liveDataOf(fakeConnection().connection, testQueryClient());
+    expect(() => holdEntity(page as never, { contract: chat, id: "m1" }, nothing)).toThrow(
+      /^not a live store \(liveStoreOf\)\. In a page, rows, .* are the hooks'/u,
+    );
   });
 
   describe("transient refusal retries for held entities and collections", () => {

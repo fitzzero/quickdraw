@@ -18,6 +18,8 @@ import {
   holdPresence,
   holdQuery,
   holdStream,
+  editsOf,
+  mutationOf,
   onEvent,
   type CollectionHolding,
   type CollectionSnapshot,
@@ -29,12 +31,15 @@ import {
   type JoinHolding,
   type JoinSnapshot,
   type LiveChannel,
+  type LiveData,
   type LiveStore,
   type QueryHolding,
   type QuerySnapshot,
   type Releasable,
+  type StreamHolding,
   type StreamSnapshot,
 } from "../core";
+import type { QuickdrawStatus } from "../provider";
 
 declare const live: LiveStore;
 
@@ -121,7 +126,8 @@ describe("a script's holdings", () => {
       expectTypeOf(feed).toEqualTypeOf<StreamSnapshot<{ line: string }>>();
       expectTypeOf(feed.items).toEqualTypeOf<readonly { line: string }[]>();
     });
-    expectTypeOf(logs).toEqualTypeOf<Holding<StreamSnapshot<{ line: string }>>>();
+    expectTypeOf(logs).toEqualTypeOf<StreamHolding<{ line: string }>>();
+    expectTypeOf(logs.refresh).toEqualTypeOf<() => Promise<void>>();
     const load = holdStream(live, { contract: lobby, stream: "load", max: 10 }, (feed) => {
       expectTypeOf(feed.items).toEqualTypeOf<readonly number[]>();
     });
@@ -201,5 +207,34 @@ describe("a script in a room", () => {
       expectTypeOf(userIds).toEqualTypeOf<readonly string[]>();
     });
     expectTypeOf(present).toEqualTypeOf<Holding<readonly string[]>>();
+  });
+});
+
+describe("code beside the hooks of a page", () => {
+  const page = {} as QuickdrawStatus["live"];
+
+  test("a page's live data goes to what holds no rows", () => {
+    expectTypeOf(page).toEqualTypeOf<LiveData>();
+    expectTypeOf(live).toExtend<LiveData>();
+    channelOf(page, { contract: lobby, channel: "wave" });
+    onEvent(page, { contract: lobby, event: "waved" }, nothing);
+    holdStream(page, { contract: lobby, stream: "load" }, nothing);
+    holdJoin(page, { contract: lobby, method: "enter", input: { room: "r1" } }, nothing);
+    holdPresence(page, { room: "r1" }, nothing);
+  });
+
+  test("its rows, collections, queries and mutations are the hooks'", () => {
+    // @ts-expect-error not a live store
+    holdEntity(page, { contract: taskContract, id: "t1" }, nothing);
+    // @ts-expect-error not a live store
+    holdEntities(page, { contract: taskContract, ids: ["t1"] }, nothing);
+    // @ts-expect-error not a live store
+    holdCollection(page, { contract: taskContract, collection: "board", scope: "p1" }, nothing);
+    // @ts-expect-error not a live store
+    holdQuery(page, { contract: lobby, method: "open" }, nothing);
+    // @ts-expect-error not a live store
+    mutationOf(page, { contract: lobby, method: "enter" });
+    // @ts-expect-error not a live store
+    editsOf(page, { contract: taskContract, method: "update" });
   });
 });

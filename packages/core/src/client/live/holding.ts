@@ -42,7 +42,7 @@ export interface Holding<Snapshot> extends Releasable {
   release(): void;
 }
 
-/** What the server can be asked for again: a held row, by a script and by a hook, and a held query. */
+/** What can be asked for again: a held row, by a script and by a hook, a held query, and a held feed. */
 export interface Refreshable {
   /**
    * Asks the server for it again, after a failure for example. What is shown
@@ -200,6 +200,22 @@ export interface StreamSnapshot<Item> {
   readonly isLoading: boolean;
   /** Why the subscribe was refused: `FORBIDDEN` for a feed the user may not read. */
   readonly error: QuickdrawError | null;
+}
+
+/** A feed a script, or code beside the hooks, holds. */
+export interface StreamHolding<Item> extends Holding<StreamSnapshot<Item>>, Refreshable {
+  /**
+   * Asks the server, or the host of the scope's room, for a new seed, which
+   * replaces the items: a game that lost track asks for a whole state this
+   * way. What is shown stays until then, for everyone who holds the feed,
+   * hooks too. Resolves once a seed asked for after this call arrived or was
+   * refused, or none will come: the feed is let go, its access was revoked,
+   * the connection is closed or not open yet, or the server ended the
+   * session or refused it. A lost connection that is coming back is waited
+   * for, and so is a room's host. It never rejects: the snapshot shows a
+   * refusal.
+   */
+  refresh(): Promise<void>;
 }
 
 /** Where a holding's snapshots come from, and how it ends the store's hold. */

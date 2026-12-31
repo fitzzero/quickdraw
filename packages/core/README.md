@@ -2264,16 +2264,16 @@ hello says whom it speaks for, and after a timeout, while the server may
 still be running it. quickdraw retries only the calls that are safe to
 retry: a query hook's read, once, after `INTERNAL` (`shouldRetry`).
 
-| Member                                                                    | Gives                                                                                           |
-| ------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `qd.task.get.useQuery(input, options)`                                    | TanStack's `useQuery`; errors are `QuickdrawError` with a `code`                                |
-| `qd.task.rename.useMutation(options)`                                     | TanStack's `useMutation`; `mutate` returns nothing, `mutateAsync` the output                    |
-| `qd.task.useEntity(id)`, `useEntities(ids)`                               | live rows at the user's level: `{ data, isLoading, isRemoved, error }`                          |
-| `qd.task.board.useCollection(scope, { view, load, limit })`               | a live scope: `{ items, index, byId, pending, totalCount, hasMore, isLoading, loadMore, ... }`  |
-| `qd.task.get.call(input)`, `.key(input)`, `.prefetch(queryClient, input)` | a call over the mounted provider's connection, the cache key, a prefetch                        |
-| `qd.invalidate(qd.task.get, input?)`                                      | invalidates through the coordinator: a read in flight is never cancelled                        |
-| `qd.task.get.setData(input, updater)`                                     | writes a cached result an event carries, at once; a read in flight is followed by one more      |
-| `useQuickdraw()`                                                          | `{ connection, status, isConnected, isKnown, reconnecting, userId, serviceAccess, hello, ... }` |
+| Member                                                                    | Gives                                                                                          |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| `qd.task.get.useQuery(input, options)`                                    | TanStack's `useQuery`; errors are `QuickdrawError` with a `code`                               |
+| `qd.task.rename.useMutation(options)`                                     | TanStack's `useMutation`; `mutate` returns nothing, `mutateAsync` the output                   |
+| `qd.task.useEntity(id)`, `useEntities(ids)`                               | live rows at the user's level: `{ data, isLoading, isRemoved, error }`                         |
+| `qd.task.board.useCollection(scope, { view, load, limit })`               | a live scope: `{ items, index, byId, pending, totalCount, hasMore, isLoading, loadMore, ... }` |
+| `qd.task.get.call(input)`, `.key(input)`, `.prefetch(queryClient, input)` | a call over the mounted provider's connection, the cache key, a prefetch                       |
+| `qd.invalidate(qd.task.get, input?)`                                      | invalidates through the coordinator: a read in flight is never cancelled                       |
+| `qd.task.get.setData(input, updater)`                                     | writes a cached result an event carries, at once; a read in flight is followed by one more     |
+| `useQuickdraw()`                                                          | `{ connection, live, status, isConnected, isKnown, reconnecting, userId, serviceAccess, ... }` |
 
 <!-- example: apps/web/src/components/TaskDetail.tsx#detail -->
 
@@ -2941,11 +2941,11 @@ import {
   holdJoin,
   holdPresence,
   onEvent,
-  type LiveStore,
+  type LiveData,
 } from "@fitzzero/quickdraw-core/client/core";
 
 /** Shows in `line` who is on a project's board, and where a cursor is. */
-export function showRoom(live: LiveStore, projectId: string, line: HTMLElement) {
+export function showRoom(live: LiveData, projectId: string, line: HTMLElement) {
   const seen = { here: 0, lastX: 0 };
   const draw = (): void => {
     line.textContent = `${String(seen.here)} here; a cursor at ${String(seen.lastX)}`;
@@ -2982,6 +2982,42 @@ export function showRoom(live: LiveStore, projectId: string, line: HTMLElement) 
   };
 }
 ```
+
+A game loop or a canvas in a React page works the same way, with the page's own
+live data: `useQuickdraw().live`. `channelOf`, `onEvent`, `holdStream`,
+`holdJoin` and `holdPresence` take it, so nothing that arrives forty times a
+second renders a component. They use the page's connection, and a stream that a
+hook shows too is subscribed once. `live` stays the same object while the page
+keeps its connection. Rows, collections, queries and mutations stay the hooks'
+there: `holdEntity` and the others take a live store only.
+
+<!-- example: apps/web/src/components/kits/RoomLine.tsx#line -->
+
+```tsx
+import { useQuickdraw } from "@fitzzero/quickdraw-core/client";
+import { useEffect, useRef } from "react";
+
+/** The line that showRoom draws, in a React page: no cursor renders a component. */
+export function RoomLine({ projectId }: { readonly projectId: string }) {
+  const { live } = useQuickdraw();
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (line.current === null) {
+      return undefined;
+    }
+    return showRoom(live, projectId, line.current).close;
+  }, [live, projectId]);
+  return <p ref={line} />;
+}
+```
+
+`holdStream` has a `refresh()`. It asks for a new seed, which replaces the
+items: a game that lost track of its world asks for a whole one this way. The
+items stay until then, and none shows twice. It resolves once the seed is there
+or was refused, and at once when no connection is coming. Each item stays the
+same object from one list to the next. A listener that wants each one once looks
+for the last one it had, and takes what follows it, or the whole list when that
+one is gone.
 
 Code that keeps a TanStack `QueryClient` (a React Native module, a Node
 client beside hooks) holds live rows and collections in it instead, from
@@ -4106,8 +4142,9 @@ input, { enabled?, onJoined? })` (from `./client`) runs the joining call
   that `onJoined` sets and each event replaces stays at the newest. A list
   that an effect copies from `data` has no such order.
   Without React, `holdJoin` does the same, `channelOf` sends, `onEvent`
-  hears events and `holdPresence` shows who is there
-  ([Server components and other runtimes](#server-components-and-other-runtimes)).
+  hears events and `holdPresence` shows who is there, in a React page too
+  (`useQuickdraw().live`;
+  [Server components and other runtimes](#server-components-and-other-runtimes)).
 
 Code that is not a handler (a game loop, a timer, a job) reaches rooms
 through `qd.rooms` (also `server.rooms`); the service's `onRoomLeave` (above)

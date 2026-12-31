@@ -39,7 +39,7 @@ function createLiveData(connection: QuickdrawConnection, queryClient: QueryClien
   // A live store on the same socket would unsubscribe these stores' rows and scopes (`owner.ts`).
   claimLive(connection, "queryClient");
   const overlays = storeOf(queryClient);
-  const live = createStores({ connection, cache: queryCacheOf(queryClient), overlays });
+  const live = createStores(liveHostOf(connection, queryClient), queryClient);
   listenToFrames(connection.socket, live);
   followConnection(connection, () => sessionOf(connection, queryClient), live);
   connection.subscribe(() => {
@@ -63,8 +63,10 @@ function livesOf(connection: QuickdrawConnection): WeakMap<QueryClient, LiveData
 
 /**
  * The live data of `connection` and `queryClient`, made on first use. The
- * hooks use it; code without React can too, holding rows and scopes through
- * its `entities` and `collections`.
+ * hooks use it (`useQuickdraw().live` is the provider's); code without React
+ * can too, holding rows and scopes through its `entities` and `collections`,
+ * and rooms, channels, events, streams and presence with `holdJoin`,
+ * `channelOf`, `onEvent`, `holdStream` and `holdPresence`.
  */
 export function liveDataOf(connection: QuickdrawConnection, queryClient: QueryClient): LiveData {
   const byClient = livesOf(connection);
@@ -90,7 +92,7 @@ export function inertLiveData(
   presence: PresenceStore,
 ): LiveData {
   claimLive(connection, "queryClient");
-  const live = createStores(liveHostOf(connection, queryClient), presence);
+  const live = createStores(liveHostOf(connection, queryClient), queryClient, presence);
   livesOf(connection).set(queryClient, live);
   return live;
 }

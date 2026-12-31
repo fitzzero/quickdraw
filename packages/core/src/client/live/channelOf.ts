@@ -1,4 +1,4 @@
-// `channelOf(store, { contract, channel })` (RFC 0003 sections 11.5 and
+// `channelOf(live, { contract, channel })` (RFC 0003 sections 11.5 and
 // 12.5): a contract's channel for a client without React, what `useChannel`
 // is to a component and made of the same code (`channel.ts`): when a message
 // goes out, when it is dropped, and that a host-served channel reaches the
@@ -11,7 +11,7 @@ import type { ContractFacts } from "../../contract/facts";
 import type { ChannelInputOf, ChannelName } from "../../contract/infer";
 import { sendMessage, takesMessages, type ChannelRoute } from "./channel";
 import { holdingOf, type Holding } from "./holding";
-import type { LiveStore } from "./liveStore";
+import type { LiveData } from "./stores";
 
 /** The channel {@link channelOf} sends on. */
 export interface ChannelTarget<C extends AnyContract, K extends ChannelName<C>> {
@@ -19,7 +19,7 @@ export interface ChannelTarget<C extends AnyContract, K extends ChannelName<C>> 
   readonly channel: K;
 }
 
-/** A contract's channel, over one live store's connection. */
+/** A contract's channel, over the connection of one live data. */
 export interface LiveChannel<Payload> {
   /**
    * Sends one message. It is dropped, never kept for later, while `isReady`
@@ -40,7 +40,7 @@ export interface LiveChannel<Payload> {
 
 /**
  * Channel `target.channel` of `target.contract`, sent over the connection of
- * `store`. It holds nothing, so there is nothing to release but what
+ * `live`: a live store's, or a provider's (`useQuickdraw().live`). It holds nothing, so there is nothing to release but what
  * `onReady` returns. Throws a `TypeError` for a channel the contract does not
  * declare.
  *
@@ -49,10 +49,10 @@ export interface LiveChannel<Payload> {
  * canvas.addEventListener("pointermove", ({ x, y }) => cursor.send({ x, y }));
  */
 export function channelOf<C extends AnyContract, K extends ChannelName<C>>(
-  store: LiveStore,
+  live: LiveData,
   target: ChannelTarget<C, K>,
 ): LiveChannel<ChannelInputOf<C, K>> {
-  const { connection } = store;
+  const { connection } = live;
   const { channel } = target;
   const contract: ContractFacts = target.contract;
   const def = Object.hasOwn(contract.channels, channel) ? contract.channels[channel] : undefined;

@@ -59,8 +59,8 @@ export function fakeConnection() {
       listeners.set(event, set);
       return socket;
     },
-    emit(event: string, frame: Readonly<Record<string, unknown>>) {
-      emitted.push({ event, frame, ack: undefined, answered: true });
+    emit(event: string, frame: Readonly<Record<string, unknown>>, ack?: Ack) {
+      emitted.push({ event, frame, ack, answered: ack === undefined });
       return socket;
     },
     timeout() {
