@@ -131,7 +131,7 @@ export {
   type UseJoinOptions,
   type UseJoinResult,
 } from "./join";
-export { SEARCH_DEBOUNCE_MS } from "./live/useSearch";
+export { SEARCH_DEBOUNCE_MS } from "./live/searchResults";
 export type {
   SearchMember,
   SearchMemberOf,

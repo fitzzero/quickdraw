@@ -90,6 +90,7 @@ export type {
   Holding,
   QueryHolding,
   QuerySnapshot,
+  QueryUpdater,
   Refreshable,
   Releasable,
   StreamHolding,
@@ -97,6 +98,14 @@ export type {
 } from "./live/holding";
 // A query that asks again when what it watches changes (RFC 0003 section 11.3).
 export { holdQuery, type HoldQueryTarget, type QueryName } from "./live/holdQuery";
+// The search kit's method, as somebody types (RFC 0003 section 12.2).
+export { holdSearch } from "./live/holdSearch";
+export type {
+  HoldSearchTarget,
+  SearchHolding,
+  SearchName,
+  SearchSnapshot,
+} from "./live/searchTypes";
 // Rooms without React (RFC 0003 section 12.5): stays in one over every
 // connection, sends on a contract's channels, hears its events, and says who
 // is there. These, and `holdStream`, take the live data of a React page too
