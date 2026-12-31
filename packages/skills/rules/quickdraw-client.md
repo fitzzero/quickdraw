@@ -424,6 +424,9 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   something together (`saves: "together"`). Call the `subscribe` function's
   result when the page goes: that sends what is typed. Where a listener stays,
   call `its.save?.()` before a field is taken away.
+  Keep no copy of what is typed for a session that ends: it stays, and goes
+  once the same user is back. Only hand `edits.of` the row that the page had,
+  since the live store lets go of it.
 - Code that keeps a TanStack `QueryClient` without hooks (a React Native
   module) holds live rows in it: `liveDataOf(connection, queryClient)` from
   `./client`. A row or scope it holds keeps its entry past `gcTime` until it

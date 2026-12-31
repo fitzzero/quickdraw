@@ -2980,7 +2980,9 @@ Escape takes back what isn't on its way yet. One sees the new value at once
 in everything the live store holds. When the server says no, the text stays
 as it was typed, with the server's sentence: write that into the schema once,
 `z.string().min(1, "Give it a title")`. Without a line it all waits, and goes
-when the line is back, also when the page has gone meanwhile. `its.number`,
+when the line is back, also when the page has gone meanwhile. When the session
+ends, what somebody typed stays, and they can type on. Nothing goes before the
+same user has signed in again, and nothing is left once another one has. `its.number`,
 `its.toggle` and `its.long` (many lines) are the other fields. With
 `saves: "together"` nothing goes before `its.save()`, for values that only
 mean something together, and `saves: "new"` makes a row that isn't there yet.
@@ -5317,7 +5319,9 @@ token is forgotten either way, and a refusal or an unreachable server
 rejects with a `QuickdrawError`. A socket keeps the user it signed in as
 until it connects again, so reconnect the provider's connection after
 signing out: `connection.close()`, then `open()`, as below, or a reload
-(with a token in `auth`, clearing it does that):
+(with a token in `auth`, clearing it does that). A page with `editsOf` needs
+the reload after a sign-out with a cookie, or what somebody typed and didn't
+save stays in its fields:
 
 <!-- example: apps/web/src/components/SignIn.tsx#browser -->
 

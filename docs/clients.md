@@ -124,6 +124,24 @@ thousand rows needs one `editsOf`. The README has a whole page with it.
 | `its.is`, and `edits.is` for all rows                                      | `"saving"`, `"saved"`, `"waiting"` or `null`           |
 | `its.wrong`                                                                | what is wrong with a whole form, or `undefined`        |
 
+When the server ends a session, what somebody typed and hasn't saved stays, and
+so does what waits. They can type on and take it back, and `its.is` says
+`"waiting"` for what they are done with. Nothing goes before a hello names the
+same user again. A hello that names nobody changes nothing, such as the one
+after `whoIsHere` has looked whether they are back. When another user signs in,
+all of it is gone at once. After `setAuth` nobody sees it until the hello says
+who is here, and if that is nobody, it is gone too.
+
+The live store lets go of its rows when a session ends. To go on showing the
+fields, hand `edits.of` the row that the page had. A page that shows its sign-in
+instead loses nothing: it all stands in the fields when the page is back.
+
+The client can't tell a sign-out with a cookie (`signOut()`, then `close()` and
+`open()`) from a session that has ended. So what was typed stays in the fields,
+and what a guest types there after it waits, and is never sent before somebody
+signs in. After a sign-out, load the page again: that leaves nothing for whoever
+uses the computer next.
+
 `onType`, `onToggle` and `onChoose` are `null` while nobody can use the input:
 the row isn't there yet, or `edits.of(row, { mayChange: false })` says so. The
 fields and their types come from the contract. A field that the method doesn't

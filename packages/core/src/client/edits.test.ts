@@ -2600,6 +2600,120 @@ describe("new credentials", () => {
   });
 });
 
+describe("a session that the server ends", () => {
+  it.each(["each", "together"] as const)(
+    "leaves all that they typed, and sends it once they are back (%s)",
+    async (saves) => {
+      const w = pretend({ saves });
+      const isEach = saves === "each";
+      type(w, "name", "Ada M");
+      enter(w, "size", "m");
+      await call(w).ok();
+      await quiet();
+      type(w, "note", "Two pegs");
+      w.signOut();
+      type(w, "name", "Ada Moss");
+      const press = isEach ? w.its().text("name").onEnter : w.its().save;
+      press?.();
+      await quiet();
+      expect(w.its().text("name").value).toBe("Ada Moss");
+      expect([w.its().is, w.is(), w.calls.length]).toEqual(["waiting", "waiting", 1]);
+      w.connect();
+      expect(call(w).input).toEqual({
+        id: "1",
+        name: "Ada Moss",
+        ...(!isEach && { note: "Two pegs" }),
+      });
+      expect([w.calls.length, w.its().text("note").value]).toEqual([2, "Two pegs"]);
+    },
+  );
+
+  it("sends once more what was on its way", async () => {
+    const w = pretend();
+    enter(w, "name", "Ada M");
+    w.signOut();
+    await call(w).lost();
+    expect([w.its(ADA).text("name").value, w.is(), w.calls.length]).toEqual([
+      "Ada M",
+      "waiting",
+      1,
+    ]);
+    w.connect();
+    expect(w.inputs()).toEqual([1, 2].map(() => ({ id: "1", name: "Ada M" })));
+  });
+
+  it("leaves nothing to the next one who signs in, whenever it was typed", async () => {
+    const w = pretend();
+    type(w, "name", "Before");
+    enter(w, "seats", "3");
+    w.drop();
+    w.signOut();
+    await call(w).lost();
+    enter(w, "size", "After");
+    w.signIn("bo");
+    await quiet();
+    expect([w.its().text("name").value, w.its().text("size").value]).toEqual(["Ada", "s"]);
+    expect([w.its().back, w.is(), w.calls.length, w.edits.size()]).toEqual([null, null, 1, 0]);
+  });
+
+  it("lets them take it all back meanwhile", async () => {
+    const w = pretend();
+    w.signOut();
+    enter(w, "name", "Ada M");
+    w.its().back?.();
+    expect([w.its().text("name").value, w.its().is]).toEqual(["Ada", null]);
+    w.connect();
+    await quiet();
+    expect([w.calls.length, w.edits.size()]).toEqual([0, 0]);
+  });
+
+  it("drops nothing when the app shows its sign-in instead of the page", () => {
+    const w = pretend({ saves: "together" });
+    type(w, "name", "Ada M");
+    w.signOut();
+    w.leave();
+    w.connect();
+    expect(w.calls).toEqual([]);
+    const leave = w.comeBack();
+    expect(w.its().text("name").value).toBe("Ada M");
+    // Whoever is signed in and goes doesn't want it
+    leave();
+    expect(w.edits.size()).toBe(0);
+  });
+});
+
+describe("what a page leaves behind while nobody is signed in", () => {
+  it.each(["signOut", "setAuth"] as const)(
+    "is gone for good once somebody else comes (%s)",
+    (goes) => {
+      const w = pretend({ saves: "together" });
+      type(w, "name", "Ada's");
+      w[goes]();
+      w.leave();
+      expect(w.listens()).toBe(1);
+      w.signIn("bo");
+      expect([w.listens(), w.edits.size()]).toEqual([0, 0]);
+      w.signIn("ada");
+      expect(w.its().text("name").value).toBe("Ada");
+    },
+  );
+
+  it.each(["signOut", "setAuth"] as const)(
+    "is gone too when they are back, and somebody else comes before the page does (%s)",
+    (goes) => {
+      const w = pretend({ saves: "together" });
+      type(w, "name", "Ada's");
+      w[goes]();
+      w.leave();
+      w.connect();
+      expect([w.listens(), w.edits.size()]).toEqual([1, 1]);
+      w.signIn("bo");
+      w.signIn("ada");
+      expect([w.its().text("name").value, w.listens()]).toEqual(["Ada", 0]);
+    },
+  );
+});
+
 describe("what a page draws", () => {
   it("is empty and off without a row, and off for whoever may not change it", () => {
     const w = pretend();

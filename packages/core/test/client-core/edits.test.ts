@@ -629,7 +629,92 @@ describe("who somebody is", () => {
     },
   );
 
-  it("nothing is left of a session that the server ends, also when the same one signs in again", async () => {
+  it.each<[string, boolean]>([
+    ["the same one", true],
+    ["somebody else", false],
+  ])(
+    "what somebody types waits through an ended session and a look at who is here, for %s",
+    async (_who, isSame) => {
+      const view = new EventTarget();
+      vi.stubGlobal("window", view);
+      try {
+        const { app, records } = await e2e.start();
+        const { ada, bo } = e2e.board();
+        // Whomever the cookie names at the next connect
+        const auth: { principal?: ReturnType<typeof as> } = { principal: as(bo) };
+        const live = lives.as(app, bo, { auth });
+        const here = core.whoIsHere(live.connection, { onOtherUser: () => undefined });
+        const stop = here.subscribe(() => undefined);
+        const page = keptPage(live);
+        await isHere(live, bo);
+        page.title().onType?.("Bo");
+        app.server.access.disconnectUser(bo);
+        await vi.waitFor(() => {
+          expect(here.current().is).toBe("signed out");
+        });
+        expect(page.shown()).toEqual(["Bo", undefined, null, null]);
+        page.title().onType?.("Bo's");
+        // They come back to the page, and haven't signed in yet
+        delete auth.principal;
+        view.dispatchEvent(new Event("focus"));
+        await vi.waitFor(() => {
+          expect(live.connection.getState()).toMatchObject({
+            status: "connected",
+            hello: { userId: null },
+          });
+        });
+        page.title().onEnter?.();
+        await tick(400);
+        expect(page.shown()).toEqual(["Bo's", undefined, "waiting", "waiting"]);
+        expect(records.filter(({ method }) => method === "rename")).toEqual([]);
+        auth.principal = as(isSame ? bo : ada);
+        view.dispatchEvent(new Event("focus"));
+        await isHere(live, isSame ? bo : ada);
+        if (isSame) {
+          await page.is("saved");
+        } else {
+          expect(page.shown()).toEqual(["T1", undefined, null, null]);
+          await tick(400);
+        }
+        expect((await stored())?.title).toBe(isSame ? "Bo's" : "T1");
+        expect(records.filter(({ method }) => method === "rename")).toHaveLength(isSame ? 1 : 0);
+        stop();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("a form that its page has left when the session ended is gone once somebody else was here", async () => {
+    const { app } = await e2e.start();
+    const { ada, bo } = e2e.board();
+    // Whomever the cookie names at the next connect
+    const auth = { principal: as(bo) };
+    const live = lives.as(app, bo, { auth });
+    const edits = core.editsOf(live, {
+      contract: taskContract,
+      method: "rename",
+      saves: "together",
+    });
+    const title = () => edits.current().of({ id: e2e.board().t1, title: "T1" }).text("title");
+    const leave = edits.subscribe(() => undefined);
+    await isHere(live, bo);
+    title().onType?.("Bo's draft");
+    app.server.access.disconnectUser(bo);
+    await vi.waitFor(() => {
+      expect(live.connection.getState().hello).toBeNull();
+    });
+    leave();
+    for (const next of [ada, bo]) {
+      auth.principal = as(next);
+      live.connection.close();
+      live.connection.open();
+      await isHere(live, next);
+    }
+    expect(title().value).toBe("T1");
+  });
+
+  it("a new token after the session has ended brings back what was typed, and a sign-out leaves nothing", async () => {
     const { app } = await e2e.start();
     const { bo } = e2e.board();
     const live = lives.as(app, bo);
@@ -640,8 +725,16 @@ describe("who somebody is", () => {
     await vi.waitFor(() => {
       expect(live.connection.getState().hello).toBeNull();
     });
+    live.connection.setAuth({ principal: as(bo), refreshed: true });
+    expect(page.title().value).toBe("T1");
+    await isHere(live, bo);
+    expect(page.title().value).toBe("Bo's");
+    live.connection.setAuth(null);
+    await vi.waitFor(() => {
+      expect(live.connection.getState().hello?.userId).toBeNull();
+    });
     expect(page.shown()).toEqual(["T1", undefined, null, null]);
-    live.connection.open();
+    live.connection.setAuth({ principal: as(bo) });
     await isHere(live, bo);
     expect(page.shown()).toEqual(["T1", undefined, null, null]);
   });

@@ -25,6 +25,8 @@ export interface EditsWorld {
   show(id: string, fields: Fields): () => void;
   /** The line that is there now, another object for each hello, or `undefined`. */
   line(): object | undefined;
+  /** True while whoever was here is signed out, and nobody else has come: what they change is still theirs. */
+  isSignedOut(): boolean;
   /** True while the server has asked for a break. */
   isResting(): boolean;
   /** Whoever is here now, for `isTheirs`. */
@@ -126,6 +128,11 @@ export interface RowChanges {
   wrong?: string | undefined;
   /** A page has shown it since somebody listens. What is refused later isn't, and waits for the page to come back. */
   isShown: boolean;
+  /**
+   * The page has gone while nobody was signed in, or nobody knew who was, and has left all that was typed. Somebody else who
+   * comes ends that, so one listens for them (`keepUp`).
+   */
+  isLeft?: boolean;
   /** The older changes to the same row that these went into (`join`). */
   into?: RowChanges;
 }

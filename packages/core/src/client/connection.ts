@@ -444,6 +444,7 @@ function renewSession(session: Session): void {
   session.established = false;
   session.epoch += 1;
   session.ended = undefined;
+  session.lastUser = undefined;
 }
 
 /** The server ended the session held with `hello`: a new epoch, which keeps whose it was. */
@@ -478,6 +479,23 @@ export function endedSessionOf(
   connection: QuickdrawConnection,
 ): { readonly hello: HelloFrame | null } | undefined {
   return sessions.get(connection)?.ended;
+}
+
+/**
+ * Whose page `connection` is under its current credentials, for what somebody
+ * types there (`editsWorld.ts`): the user whom a hello named last. It stays
+ * theirs once the server has ended their session, and through anonymous hellos
+ * after that, until a hello names another user. `null` when hellos have named
+ * nobody yet, and `undefined` before the first one: a new connection, or
+ * other credentials (`setAuth`).
+ */
+export function lastUserOf(connection: QuickdrawConnection): string | null | undefined {
+  const session = sessions.get(connection);
+  if (session !== undefined) {
+    return session.lastUser;
+  }
+  const { hello } = connection.getState();
+  return hello === null ? undefined : helloUser(hello);
 }
 
 /**
@@ -550,6 +568,8 @@ interface Session {
   epoch: number;
   /** Set while the epoch began with the server ending a session (`endedSessionOf`). */
   ended?: { readonly hello: HelloFrame | null } | undefined;
+  /** The user whom a hello named last under these credentials (`lastUserOf`). */
+  lastUser?: string | null | undefined;
   /** The calls held until the socket's own hello confirms it (`callHoldOf`). */
   readonly hold: CallHold;
   /** Listeners told when a reconnect's `qd:hello` names other grants for the same user. */
@@ -809,6 +829,7 @@ function sameGrants(
 function listenToPushes(wiring: Wiring): void {
   const { socket, store, lifecycle, session } = wiring;
   socket.on(SERVER_EVENTS.hello, (frame) => {
+    session.lastUser = helloUser(frame) ?? session.lastUser ?? null;
     // The calls held for it go first (or are refused), before anything the hello sets off.
     session.hold.confirm(frame);
     const before = store.get();
