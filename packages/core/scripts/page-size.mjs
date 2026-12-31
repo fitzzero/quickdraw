@@ -2,7 +2,7 @@
 //
 //   node packages/core/scripts/page-size.mjs
 //
-// It bundles thirteen small pages with esbuild, as an app would: ten of one app and two of another, each with other functions of
+// It bundles fourteen small pages with esbuild, as an app would: ten of one app, two of another and one of a third, each with other functions of
 // `./client/core`, and the React client. It adds up what each page loads before it runs, compressed with gzip, and fails
 // when one is over its limit. Then it adds all contracts of the README's app to a page, which have every kit: once as
 // `forPages` cuts them, and once in an app that does nothing about them, without zod. A limit is a little above what the page needs today: whoever goes over it looks at what came
@@ -37,6 +37,8 @@ const OFFICE = {
   finds: [["holdSearch"], 40_500],
   admin: [["holdAdminServices", "adminScreenOf"], 40_500],
 };
+/** The one page of a third app. */
+const HOME = { gate: [["whoIsHere", "waysToSignIn", "signInUrl"], 36_000] };
 const REACT = [["createQuickdrawClient", "QuickdrawProvider"], 50_000];
 /** The contracts of the README's app, and the most bytes that all of them may add to a page with a client. */
 const CONTRACTS = "test/readme/packages/shared/src";
@@ -50,6 +52,7 @@ const ONLY = {
   "holdQuery:": ["asks"],
   "holdSearch:": ["finds"],
   "which an admin screen reads": ["admin"],
+  "whoIsHere:": ["gate"],
 };
 
 const gzipped = (contents) => gzipSync(contents, { level: 9 }).length;
@@ -141,11 +144,12 @@ mkdirSync(pagesDir, { recursive: true });
 const made = [
   ...(await load(PAGES, "client/core")),
   ...(await load(OFFICE, "client/core")),
+  ...(await load(HOME, "client/core")),
   ...(await load({ react: REACT }, "client")),
 ];
 const problems = [];
 for (const { name, bytes, text } of made) {
-  const [, limit] = name === "react" ? REACT : { ...PAGES, ...OFFICE }[name];
+  const [, limit] = name === "react" ? REACT : { ...PAGES, ...OFFICE, ...HOME }[name];
   console.log(`${name.padEnd(8)}${String(bytes).padStart(8)} bytes of ${limit}`);
   if (bytes > limit) {
     problems.push(`${name} is ${bytes - limit} bytes over its limit`);
