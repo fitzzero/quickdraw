@@ -21,6 +21,7 @@
 import type { EntityFrame, EntityResult, Revision } from "../../protocol/envelope";
 import { QuickdrawError, fromWire } from "../../protocol/errors";
 import { isName, isRecord } from "../../protocol/guards";
+import { isFinalSubscriptionRefusal } from "../backoff";
 import { isRevision } from "./host";
 
 /** What the cache holds for one live row, under `["qd", service, "e", id]`. */
@@ -110,6 +111,9 @@ export function applyEntityResult<Row>(
     const error = fromWire(result.e);
     if (error.code === "NOT_FOUND") {
       return changed<Row>({ ...EMPTY_ENTITY, rev: entry.rev, removed: true });
+    }
+    if (!isFinalSubscriptionRefusal(error.code)) {
+      return changed<Row>(failedEntity(entry, error));
     }
     return changed<Row>({ ...EMPTY_ENTITY, rev: entry.rev, error });
   }

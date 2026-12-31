@@ -96,8 +96,15 @@ returnTo })` is the provider button's link, `signOut()` and
 | search as the user types     | `qd.task.search.useSearch(q, { scope, debounceMs })` (search kit methods) |
 | a feed of appended items     | `qd.task.logs.useStream(taskId, { max })` → `{ items, isLoading, error }` |
 
-- Prefer live data: `useEntity` and `useCollection` stay current from the
-  server's frames, resume by revision after a reconnect, and cost no refetch.
+- Prefer live data: `useEntity`, `useCollection`, and `useStream` stay
+  current from the server's frames, resume by revision after a reconnect,
+  and cost no refetch. When a held collection, entity, or stream gets a
+  non-final refusal (`INTERNAL`, `TIMEOUT`, etc.), it keeps its cached rows
+  (and any in-flight or just-added optimistic items) and retries
+  automatically with jittered `1s, 3s, 10s, 30s` backoff (honoring
+  `retryAfterMs`) until it recovers — never add a manual retry timer around
+  `refresh()`. Final refusals (`FORBIDDEN`, `NOT_FOUND`, `VALIDATION`,
+  `UNAUTHENTICATED`) do not retry.
 - `useCollection` returns `items`, `index`, `byId`, `pending`,
   `totalCount`, `hasMore`, `isLoading`, `isLoadingMore`, `error`,
   `loadMore`, `loadItems`, `refresh`, `clamped` and `indexTruncated`.
@@ -315,13 +322,17 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   `holdEntity(live, { contract, id }, listener)`,
   `holdEntities(live, { contract, ids }, listener)` and
   `holdStream(live, { contract, stream, scope }, listener)` (`scope` for a
-  scoped stream only; also `max`), typed by the contract. The listener gets
-  what the hook would return, first once `hold*` has returned (so it may
-  call the holding's `release()`), then at most once a microtask as it
-  changes; check `error` as well as the data. Call `release()` when done:
-  the entry goes a tick after its last holding ends. For "Try again" after
-  an error, call the holding's `refresh()` (a row's, a scope's, a query's):
-  never let go of it and hold it anew. Never call
+  scoped stream only; also `max`), typed by the contract. Held collections,
+  entities, and streams automatically retry non-final refusals (`INTERNAL`,
+  `TIMEOUT`, etc.) with jittered `1s, 3s, 10s, 30s` backoff (honoring
+  `retryAfterMs`) while keeping cached rows and optimistic additions alive
+  until news arrives, so never write a manual `refresh()` retry loop. The
+  listener gets what the hook would return, first once `hold*` has returned
+  (so it may call the holding's `release()`), then at most once a microtask
+  as it changes; check `error` as well as the data. Call `release()` when
+  done: the entry goes a tick after its last holding ends. For "Try again"
+  after a final error, call the holding's `refresh()` (a row's, a scope's,
+  a query's): never let go of it and hold it anew. Never call
   `liveStoreOf` on a connection a `QuickdrawProvider` or `liveDataOf` uses
   (it throws): give the script its own connection.
 - Several React-free rows, such as the names of whoever wrote something, are

@@ -422,6 +422,70 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(framesOf(ada.sent, "qd:col:sub")).toHaveLength(1);
       expect(framesOf(ada.sent, "qd:sub")).toHaveLength(1);
     });
+
+    it("retries held collections and entities automatically when a reconnect hits a transient INTERNAL refusal", async () => {
+      const { app, write } = await live.start();
+      const board = live.board();
+      const ada = await client(app.url, board.ada);
+      ada.data.collections.subscribe(targetOf("board"), board.p1);
+      ada.data.entities.subscribe("taskService", [board.t1]);
+      await until(
+        () => hasState(ada, "board", board.p1) && entityOf(ada, board.t1)?.data !== undefined,
+      );
+
+      // Refuse the first qd:col:sub and qd:sub after reconnect with INTERNAL, then allow retries.
+      let refusedCol = false;
+      let refusedEnt = false;
+      app.server.io.on("connection", (socket) => {
+        socket.use((packet, next) => {
+          const ack = packet[2];
+          if (!refusedCol && packet[0] === "qd:col:sub" && typeof ack === "function") {
+            refusedCol = true;
+            (ack as (reply: unknown) => void)({
+              ok: false,
+              e: { code: "INTERNAL", message: "Internal error" },
+            });
+            return;
+          }
+          if (!refusedEnt && packet[0] === "qd:sub" && typeof ack === "function") {
+            refusedEnt = true;
+            (ack as (reply: unknown) => void)({
+              ok: false,
+              e: { code: "INTERNAL", message: "Internal error" },
+            });
+            return;
+          }
+          next();
+        });
+      });
+
+      app.server.rotate({ withinMs: 0 });
+      await until(() => refusedCol && refusedEnt, 5_000);
+      // Cached rows stay visible while retrying.
+      expect(itemOf(ada, "board", board.p1, board.t1)?.title).toBe("T1");
+      expect(entityOf(ada, board.t1)?.data?.title).toBe("T1");
+
+      // Automatic ~1 s retry succeeds and clears the errors without waiting 5 minutes.
+      await until(
+        () =>
+          framesOf(ada.sent, "qd:col:sub").length >= 3 &&
+          framesOf(ada.sent, "qd:sub").length >= 3 &&
+          scopeOf(ada, "board", board.p1)?.error === null &&
+          entityOf(ada, board.t1)?.error === null,
+        5_000,
+      );
+
+      // Live deltas resume automatically on both the collection and the entity.
+      await write((db) =>
+        db.task.update({ where: { id: board.t1 }, data: { title: "Recovered" } }),
+      );
+      await until(
+        () =>
+          itemOf(ada, "board", board.p1, board.t1)?.title === "Recovered" &&
+          entityOf(ada, board.t1)?.data?.title === "Recovered",
+        5_000,
+      );
+    });
   });
 
   describe("an optimistic layer", () => {

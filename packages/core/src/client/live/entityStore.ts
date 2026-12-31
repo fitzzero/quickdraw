@@ -17,10 +17,13 @@
 //   revision is reported to the overlay store, which ends optimistic layers.
 // - A batch refused with `RATE_LIMITED` is sent again once the
 //   subscription backoff ends; one that got no answer is sent again after
-//   5 s while the socket is up, and on the next connect otherwise. Any other
-//   refusal is shown on each row and stands until the next connect, or
-//   until somebody asks for the row again (`refresh`). Those waits end when
-//   the connection closes or no row is held any more.
+//   5 s while the socket is up, and on the next connect otherwise. A final
+//   refusal (`FORBIDDEN`, `NOT_FOUND`, `VALIDATION`, `UNAUTHENTICATED`) is
+//   shown on each row and stands until the next connect or `refresh`. Any
+//   other refusal (`INTERNAL`, `TIMEOUT`, ...) keeps the cached row and
+//   retries with jittered 1 s, 3 s, 10 s, 30 s backoff (honoring
+//   `retryAfterMs`). Those waits end when the connection closes or no row is
+//   held any more.
 // - Every connect asks for every held row again with the revision held, so
 //   an unchanged row is answered "not modified" and keeps its data.
 // - A different user on the connection (`forget`) drops every row and asks
@@ -30,7 +33,8 @@
 // cache (`stores.ts`), and routes frames to it (`demux.ts`).
 
 import { CLIENT_EVENTS } from "../../contract/names";
-import type { QuickdrawError } from "../../protocol/errors";
+import { fromWire, type QuickdrawError } from "../../protocol/errors";
+import { isFinalSubscriptionRefusal, refusalRetryDelayMs } from "../backoff";
 import { entityKey } from "../keys";
 import {
   EMPTY_ENTITY,
@@ -88,6 +92,10 @@ interface Row {
   readonly id: string;
   /** Who waits for an answer about it (`refresh`), by the number of the batch that asked. */
   readonly waits: Waits;
+  /** Consecutive non-final refusals since the last good answer, frame, reconnect, or user switch. */
+  refusalAttempt: number;
+  /** Raised on each new request, frame, or revocation so superseded refusal timers become no-ops. */
+  retryGen: number;
 }
 
 interface State {
@@ -176,20 +184,46 @@ function refuse(state: State, batch: Batch, error: QuickdrawError): void {
   }
 }
 
-/** Asks for the batch's held rows again after `delayMs`. */
-function retry(state: State, batch: Batch, delayMs: number): void {
+/** Asks for the held `rows` of `epoch` again after `delayMs`, skipping any superseded by a newer send or revocation. */
+function retryRows(state: State, rows: readonly Row[], epoch: number, delayMs: number): void {
+  const expected = rows.map((row) => [row, row.retryGen] as const);
   const timer = setTimeout(() => {
     state.retries.delete(timer);
-    if (batch.epoch !== state.epoch) {
+    if (epoch !== state.epoch) {
       return;
     }
-    for (const row of batch.rows) {
-      if (stillHeld(state, row)) {
+    for (const [row, gen] of expected) {
+      if (stillHeld(state, row) && row.retryGen === gen) {
         want(state, row.service, row.id);
       }
     }
   }, delayMs);
   state.retries.add(timer);
+}
+
+/** Schedules non-final refusal retries for held `rows`, coalescing rows at the same backoff attempt. */
+function scheduleRefusalRetries(
+  state: State,
+  rows: readonly Row[],
+  epoch: number,
+  error: QuickdrawError,
+): void {
+  const groups = new Map<number, Row[]>();
+  for (const row of rows) {
+    if (stillHeld(state, row)) {
+      const attempt = row.refusalAttempt;
+      row.refusalAttempt += 1;
+      const group = groups.get(attempt);
+      if (group === undefined) {
+        groups.set(attempt, [row]);
+      } else {
+        group.push(row);
+      }
+    }
+  }
+  for (const [attempt, group] of groups) {
+    retryRows(state, group, epoch, refusalRetryDelayMs(attempt, error));
+  }
 }
 
 /** Stops every wait before a batch is sent again. */
@@ -208,11 +242,20 @@ function apply(state: State, batch: Batch, results: readonly unknown[]): void {
     }
     const result = entityResultOf(results[position]);
     if (result.ok) {
+      row.refusalAttempt = 0;
       // A reply: it ends an optimistic layer only when the batch was sent after the call's reply.
       state.host.overlays.observe(row.service, row.id, result.rev, batch.readAt);
     }
     const before = entryOf(state, row.service, row.id);
     commit(state, row, before, applyEntityResult(before, result, batch.readAt));
+    if (!result.ok) {
+      const error = fromWire(result.e);
+      if (isFinalSubscriptionRefusal(error.code)) {
+        row.refusalAttempt = 0;
+      } else {
+        scheduleRefusalRetries(state, [row], batch.epoch, error);
+      }
+    }
   });
 }
 
@@ -222,15 +265,26 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
     return;
   }
   if (outcome.kind === "retry") {
-    retry(state, batch, outcome.delayMs);
+    retryRows(state, batch.rows, batch.epoch, outcome.delayMs);
     return;
   }
   if (outcome.kind === "refused") {
     refuse(state, batch, outcome.error);
+    if (isFinalSubscriptionRefusal(outcome.error.code)) {
+      for (const row of batch.rows) {
+        if (stillHeld(state, row)) {
+          row.refusalAttempt = 0;
+        }
+      }
+    } else {
+      scheduleRefusalRetries(state, batch.rows, batch.epoch, outcome.error);
+    }
   } else if (Array.isArray(outcome.reply.r)) {
     apply(state, batch, outcome.reply.r as readonly unknown[]);
   } else {
-    refuse(state, batch, malformed("qd:sub"));
+    const error = malformed("qd:sub");
+    refuse(state, batch, error);
+    scheduleRefusalRetries(state, batch.rows, batch.epoch, error);
   }
   for (const row of batch.rows) {
     row.waits.answered(batch.turn);
@@ -239,6 +293,9 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
 
 /** Sends one `qd:sub` for held `rows` of `service`, with the revision held for each. */
 function send(state: State, service: string, rows: readonly Row[]): void {
+  for (const row of rows) {
+    row.retryGen += 1;
+  }
   const ids = rows.map((row) => row.id);
   const revs = ids.map((id) => heldRevision(entryOf(state, service, id)));
   state.batches += 1;
@@ -286,6 +343,8 @@ function receive(state: State, frame: unknown): void {
   if (row === undefined) {
     return;
   }
+  row.refusalAttempt = 0;
+  row.retryGen += 1;
   state.host.overlays.observe(row.service, row.id, frame.rev);
   const before = entryOf(state, row.service, row.id);
   commit(state, row, before, applyEntityFrame(before, frame));
@@ -319,6 +378,8 @@ export function createEntityStore(host: LiveHost): EntityStore {
           service,
           id,
           waits: createWaits(),
+          refusalAttempt: 0,
+          retryGen: 0,
         }));
         if (holding.isNew) {
           state.host.cache.hold(entityKey(service, id));
@@ -335,6 +396,7 @@ export function createEntityStore(host: LiveHost): EntityStore {
     async refresh(service: string, id: string): Promise<void> {
       const row = heldRow(state, service, id);
       if (row !== undefined) {
+        row.refusalAttempt = 0;
         await answeredOrGone(host.connection, (done) => {
           row.waits.after(state.batches, done);
           want(state, service, id);
@@ -347,18 +409,24 @@ export function createEntityStore(host: LiveHost): EntityStore {
     revoked(service: string, id: string): void {
       const row = heldRow(state, service, id);
       if (row !== undefined) {
+        row.refusalAttempt = 0;
+        row.retryGen += 1;
         const before = entryOf(state, service, id);
         commit(state, row, before, { entry: revokedEntity(before), request: false });
       }
     },
     resume(): void {
+      stopRetries(state);
       for (const row of state.registry.settled()) {
+        row.refusalAttempt = 0;
         want(state, row.service, row.id);
       }
     },
     forget(): void {
       state.epoch += 1;
+      stopRetries(state);
       for (const row of state.registry.settled()) {
+        row.refusalAttempt = 0;
         writeEntry(state.host, entityKey(row.service, row.id), EMPTY_ENTITY);
         want(state, row.service, row.id);
       }

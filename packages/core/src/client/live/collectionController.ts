@@ -30,9 +30,13 @@
 //   deltas keep them current.
 // - `qd:revoked` drops the state: access was revoked (`FORBIDDEN`) or the
 //   scope's anchor row was deleted (`NOT_FOUND`).
-// - A scope whose load was refused stays refused until a connect, or until
-//   the hub learns the user's access may have changed and refreshes it
-//   (`collections.ts`; finding F8.4 of the quickdraw-chat migration).
+// - A scope whose load failed with a final refusal (`FORBIDDEN`,
+//   `NOT_FOUND`, `VALIDATION`, `UNAUTHENTICATED`) stays refused until a
+//   connect, or until the hub learns the user's access may have changed and
+//   refreshes it (`collections.ts`; finding F8.4 of the quickdraw-chat
+//   migration). Any other refusal (`INTERNAL`, `TIMEOUT`, ...) keeps the
+//   cached state and retries with jittered 1 s, 3 s, 10 s, 30 s backoff
+//   (honoring `retryAfterMs`).
 // - Each new state tells the overlays (`host.ts`) what it means for the
 //   items optimistic updates added to the scope (`settleAdditions`): one
 //   whose server id the state holds, or a delta named, or that a load sent
@@ -49,8 +53,8 @@ import { DEFAULT_COLLECTION_MAX_LIMIT } from "../../contract/collections";
 import { CLIENT_EVENTS } from "../../contract/names";
 import type { CollectionFrame, Revision, RevokeReason } from "../../protocol/envelope";
 import { QuickdrawError } from "../../protocol/errors";
-import { collectionKey, type CollectionQueryKey } from "../keys";
 import type { ScopeEvidence } from "../additions";
+import { collectionKey, type CollectionQueryKey } from "../keys";
 import {
   endWaits,
   isPage,
@@ -74,9 +78,11 @@ import {
   type DeltaResult,
 } from "./collectionStore";
 import {
+  isFinalSubscriptionRefusal,
   isRevision,
   malformed,
   readEntry,
+  refusalRetryDelayMs,
   request,
   writeEntry,
   type LiveHost,
@@ -136,6 +142,8 @@ interface Pipeline extends LoadSteps {
   buffered: DeltaBatch[];
   resetTimer: ReturnType<typeof setTimeout> | undefined;
   retryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Consecutive non-final refusals since the last good load, revocation, connect, or user switch. */
+  refusalAttempt: number;
   /** True while the server has the socket in the scope's room. */
   joined: boolean;
   /** Waiting for the next load to settle: `refresh`, and `loadItems` before the scope is joined. */
@@ -294,6 +302,7 @@ function applyLoad(
     refused(p, malformed("qd:col:sub"));
     return;
   }
+  p.refusalAttempt = 0;
   for (const frame of kept) {
     observeDeltas(p, frame);
   }
@@ -319,12 +328,25 @@ function applyLoad(
   );
 }
 
-/** A load was refused: access or the scope is gone (the state is dropped), or something else (it stays). */
+/** A load was refused: final refusals stop (dropping state when access or scope is gone); transient refusals keep state and retry with backoff. */
 function refused(p: Pipeline, error: QuickdrawError): void {
   p.joined = false;
   const drops = ["FORBIDDEN", "NOT_FOUND", "UNAUTHENTICATED"].includes(error.code);
   write(p, drops ? { state: null, error, loadingMore: false } : { error });
   settle(p, error);
+  if (isFinalSubscriptionRefusal(error.code)) {
+    p.refusalAttempt = 0;
+    return;
+  }
+  if (!p.disposed) {
+    clearTimeout(p.retryTimer);
+    const delayMs = refusalRetryDelayMs(p.refusalAttempt, error);
+    p.refusalAttempt += 1;
+    p.retryTimer = setTimeout(() => {
+      p.retryTimer = undefined;
+      load(p, entryOf(p).state !== null ? "resume" : "snapshot");
+    }, delayMs);
+  }
 }
 
 /** What came back for a load. */
@@ -429,6 +451,7 @@ function resume(p: Pipeline, reason: ResumeReason): void {
   if (reason === "connect") {
     // The server forgot the socket's rooms with the old connection.
     p.joined = false;
+    p.refusalAttempt = 0;
   } else if (!p.joined || p.loading !== undefined) {
     return;
   }
@@ -436,7 +459,9 @@ function resume(p: Pipeline, reason: ResumeReason): void {
     return;
   }
   const entry = entryOf(p);
-  load(p, entry.state !== null && entry.error === null ? "resume" : "snapshot");
+  const canResume =
+    entry.state !== null && (entry.error === null || !isFinalSubscriptionRefusal(entry.error.code));
+  load(p, canResume ? "resume" : "snapshot");
 }
 
 function receive(p: Pipeline, frame: CollectionFrame): void {
@@ -471,6 +496,7 @@ function revoked(p: Pipeline, reason: RevokeReason): void {
   clearTimeout(p.retryTimer);
   p.resetTimer = undefined;
   p.retryTimer = undefined;
+  p.refusalAttempt = 0;
   p.joined = false;
   const error =
     reason === "anchor-deleted"
@@ -508,8 +534,17 @@ function stopTimers(p: Pipeline): void {
 function dispose(p: Pipeline): void {
   p.disposed = true;
   p.generation += 1;
+  p.refusalAttempt = 0;
   stopTimers(p);
   settle(p, null);
+  const current = readEntry<CollectionEntry>(p.host, p.key);
+  if (
+    current !== undefined &&
+    current.error !== null &&
+    !isFinalSubscriptionRefusal(current.error.code)
+  ) {
+    writeEntry(p.host, p.key, Object.freeze({ ...current, error: null }));
+  }
   const { socket } = p.host.connection;
   if (socket.connected) {
     socket.emit(CLIENT_EVENTS.collectionUnsub, {
@@ -539,6 +574,7 @@ function createPipeline(
     buffered: [],
     resetTimer: undefined,
     retryTimer: undefined,
+    refusalAttempt: 0,
     joined: false,
     settled: new Set(),
     allDemand: 0,
@@ -614,6 +650,7 @@ export function createCollectionController(
     },
     refresh: () =>
       answeredOrGone(host.connection, (done) => {
+        p.refusalAttempt = 0;
         p.settled.add(done);
         load(p, "snapshot");
       }),
@@ -624,6 +661,7 @@ export function createCollectionController(
     loadAll: () => holdLoadAll(p),
     keep: (items: readonly unknown[], rev: Revision) => keep(p, items, rev),
     forget: () => {
+      p.refusalAttempt = 0;
       write(p, { state: null, error: null, loadingMore: false });
       load(p, "snapshot");
     },

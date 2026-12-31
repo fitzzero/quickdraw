@@ -68,9 +68,15 @@ pause in the typing itself, and asks each service's `adminMeta` what it may
 see.
 
 So a chat or a game without React shows a message before the server answers,
-and keeps it with "Retry" when the server refuses it. Code that already owns
-a TanStack `QueryClient` keeps `liveDataOf(connection, queryClient)` from
-`./client`, still without React; one connection takes one or the other.
+and keeps it with "Retry" when the server refuses it. Held collections,
+entities, and streams automatically retry non-final refusals (`INTERNAL`,
+`TIMEOUT`, etc.) with jittered `1s, 3s, 10s, 30s` backoff (honoring
+`retryAfterMs`) while keeping cached rows and in-flight or just-added
+optimistic items visible until the retry succeeds; final refusals
+(`FORBIDDEN`, `NOT_FOUND`, `VALIDATION`, `UNAUTHENTICATED`) stop without
+retrying. Code that already owns a TanStack `QueryClient` keeps
+`liveDataOf(connection, queryClient)` from `./client`, still without React;
+one connection takes one or the other.
 
 A React server component calls over HTTP instead, with
 `createServerCaller(contracts, { url, headers })` from

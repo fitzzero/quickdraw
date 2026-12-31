@@ -113,6 +113,25 @@ describe("subscribe replies", () => {
     expect(refused.error?.code).toBe("FORBIDDEN");
   });
 
+  it("keeps the cached row on a non-final per-id error, and drops it on final refusals", () => {
+    const existing = held(task("A"), 100);
+    for (const code of ["INTERNAL", "TIMEOUT"] as const) {
+      const transient = applyEntityResult(
+        existing,
+        { ok: false, e: { code, message: code } },
+        1,
+      ).entry;
+      expect(transient.data).toEqual(task("A"));
+      expect(transient.rev).toBe(100);
+      expect(transient.error?.code).toBe(code);
+    }
+    for (const code of ["FORBIDDEN", "UNAUTHENTICATED", "VALIDATION"] as const) {
+      const final = applyEntityResult(existing, { ok: false, e: { code, message: code } }, 1).entry;
+      expect(final.data).toBeUndefined();
+      expect(final.error?.code).toBe(code);
+    }
+  });
+
   it("takes a reply over a revoked entry, which holds no row, whatever their revisions", () => {
     const revoked = revokedEntity(held(task("A"), 300));
     expect(revoked.error?.code).toBe("FORBIDDEN");
