@@ -66,6 +66,7 @@ export const drawn = defineContract("drawnService", { entity: z.object({ id: z.s
   "src/drawn.ts": `import { drawn } from "./contracts/drawn";\nconsole.log(drawn);`,
   "src/qd.ts": `export { defineContract } from "${CORE}";`,
   "src/through.ts": `import { defineContract } from "./qd";\nconsole.log(defineContract("throughService", {}));`,
+  "src/picture.ts": `export const picture = "${"A".repeat(12_000_000)}";\nconsole.log(picture.length);`,
   "src/own.ts": `function defineContract(name: string): string { return name; }
 export const own = "whoever calls defineContract() hears of it";
 console.log(own, typeof defineContract);`,
@@ -189,6 +190,10 @@ describe.each(Object.keys(BUNDLERS))("forPages with contracts, in %s", (name) =>
       expect.stringMatching(/through\.ts makes a contract outside of the folder/u),
     ]);
     expect((await build("src/own.ts")).warnings).toEqual([]);
+  });
+
+  it("reads no more of a module without a contract, however long a string in it is", async () => {
+    expect((await build("src/picture.ts")).warnings).toEqual([]);
   });
 
   it("cuts a contract in a .tsx or a .jsx file of the folder, and leaves a form there", async () => {

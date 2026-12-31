@@ -84,7 +84,8 @@ function textOf(file: string): string {
 
 /** Whether a module outside of the folder makes a contract, so that somebody should hear of it. */
 function isMissed(path: string, text: string): boolean {
-  return !isInstalled(path) && callsIt(text);
+  // Most modules of an app don't have the word, and a long string in one (a picture, wasm) is too much for the pattern
+  return !isInstalled(path) && text.includes("defineContract") && callsIt(text);
 }
 /** Whether a file is there for something else than a contract, such as a form: its schemas are for the page. */
 const isComponent = (path: string, text: string): boolean =>
