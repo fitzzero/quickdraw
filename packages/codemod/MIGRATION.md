@@ -1692,9 +1692,9 @@ links and calls changed to match. Every POST needs
 | `DELETE /auth/sessions` (every device)            | `POST /auth/logout-all`: 204, or 401 without a live session                                         |
 | (none)                                            | `GET /auth/me`: `{ userId }`, or 401                                                                |
 
-`returnTo` is only a page's origin, and only one `allowedOrigins` lists: the
-sign-in lands on `{origin}{successPath}` with the session cookie set. A
-failed one lands on `{origin}{errorPath}?error=<code>`, with new codes for
+`returnTo` is the page to come back to, on an origin that `allowedOrigins`
+lists; an origin alone lands on `{origin}{successPath}`. The session cookie is
+set either way. A failed sign-in lands on `{origin}{errorPath}?error=<code>`, with new codes for
 the login page to read:
 
 | 4.x `?error=`   | 5.0 `?error=` | When                                                                             |
@@ -1711,7 +1711,7 @@ them, and lint's `no-v4-api` reports the old names:
 
 | 4.x (`./client`)                 | 5.0 (`./client`)                                                                                                   |
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `getOAuthUrl(provider, apiUrl?)` | `signInUrl(provider, { apiUrl?, basePath?, returnTo? })`: the start route, back to the current page's origin       |
+| `getOAuthUrl(provider, apiUrl?)` | `signInUrl(provider, { apiUrl?, basePath?, returnTo? })`: the start route, back to the page `returnTo` names       |
 | `logout(apiUrl?)`                | `signOut({ apiUrl?, basePath? })`: `POST /auth/logout` with the cookie (and a stored token); rejects when refused  |
 | `logoutAllDevices(apiUrl?)`      | `signOutEverywhere({ apiUrl?, basePath? })`: `POST /auth/logout-all`; resolves with nothing (4.x returned a count) |
 

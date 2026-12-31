@@ -227,6 +227,23 @@ describe("the return origin", () => {
       "javascript:alert(1)",
       "http://sub.app.test",
       "https://app.test",
+      // A path alone, a scheme that no page has, a name in front of the host
+      "",
+      "/chats",
+      "/\\evil.test",
+      "data:text/html,hello",
+      "ftp://app.test/chats",
+      "http://evil@app.test/chats",
+      "http://ada:secret@app.test",
+      // An allowed origin, with a path that could be read as another host, or that isn't what was sent
+      `${APP_ORIGIN}//evil.test`,
+      `${APP_ORIGIN}/\\evil.test`,
+      `${APP_ORIGIN}\\@evil.test`,
+      `${APP_ORIGIN}/a\\b`,
+      `${APP_ORIGIN}/.//evil.test`,
+      `${APP_ORIGIN}/a\r\nset-cookie: session=x`,
+      `${APP_ORIGIN}/a?b=\t`,
+      `${APP_ORIGIN}/a#\0`,
     ]) {
       const response = await get(`${url}/auth/mock/start?returnTo=${encodeURIComponent(returnTo)}`);
       expect(response.status, returnTo).toBe(422);
@@ -238,14 +255,72 @@ describe("the return origin", () => {
     }
   });
 
-  it("keeps only the origin of an allowed returnTo, and falls back to the first exact origin", async () => {
+  it("returns to the page that returnTo names, with its query and hash", async () => {
+    const { url } = await harness.boot({ successPath: "/auth/done" });
+    for (const page of [
+      `${APP_ORIGIN}/`,
+      `${APP_ORIGIN}/chats/abc?tab=files#msg-4`,
+      `${APP_ORIGIN}/chats/caf%C3%A9?next=https%3A%2F%2Fevil.test`,
+      "http://pr.preview.test/chats/abc#msg-4",
+    ]) {
+      const { callback } = await signIn(url, "ada@demo.local", page);
+      expect(locationOf(callback)).toBe(page);
+      expect(cookiesSet(callback).has("session")).toBe(true);
+    }
+    const query = await signIn(url, "ada@demo.local", `${APP_ORIGIN}?tab=files`);
+    expect(locationOf(query.callback)).toBe(`${APP_ORIGIN}/?tab=files`);
+    // A browser leaves a backslash in a query as it is
+    const backslash = await signIn(url, "ada@demo.local", `${APP_ORIGIN}/find?q=a\\b`);
+    expect(locationOf(backslash.callback)).toBe(`${APP_ORIGIN}/find?q=a%5Cb`);
+  });
+
+  it("lands on successPath when returnTo is an origin alone, or a page too long for the cookie", async () => {
+    const { url } = await harness.boot({ successPath: "/auth/done" });
+    const alone = await signIn(url, "ada@demo.local", APP_ORIGIN);
+    expect(locationOf(alone.callback)).toBe(`${APP_ORIGIN}/auth/done`);
+    const pageOf = (length: number) =>
+      `${APP_ORIGIN}/${"a".repeat(length - APP_ORIGIN.length - 1)}`;
+    expect((await start(url, pageOf(2048))).stateCookie.length).toBeLessThan(3500);
+    const { callback } = await signIn(url, "ada@demo.local", pageOf(2048));
+    expect(locationOf(callback)).toBe(pageOf(2048));
+    const tooLong = await signIn(url, "ada@demo.local", pageOf(2049));
+    expect(locationOf(tooLong.callback)).toBe(`${APP_ORIGIN}/auth/done`);
+  });
+
+  it("lands on errorPath when a sign-in fails, never on the page", async () => {
+    const { url } = await harness.boot({ onLogin: () => null, errorPath: "/signin" });
+    const refused = await start(url, `${APP_ORIGIN}/chats/abc?tab=files#msg-4`);
+    const forged = await get(`${url}/auth/mock/callback?code=c&state=x`, refused.stateCookie);
+    expect(locationOf(forged)).toBe(`${APP_ORIGIN}/signin?error=state`);
+    const denied = await get((await consent(refused, "ada@demo.local")).href, refused.stateCookie);
+    expect(locationOf(denied)).toBe(`${APP_ORIGIN}/signin?error=denied`);
+  });
+
+  it("falls back to the first exact origin", async () => {
     const { url } = await harness.boot();
-    const deep = await signIn(url, "ada@demo.local", `${APP_ORIGIN}/boards/7?tab=x`);
-    expect(locationOf(deep.callback)).toBe(`${APP_ORIGIN}/`);
     const byPattern = await signIn(url, "ada@demo.local", "http://pr.preview.test");
     expect(locationOf(byPattern.callback)).toBe("http://pr.preview.test/");
     const fallback = await signIn(url, "ada@demo.local");
     expect(locationOf(fallback.callback)).toBe(`${APP_ORIGIN}/`);
+  });
+
+  it("validates the remembered page again before redirecting to it", async () => {
+    const { url } = await harness.boot({ successPath: "/auth/done" });
+    for (const returnPath of ["//evil.test", "/\\evil.test", "https://evil.test", "/a\nb", ""]) {
+      const callbackUrl = await consent(await start(url), "ada@demo.local");
+      const planted = encodePending(
+        {
+          state: callbackUrl.searchParams.get("state") ?? "",
+          provider: "mock",
+          origin: APP_ORIGIN,
+          returnPath,
+          issuedAt: Date.now(),
+        },
+        oauthStateKey(SECRET),
+      );
+      const response = await get(callbackUrl.href, `qd_oauth=${planted}`);
+      expect(locationOf(response), returnPath).toBe(`${APP_ORIGIN}/auth/done`);
+    }
   });
 
   it("validates the remembered origin again before redirecting to it", async () => {
@@ -372,10 +447,9 @@ describe("signing in", () => {
         },
       ],
     ]);
+    const page = `${APP_ORIGIN}/chats/abc?tab=files#msg-4`;
     const startAt = async (): Promise<{ stateCookie: string; state: string }> => {
-      const started = await get(
-        `${url}/auth/github/start?returnTo=${encodeURIComponent(APP_ORIGIN)}`,
-      );
+      const started = await get(`${url}/auth/github/start?returnTo=${encodeURIComponent(page)}`);
       const authorize = new URL(locationOf(started));
       expect(authorize.origin + authorize.pathname).toBe(
         "https://github.com/login/oauth/authorize",
@@ -392,7 +466,7 @@ describe("signing in", () => {
       `${url}/auth/github/callback?code=the-code&state=${first.state}`,
       first.stateCookie,
     );
-    expect(locationOf(callback)).toBe(`${APP_ORIGIN}/`);
+    expect(locationOf(callback)).toBe(page);
     expect(logins).toEqual([
       [
         {

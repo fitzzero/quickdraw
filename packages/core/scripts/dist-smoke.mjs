@@ -356,6 +356,8 @@ const expectations = {
       "signInUrl",
       "signOut",
       "signOutEverywhere",
+      "waysToSignIn",
+      "whoIsHere",
       "createPeerLink",
       "onPeerRequest",
       "DEFAULT_ICE_SERVERS",
@@ -1805,7 +1807,11 @@ const openSocket = (cookie) => {
 };
 try {
   const manual = { redirect: "manual" };
-  const started = await fetch(`${authUrl}/auth/mock/start?returnTo=${appOrigin}`, manual);
+  const page = `${appOrigin}/chats/abc?tab=files#msg-4`;
+  const started = await fetch(
+    coreEntry.signInUrl("mock", { apiUrl: authUrl, returnTo: page }),
+    manual,
+  );
   assert.equal(started.status, 302);
   const authorize = new URL(started.headers.get("location"), authUrl);
   authorize.searchParams.set("email", "smoke@demo.local");
@@ -1814,7 +1820,13 @@ try {
     ...manual,
     headers: { cookie: firstCookie(started, "qd_oauth") },
   });
-  assert.equal(callback.headers.get("location"), `${appOrigin}/`);
+  assert.equal(callback.headers.get("location"), page);
+  assert.deepEqual(await coreEntry.waysToSignIn({ apiUrl: authUrl }), {
+    all: [{ id: "mock", name: "Mock", kind: "mock" }],
+    oauth: [],
+    hasDemo: true,
+    hasGuest: false,
+  });
   const sessionCookie = firstCookie(callback, "session");
   assert.ok(sessionCookie, "the callback must set the session cookie");
   const me = await fetch(`${authUrl}/auth/me`, { headers: { cookie: sessionCookie } });

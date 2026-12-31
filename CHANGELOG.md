@@ -6,8 +6,29 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **A sign-in comes back to the page that `returnTo` names.** With
+  `signInUrl("google", { apiUrl, returnTo: location.href })` somebody lands on the page they
+  were on, with its query and hash, at every provider that redirects, the mock too. Before,
+  only the origin counted, and everybody landed on `successPath`. An origin alone still does,
+  and so does a sign-in without `returnTo`, or with a page of more than 2,048 characters. One
+  that fails lands on `errorPath` as before. The page is checked when the sign-in starts and
+  again before the redirect, and an address that a browser could read as another site's is
+  refused with 422: a user name in front of the host, a path that begins with `//` or has a
+  backslash, a control character. (note: return-to-page)
+
 ### Added
 
+- **A page without React knows who is here.** `whoIsHere(connection)` on `./client/core` says
+  in one word what to show: `"connecting"`, `"signed in"`, `"signed out"`, `"too old"` or
+  `"somebody else"`, with `userId`, `isAdmin`, `isSlow` and `isLost` beside it. Somebody whose
+  session ended stays signed out until they sign in again, also in another tab, and the page
+  doesn't load again for it. When another user signs in, nothing of the first one shows any
+  more, and the page loads again, or calls the app's `onOtherUser`.
+- **`waysToSignIn({ apiUrl })`** asks a server which sign-ins it has, with a time limit and one
+  more try: `{ all, oauth, hasDemo, hasGuest }`, or `undefined` when no answer came.
+  `authProviders` takes a `signal`.
 - **Signing in comes with the package.** An app whose Prisma schema has the tables `User`,
   `Account` and `Session` writes `signIn: { with: ["google", "github", "demo"] }` in
   `defineApp`, and no more. Where sessions are, who somebody is, what they may do, whom the

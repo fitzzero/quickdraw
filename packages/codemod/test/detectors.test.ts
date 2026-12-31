@@ -24,6 +24,7 @@ import { pageLiveData } from "../src/upgrade/notes/page-live-data";
 import { queryHoldingSetData } from "../src/upgrade/notes/query-holding-set-data";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
+import { returnToPage } from "../src/upgrade/notes/return-to-page";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
 import { selfListPolicy } from "../src/upgrade/notes/self-list-policy";
 import { sessionEndedScreen } from "../src/upgrade/notes/session-ended-screen";
@@ -4123,6 +4124,52 @@ export const own = (): QuickdrawStatus => ({ ...useQuickdraw(), userId: "ada" })
 export const data = { entities, collections, streams, events, presence } as LiveData; // here: a \`LiveData\` without \`connection\`
 export const spied: LiveData = { ...liveDataOf(connection, queryClient), events };
 export const feeds = { hold, state, listen } as StreamStore; // here: a \`StreamStore\` without \`refresh\`
+`,
+    });
+  });
+});
+
+describe("return-to-page", () => {
+  it("finds each sign-in that names a page, and none that names an origin alone", () => {
+    expectPlaces(returnToPage, {
+      "apps/web/src/login.ts": `import { signInUrl as linkTo } from "@fitzzero/quickdraw-core/client";
+const home = "https://app.example.com";
+const here = location.href;
+export const links = (apiUrl: string, options: object, page: string) => [
+  linkTo("google"),
+  linkTo("google", { apiUrl }),
+  linkTo("google", { returnTo: location.origin }),
+  linkTo("google", { returnTo: new URL(page).origin }),
+  linkTo("google", { returnTo: home }),
+  linkTo("google", { returnTo: undefined }),
+  linkTo("google", { returnTo: location.href }), // here
+  linkTo("google", { returnTo: here }), // here
+  linkTo("google", { returnTo: \`\${location.origin}/chats\` }), // here
+  linkTo("google", { returnTo: "https://app.example.com/" }), // here
+  linkTo("google", { apiUrl, returnTo: page }), // here
+];
+`,
+      "apps/web/src/own.ts": `import { signInUrl } from "./links";
+export const link = signInUrl("google", { returnTo: location.href });
+`,
+      "apps/web/src/byHand.ts": `export const links = (api: string, page: string) => [
+  \`\${api}/auth/google/start?returnTo=\${location.origin}\`,
+  \`\${api}/auth/google/start?returnTo=\${encodeURIComponent(location.origin)}&x=1\`,
+  "/auth/google/start?returnTo=https%3A%2F%2Fapp.example.com",
+  \`/login?returnTo=\${page}\`,
+  \`\${api}/auth/google/start?returnTo=\${encodeURIComponent(location.href)}\`, // here
+  \`\${api}/auth/google/start?returnTo=\${location.origin}/chats\`, // here
+  "/auth/google/start?returnTo=https://app.example.com/chats", // here
+];
+`,
+    });
+  });
+
+  it("says so when the options are built where the code doesn't show them", () => {
+    expectPlaces(returnToPage, {
+      "apps/web/src/login.ts": `import { signInUrl } from "@fitzzero/quickdraw-core/client";
+import { options } from "@acme/shared";
+export const link = signInUrl("google", options); // here: \`returnTo\` may be there
 `,
     });
   });

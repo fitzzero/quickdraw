@@ -1,7 +1,7 @@
 // The OAuth `state` of a sign-in (RFC 6749 section 10.12), bound to the
 // browser that started it and redeemable once. `start` sends the state to
 // the provider and keeps it, with the provider and the validated return
-// origin, in a short-lived HttpOnly cookie: `__Host-qd_oauth` on `/` over a
+// origin and page, in a short-lived HttpOnly cookie: `__Host-qd_oauth` on `/` over a
 // secure request or whenever `publicUrl` is https, else `qd_oauth` on the
 // auth routes' path. The `__Host-` name is what keeps a sibling site from
 // planting a state the routes issued to an attacker, to sign the browser in
@@ -9,14 +9,14 @@
 // HTTPS, can set it, so a deployment whose state cookie is `qd_oauth` keeps
 // that risk. The cookie is also signed with an HMAC-SHA256 under a key
 // derived from the JWT secret, so a payload the routes did not write (its
-// state, origin, provider or issue time) is no sign-in; the MAC does not
+// state, origin, page, provider or issue time) is no sign-in; the MAC does not
 // say which browser a state was issued to. The callback
 // clears that cookie whatever happens, accepts the state only when the
 // provider sent back the cookie's own value, for the same provider and
 // within ten minutes, and remembers each redeemed state in this process until
 // it would have expired anyway, so a replayed callback is refused even when
-// its cookie is replayed with it. The return origin read back from the cookie
-// is validated again before any redirect (`createAuthRoutes`).
+// its cookie is replayed with it. The return origin and page read back from
+// the cookie are validated again before any redirect (`oauth.ts`).
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
@@ -44,6 +44,8 @@ export interface PendingSignIn {
   readonly provider: string;
   /** The validated origin to return to. */
   readonly origin: string;
+  /** The validated page on it, its path with query and hash; absent when only an origin was named. */
+  readonly returnPath?: string;
   /** When `start` issued it, in epoch milliseconds. */
   readonly issuedAt: number;
 }
@@ -90,18 +92,19 @@ export function decodePending(raw: string | undefined, key: Buffer): PendingSign
   } catch {
     return null;
   }
-  const { state, provider, origin, issuedAt } = (value ?? {}) as Partial<
+  const { state, provider, origin, returnPath, issuedAt } = (value ?? {}) as Partial<
     Record<keyof PendingSignIn, unknown>
   >;
   if (
     typeof state !== "string" ||
     typeof provider !== "string" ||
     typeof origin !== "string" ||
+    (returnPath !== undefined && typeof returnPath !== "string") ||
     typeof issuedAt !== "number"
   ) {
     return null;
   }
-  return { state, provider, origin, issuedAt };
+  return { state, provider, origin, ...(returnPath !== undefined && { returnPath }), issuedAt };
 }
 
 function sameString(left: string, right: string): boolean {

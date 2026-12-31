@@ -16,6 +16,7 @@ import {
   signInUrl,
   signOut,
   signOutEverywhere,
+  waysToSignIn,
 } from "./auth";
 
 /** A `window` with an event target, as React Native's global object is. */
@@ -199,6 +200,19 @@ describe("authProviders (finding F9.1)", () => {
     ).rejects.toThrow(
       "authProviders: https://api.example.com/api/auth/providers could not be reached",
     );
+  });
+});
+
+describe("waysToSignIn", () => {
+  it("sorts what the kit's routes serve", async () => {
+    const { url } = await harness.boot();
+    const all = await authProviders({ apiUrl: url });
+    expect(await waysToSignIn({ apiUrl: url })).toEqual({
+      all,
+      oauth: [],
+      hasDemo: true,
+      hasGuest: true,
+    });
   });
 });
 
