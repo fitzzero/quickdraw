@@ -1,0 +1,748 @@
+name: Check an app
+
+# The checks of a quickdraw app: what the template's CI does, for any app that is laid
+# out like it. An app calls it from a small workflow of its own; docs/releasing.md and
+# the quickdraw-upgrade skill have that caller. Apps call it at `@main`, so what is
+# changed here reaches all of them with the next release, and the template calls it at
+# `@dev`, so it has a change first.
+#
+#   discover            what the app has, and so which of the optional jobs run
+#   security            a scan for secrets, and the dependency audit
+#   migrate-check       schema.prisma has a migration for everything (optional)
+#   lint-and-typecheck  the app's `check:ci`, or its `check`
+#   build               the app's `build`, and its `build-storybook` if it has one
+#   images              the deploy's Docker images build and start (optional)
+#   cloudflare          the web app as Cloudflare gets it (optional)
+#   test                unit and integration tests, over `test-machines` (optional)
+#   browser-shards      browser tests, over `browser-machines` (optional)
+#   browser-tests       one check for all of those, always there under one name
+#
+# EVERY JOB ONLY READS, because nearly all of them run code of the app and of its
+# packages, on pull requests from anybody. No secret gets in here, and no checkout
+# keeps its token. Never trigger this with `pull_request_target`.
+# packages/skills/test/app-ci.test.mjs holds the file to that.
+#
+# The app is in `app`, where every script starts, and this repository's scripts are in
+# `workflow` beside it, from the commit that this file is from: so an app's formatter
+# and its tests find nothing of quickdraw's. What comes from outside reaches a shell
+# through `env` only.
+
+on:
+  workflow_call:
+    inputs:
+      base:
+        description: The branch that work goes into. A run by hand answers for what its branch adds to it
+        type: string
+        default: dev
+      release-branch:
+        description: The branch of releases. A pull request into it fails on every open advisory
+        type: string
+        default: main
+      migrations:
+        description: Check that no migration is missing (auto, true or false). auto looks for a schema.prisma
+        type: string
+        default: auto
+      images:
+        description: Build and start the Docker images (auto, true or false). auto looks for apps/api/Dockerfile
+        type: string
+        default: auto
+      cloudflare:
+        description: Try the Cloudflare Worker (auto, true or false). auto looks for the script build:cloudflare
+        type: string
+        default: auto
+      test-machines:
+        description: Over how many machines the tests are split. 0 runs none
+        type: number
+        default: 2
+      browser-machines:
+        description: Over how many machines the browser tests are split. 0 runs none
+        type: number
+        default: 6
+
+# (`github` is the caller's here. The name in front keeps the group apart from one that
+# the caller has itself, which would cancel its own run.)
+concurrency:
+  group: app-ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+    working-directory: app
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      migrations: ${{ steps.discover.outputs.migrations }}
+      database: ${{ steps.discover.outputs.database }}
+      images: ${{ steps.discover.outputs.images }}
+      web: ${{ steps.discover.outputs.web }}
+      served: ${{ steps.discover.outputs.served }}
+      cloudflare: ${{ steps.discover.outputs.cloudflare }}
+      cloudflare-unit: ${{ steps.discover.outputs.cloudflare-unit }}
+      cloudflare-browser: ${{ steps.discover.outputs.cloudflare-browser }}
+      test: ${{ steps.discover.outputs.test }}
+      test-shards: ${{ steps.discover.outputs.test-shards }}
+      browser: ${{ steps.discover.outputs.browser }}
+      browser-shards: ${{ steps.discover.outputs.browser-shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - name: Find out what the app has
+        id: discover
+        env:
+          MIGRATIONS: ${{ inputs.migrations }}
+          IMAGES: ${{ inputs.images }}
+          CLOUDFLARE: ${{ inputs.cloudflare }}
+          TEST_MACHINES: ${{ inputs.test-machines }}
+          BROWSER_MACHINES: ${{ inputs.browser-machines }}
+        run: node ../workflow/scripts/app-ci.mjs discover . | tee -a "$GITHUB_OUTPUT"
+
+  # Both checks block: the scan (verified secrets only, so almost no false positives) on
+  # every run, and the audit on a pull request. One into the release branch fails on
+  # every open advisory, any other only on those that it adds. A run by hand, or one
+  # that upgrade-app.yml started, counts as a pull request into `base`, unless it is on
+  # `base` or the release branch. A push has nothing left to answer for:
+  # app-advisories.yml looks at `base` every day.
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      AUDIT: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', inputs.base) && github.ref != format('refs/heads/{0}', inputs.release-branch)) }}
+    steps:
+      # All of the history: the scan goes through the commits of a change, and the audit
+      # needs the commit that the change began at.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          path: app
+          persist-credentials: false
+
+      # A pull request is checked out as its merge into the base, so the first parent is
+      # the base it was merged with. Unlike the tip of the base branch, it stays the
+      # right one when an old run is started again. The scan finds out by itself what a
+      # push or a pull request has. A run by hand it would send through all of the
+      # history, so that one names a commit: where the branch began, or on `base` itself
+      # the commit before.
+      - name: Find where the change begins
+        id: since
+        env:
+          BASE: ${{ inputs.base }}
+        run: |
+          audit=''
+          scan=''
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            audit="$(git rev-parse HEAD^1)"
+          elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            if ! audit="$(git merge-base "origin/$BASE" HEAD)"; then
+              echo "::error::The branch has nothing in common with '$BASE'. Set the input 'base' to the branch that work goes into."
+              exit 1
+            fi
+            scan="$audit"
+            if [ "$scan" = "$(git rev-parse HEAD)" ]; then
+              scan="$(git rev-parse --verify --quiet HEAD^1 || true)"
+            fi
+          fi
+          echo "audit=$audit" >> "$GITHUB_OUTPUT"
+          echo "scan=$scan" >> "$GITHUB_OUTPUT"
+
+      # The action by its commit and the scanner's image by its version: the action would
+      # take the latest image. Move them together.
+      - name: Scan for secrets
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          path: app
+          base: ${{ steps.since.outputs.scan }}
+          head: ${{ steps.since.outputs.scan && github.sha }}
+          version: 3.100.1
+          extra_args: --only-verified
+
+      # No install from here on: the audit reads bun.lock and package.json alone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: env.AUDIT == 'true'
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: env.AUDIT == 'true'
+        with:
+          bun-version-file: app/package.json
+
+      - name: Audit the dependencies
+        if: env.AUDIT == 'true'
+        working-directory: .
+        env:
+          ALL: ${{ github.event_name == 'pull_request' && github.base_ref == inputs.release-branch }}
+          SINCE: ${{ steps.since.outputs.audit }}
+        run: |
+          if [ "$ALL" = true ]; then
+            node workflow/packages/lint/bin/quickdraw-audit.mjs --dir app
+          else
+            node workflow/packages/lint/bin/quickdraw-audit.mjs --dir app --new-since "$SINCE"
+          fi
+
+  # Fails when schema.prisma changed without a migration for it, because the databases of
+  # the tests and of a deploy are made from the migrations.
+  migrate-check:
+    needs: discover
+    if: ${{ needs.discover.outputs.migrations == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app_test
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Create the shadow database
+        run: psql -c "CREATE DATABASE app_shadow;"
+        env:
+          PGHOST: localhost
+          PGPORT: "5432"
+          PGUSER: dev
+          PGPASSWORD: dev
+          PGDATABASE: app_test
+
+      - name: Look for a missing migration
+        working-directory: app/${{ needs.discover.outputs.database }}
+        run: |
+          bunx prisma migrate diff \
+            --from-migrations ./prisma/migrations \
+            --to-schema ./prisma/schema.prisma \
+            --exit-code
+        env:
+          DATABASE_URL: postgresql://dev:dev@localhost:5432/app_test
+          SHADOW_DATABASE_URL: postgresql://dev:dev@localhost:5432/app_shadow
+
+  # This job and `build` don't wait for `discover`. When that one fails they still run,
+  # and a skipped job would count as passed.
+  lint-and-typecheck:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # Prisma reads it to generate the client. Nothing here connects to a database.
+    env:
+      DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      # The script that people run before they push, so that the two stay the same.
+      - name: Run the app's checks
+        run: |
+          script=check
+          if jq -e '.scripts["check:ci"]' package.json > /dev/null; then script=check:ci; fi
+          bun run "$script"
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # Prisma reads it to generate the client. Nothing here connects to a database.
+    env:
+      DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - run: bun run build
+
+      - name: Build the Storybook, if the app has one
+        run: |
+          if jq -e '.scripts["build-storybook"]' package.json > /dev/null; then
+            bun run build-storybook
+          fi
+
+  # The deploy's images build from this commit. Each runs as uid 1000 with no bun inside,
+  # the API starts against a migrated database (a dependency that is missing from its
+  # image would stop it), and the web server answers.
+  images:
+    needs: discover
+    if: ${{ needs.discover.outputs.images == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app_images
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgresql://dev:dev@localhost:5432/app_images
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build the API's image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          file: app/apps/api/Dockerfile
+          target: runner
+          load: true
+          tags: app-api:ci
+          cache-from: type=gha,scope=ci-api
+          cache-to: type=gha,mode=max,scope=ci-api
+
+      - name: Build the web app's image
+        if: needs.discover.outputs.web != ''
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: app
+          file: app/${{ needs.discover.outputs.web }}/Dockerfile
+          target: runner
+          load: true
+          tags: app-web:ci
+          # They end up in the pages' code.
+          build-args: |
+            NEXT_PUBLIC_API_URL=http://localhost:4000
+            NEXT_PUBLIC_SITE_URL=https://site.example.com
+          cache-from: type=gha,scope=ci-web
+          cache-to: type=gha,mode=max,scope=ci-web
+
+      - name: Each runs as uid 1000, without bun
+        env:
+          WEB: ${{ needs.discover.outputs.web }}
+        run: |
+          for image in app-api:ci ${WEB:+app-web:ci}; do
+            test "$(docker run --rm --entrypoint id "$image" -u)" = 1000
+            docker run --rm --entrypoint sh "$image" -c '! command -v bun'
+          done
+
+      # The migrations are the checkout's, because the API's image has no Prisma CLI.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - name: Migrate the database, if the app has migrations
+        run: |
+          if jq -e '.scripts["db:migrate:deploy"]' package.json > /dev/null; then
+            bun run db:migrate:deploy
+          fi
+
+      - name: The API starts and answers /health
+        run: |
+          docker run -d --name api --network host \
+            -e PORT=4100 -e DATABASE_URL \
+            -e JWT_SECRET=ci-images-jwt-secret-of-at-least-32-chars \
+            -e CLIENT_URL=http://localhost:3000 -e API_URL=http://localhost:4100 \
+            -e ENCRYPTION_KEY="$(printf '%064d' 0)" \
+            app-api:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://localhost:4100/health; then exit 0; fi
+            sleep 1
+          done
+          docker logs api
+          exit 1
+
+      - name: The web server answers
+        if: needs.discover.outputs.web != ''
+        run: |
+          docker run -d --name web -p 3000:3000 app-web:ci
+          for _ in $(seq 1 30); do
+            if curl -fsS -o /dev/null http://localhost:3000/; then exit 0; fi
+            sleep 1
+          done
+          docker logs web
+          exit 1
+
+      # Without the site's address in the build, it would be at http://localhost:3000. The
+      # cookie is that of an app with two web apps, for whoever has chosen the other one.
+      - name: A shared link has its picture at the site's address
+        if: needs.discover.outputs.web != ''
+        run: |
+          for cookie in app= app=standard; do
+            page="$(curl -fsS -H "cookie: $cookie" http://localhost:3000/)"
+            pictures="$(grep -oE '<meta [^>]*property="og:image"[^>]*>' <<< "$page" || true)"
+            if [ -z "$pictures" ]; then
+              echo "::notice::The home page names no og:image (cookie '$cookie')"
+            elif grep -vF 'content="https://site.example.com/' <<< "$pictures"; then
+              echo "::error::This og:image is not at NEXT_PUBLIC_SITE_URL"
+              exit 1
+            fi
+          done
+
+      # Each page and every script that it loads, with the right address of the API.
+      - name: The image has every page
+        if: needs.discover.outputs.web != '' && needs.discover.outputs.served == 'true'
+        run: bun run --cwd apps/web-experimental served http://localhost:3000 http://localhost:4000
+
+  # The web app as Cloudflare gets it (apps/web-cloudflare), in the server that runs
+  # there. What only an account can show is the site's address, the token's rights and the
+  # certificate.
+  cloudflare:
+    needs: discover
+    if: ${{ needs.discover.outputs.cloudflare == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_PUBLIC_SITE_URL: https://site.example.com
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - if: needs.discover.outputs.cloudflare-unit == 'true'
+        run: bun run --cwd apps/web-cloudflare test:unit
+
+      - run: bun run build:cloudflare
+
+      # All that a deploy does before it asks Cloudflare for anything. It prints the
+      # Worker's size.
+      - name: The Worker is ready to go
+        run: bun run --cwd apps/web-cloudflare wrangler deploy --dry-run
+
+      - name: The Worker has every page
+        if: needs.discover.outputs.served == 'true'
+        run: |
+          bun run --cwd apps/web-cloudflare start &
+          timeout 60 sh -c 'until curl -fsS -o /dev/null http://localhost:3000/; do sleep 1; done'
+          bun run --cwd apps/web-experimental served http://localhost:3000 http://localhost:4000
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.discover.outputs.cloudflare-browser == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+
+      # Through the package's own script where there is one: at the root `bunx` can
+      # fetch another playwright, and the browser of another revision.
+      - name: Install Playwright's browser
+        if: needs.discover.outputs.cloudflare-browser == 'true'
+        run: |
+          if jq -e '.scripts["playwright:install"]' apps/browser-tests/package.json > /dev/null 2>&1; then
+            bun run --cwd apps/browser-tests playwright:install -- --with-deps
+          else
+            bunx playwright install --with-deps
+          fi
+
+      # Not through the root's script, which would build it again.
+      - if: needs.discover.outputs.cloudflare-browser == 'true'
+        run: bun run --cwd apps/browser-tests test:cloudflare
+
+      # Each failed test: the page as text, and a trace to step through.
+      - name: Keep what a failed test saw
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-cloudflare
+          path: |
+            app/apps/browser-tests/test-results
+            app/test-results
+          retention-days: 7
+
+  test:
+    needs: discover
+    if: ${{ needs.discover.outputs.test == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.discover.outputs.test-shards) }}
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: app_test
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      # The tests run without turbo, so what they import has to be there first.
+      - name: Generate the Prisma client and build the packages
+        env:
+          DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
+        run: |
+          if jq -e '.scripts["db:generate"]' package.json > /dev/null; then bun run db:generate; fi
+          if [ -f turbo.json ] && [ -d packages ]; then bunx turbo build --filter='./packages/*'; fi
+
+      - name: Run this machine's part of the tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+          JWT_SECRET: test-secret-for-ci
+          TEST_DATABASE_URL: postgresql://dev:dev@localhost:5432/app_test
+        run: node ../workflow/scripts/app-ci.mjs test . "$SHARD" "$SHARDS"
+
+  # The web app in a real browser, page by page. Every worker has a server and a database
+  # of its own, in memory, so there is no database service.
+  browser-shards:
+    name: browser-tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: discover
+    if: ${{ needs.discover.outputs.browser == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.discover.outputs.browser-shards) }}
+    # Prisma reads it to generate the client. Nothing here connects to a database.
+    env:
+      DATABASE_URL: postgresql://dummy:dummy@localhost:5432/dummy
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          persist-credentials: false
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: ${{ hashFiles('app/.nvmrc') != '' && 'app/.nvmrc' || 'app/package.json' }}
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: app/package.json
+
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('app/bun.lock') }}
+
+      # Through the package's own script where there is one: at the root `bunx` can
+      # fetch another playwright, and the browser of another revision.
+      - name: Install Playwright's browser
+        run: |
+          if jq -e '.scripts["playwright:install"]' apps/browser-tests/package.json > /dev/null 2>&1; then
+            bun run --cwd apps/browser-tests playwright:install -- --with-deps
+          else
+            bunx playwright install --with-deps
+          fi
+
+      - env:
+          SHARD: ${{ matrix.shard }}
+          SHARDS: ${{ strategy.job-total }}
+        run: bun run test:browser -- --shard="$SHARD/$SHARDS"
+
+      # Each failed test: the page as text, and a trace to step through.
+      - name: Keep what a failed test saw
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: browser-tests-${{ matrix.shard }}
+          path: |
+            app/apps/browser-tests/test-results
+            app/test-results
+          retention-days: 7
+
+  # One check for all of them, whose name stays the same however many machines there are,
+  # and also in an app without browser tests. Without `always()` it would be skipped after
+  # a failure, which counts as passed.
+  browser-tests:
+    needs: [discover, browser-shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Every machine passed, or the app has no browser tests
+        working-directory: .
+        env:
+          DISCOVER: ${{ needs.discover.result }}
+          BROWSER: ${{ needs.discover.outputs.browser }}
+          SHARDS: ${{ needs.browser-shards.result }}
+        run: |
+          echo "discover: $DISCOVER, browser tests: $BROWSER, machines: $SHARDS"
+          [ "$SHARDS" = success ] || { [ "$DISCOVER" = success ] && [ "$BROWSER" = false ]; }
