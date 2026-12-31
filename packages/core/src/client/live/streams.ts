@@ -294,7 +294,7 @@ function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
   }
   feed.pending = [];
   feed.renewing = isRenewal;
-  feed.release = hostLinksOf(feeds.host.connection).subscribe(feed.room, {
+  const release = hostLinksOf(feeds.host.connection).subscribe(feed.room, {
     service,
     stream,
     scope,
@@ -353,6 +353,13 @@ function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
       }
     },
   });
+  // A host in this tab has answered by now, and a listener told of it may have
+  // subscribed again, or stopped the feed: then this one's hold is over.
+  if (current()) {
+    feed.release = release;
+  } else {
+    release();
+  }
 }
 
 /**
