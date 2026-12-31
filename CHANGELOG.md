@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
-## [5.7.1] - 2026-12-31
+## [Unreleased]
 
 ### Fixed
 
@@ -15,6 +15,11 @@ places of that change in an app, or makes the edit.
   the subscribe, and the server went on sending what nobody showed until the socket
   closed. Now the client never sends that subscribe. It still sends the unsubscribe
   at once for anything it has subscribed on the current socket.
+
+## [5.7.1] - 2026-12-31
+
+### Fixed
+
 - **Collection scopes, change topic watches, and realtime stream feeds re-check an initial `FORBIDDEN` when access moved concurrently.** A subscribe to `qd:col:sub`, `qd:watch`, or `qd:stream:sub` whose first authorization check was refused while access changed or the same user's grants were replaced now re-checks up to `MAX_RECHECKS` times instead of returning a stale `FORBIDDEN`, matching entity subscription readmission. Denials with no concurrent access change, non-`FORBIDDEN` errors, and socket identity switches still fail immediately.
 - **Held live collections, entities, and streams retry automatically after a
   non-final refusal.** When a server refuses a subscription right after a reconnect
