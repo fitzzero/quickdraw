@@ -43,7 +43,7 @@ type HostedSignIn = "google" | "discord" | "github";
 type WayToSignIn = HostedSignIn | "demo" | AuthProvider;
 
 /** What every app can say of its sign-in, whatever its database is. */
-interface SignInParts<P extends Principal> {
+interface SignInParts {
   /**
    * The ways to sign in, in the order in which a page lists them.
    *
@@ -79,13 +79,6 @@ interface SignInParts<P extends Principal> {
    * Prisma schema has the table `User`.
    */
   readonly demoUsers?: () => Promise<MockOAuthUser[]>;
-  /**
-   * Somebody by their id alone, or `null`: for tools on a developer's machine.
-   * It's only asked with `ENABLE_DEV_CREDENTIALS=true`, in development and in
-   * tests. Default: anybody in the table `User`, in an app without an
-   * `onLogin` of its own, and nobody in any other. `false` is nobody.
-   */
-  readonly devCredentials?: DevCredentials<P> | false;
   /** Where a sign-in ends, in the web app. Default: `/auth/callback`. */
   readonly successPath?: string;
   /** Where one ends that failed, with `?error=`. Default: `/auth/login`. */
@@ -101,7 +94,7 @@ interface Sessions {
   readonly sessions: SessionStore;
 }
 
-interface Login {
+interface Login<P extends Principal> {
   /**
    * Who somebody is in this app: their id, or `null` to refuse them. Default:
    * their row in the table `User` of the app's Prisma schema, which their
@@ -109,10 +102,16 @@ interface Login {
    * schema lacks `User`, `Account` or a column of them. The README lists them.
    */
   readonly onLogin: AuthRoutesOptions["onLogin"];
+  /**
+   * Somebody by their id alone, or `null`: for tools on a developer's machine.
+   * It's only asked with `ENABLE_DEV_CREDENTIALS=true`, in development and in
+   * tests.
+   */
+  readonly devCredentials?: DevCredentials<P>;
 }
 
-/** Without an `onLogin` of the app's own: what somebody new starts with. */
-interface Newcomers<Db> {
+/** Without an `onLogin` of the app's own, everybody is in the table `User`. */
+interface Newcomers<P extends Principal, Db> {
   readonly onLogin?: undefined;
   /**
    * What somebody new starts with. It runs right after their first sign-in made
@@ -125,6 +124,12 @@ interface Newcomers<Db> {
    * onNewUser: ({ id }, tx) => tx.list.create({ data: { title: "My first list", ownerId: id } }),
    */
   readonly onNewUser?: (user: { readonly id: string }, tx: Db) => MaybePromise<unknown>;
+  /**
+   * Somebody by their id alone, or `null`: for tools on a developer's machine.
+   * It's only asked with `ENABLE_DEV_CREDENTIALS=true`, in development and in
+   * tests. Default: anybody in `User`. `false` is nobody.
+   */
+  readonly devCredentials?: DevCredentials<P> | false;
 }
 
 interface Grants {
@@ -157,7 +162,9 @@ type SessionsOver<D> = D extends { readonly prisma: { readonly session: SessionT
   ? Partial<Sessions>
   : Sessions;
 
-type LoginOver<D, Db> = D extends { readonly db: SignInDatabase } ? Login | Newcomers<Db> : Login;
+type LoginOver<D, P extends Principal, Db> = D extends { readonly db: SignInDatabase }
+  ? Login<P> | Newcomers<P, Db>
+  : Login<P>;
 
 type GrantsOver<D> = D extends {
   readonly prisma: { readonly user: UserTable<(typeof USER_COLUMNS)["grants"][number]> };
@@ -211,18 +218,16 @@ type LoadPrincipal<P extends Principal> = SignedIn extends P
  *   grants: (userId) => grantsOf(db, userId),
  * });
  */
-export type SignIn<T extends QuickdrawTypes = QuickdrawTypes, D = unknown> = SignInParts<
-  PrincipalOf<T>
-> &
+export type SignIn<T extends QuickdrawTypes = QuickdrawTypes, D = unknown> = SignInParts &
   SessionsOver<D> &
-  LoginOver<D, DbOf<T>> &
+  LoginOver<D, PrincipalOf<T>, DbOf<T>> &
   GrantsOver<D> &
   LoadPrincipal<PrincipalOf<T>>;
 
 /** The same of an app whose types nobody knows any more, whatever it leaves out. */
-export type GivenSignIn = SignInParts<Principal> &
-  Partial<Sessions & Grants & Login> &
-  Pick<Newcomers<unknown>, "onNewUser"> &
+export type GivenSignIn = SignInParts &
+  Partial<Sessions & Grants & Pick<Login<Principal>, "onLogin">> &
+  Omit<Newcomers<Principal, unknown>, "onLogin"> &
   LoadPrincipal<Principal>;
 
 const HOSTED: Readonly<
@@ -322,7 +327,7 @@ export function openSignIn(
       authenticate: socketAuth({
         ...keys,
         allowedOrigins,
-        ...(byIdAlone && devCredentials && { devCredentials }),
+        ...(byIdAlone && devCredentials !== undefined && { devCredentials }),
         ...(loadPrincipal !== undefined && {
           loadPrincipal: (userId: string) => loadPrincipal(userId),
         }),

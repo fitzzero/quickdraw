@@ -67,7 +67,7 @@ A board of tasks in the quickdraw template's layout: contracts in
 examples in this README compile: they are copies of
 [`packages/core/test/readme/`](https://github.com/fitzzero/quickdraw/tree/main/packages/core/test/readme),
 which the package's typecheck builds. The pieces the quick start imports
-without showing (the schemas, the auth helpers, the Prisma models) are under
+without showing (the schemas, the Prisma models) are under
 [The example app](#the-example-app).
 
 ### 1. The contract
@@ -219,15 +219,15 @@ export const taskService = qd.defineService(taskContract, {
 ### 3. The server
 
 `apps/api/src/app.ts` says what the server is: its name, its database, its
-services and how one signs in (`signIn`, under
-[The example app](#the-example-app)).
+services and how one signs in. Who somebody is, and where their sessions are,
+comes with the package, over three tables of the app's own
+([Who signs in](#who-signs-in)).
 
 <!-- example: apps/api/src/app.ts -->
 
 ```ts
 import { defineApp } from "@fitzzero/quickdraw-core/server/app";
 import * as database from "@project/db";
-import { signIn } from "./auth/signIn";
 import { qd } from "./quickdraw";
 import { labelService } from "./services/label";
 import { projectService } from "./services/project";
@@ -239,7 +239,8 @@ export const app = defineApp(qd, {
   // a test hands in another one
   database,
   services: [labelService, projectService, taskService],
-  signIn,
+  // each is offered once its two keys are set, and the demo to developers alone
+  signIn: { with: ["google", "discord", "github", "demo"] },
   // a developer's own settings: whatever is set already stays
   envFiles: [new URL("../../../.env.local", import.meta.url)],
 });
@@ -257,9 +258,9 @@ await app.start();
 ```
 
 On a developer's machine, `NODE_ENV=development`, `DATABASE_URL` and
-`ENABLE_MOCK_OAUTH=true` in `.env.local` are enough to sign in as somebody of the
-demo. Anywhere else the server doesn't start without its settings, and says which
-ones are missing. [An app in one file](#an-app-in-one-file) has all that it does.
+`ENABLE_MOCK_OAUTH=true` in `.env.local` are enough to sign in as anybody who is in
+the database. Anywhere else the server doesn't start without its settings, and says
+which ones are missing. [An app in one file](#an-app-in-one-file) has all that it does.
 
 ### 4. The client
 
@@ -363,90 +364,10 @@ export const taskSchema = z.object({
 export const cardSchema = taskSchema.omit({ notes: true });
 ```
 
-How one signs in, `apps/api/src/auth/signIn.ts`. It gets the database handed in,
-so a test signs people in with its own:
-
-<!-- example: apps/api/src/auth/signIn.ts -->
-
-```ts
-import type { SignIn } from "@fitzzero/quickdraw-core/server/app";
-import { createMemorySessionStore } from "@fitzzero/quickdraw-core/server/auth";
-import type * as database from "@project/db";
-import { qd, type AppTypes } from "../quickdraw";
-import { listSeededUsers, loadGrants, upsertUser } from "./users";
-
-/** How one signs in, over whatever database it's handed: a test's own, too. */
-export const signIn = ({ db }: typeof database): SignIn<AppTypes> => ({
-  // in the order in which a page lists them, each once its keys are set; the demo is for development
-  with: ["google", "github", "demo"],
-  // in production, a store over the database (see the auth routes kit)
-  sessions: createMemorySessionStore(),
-  // the user's id, or null to refuse
-  onLogin: (profile) => qd.run(() => upsertUser(db, profile)),
-  // what a user may do in each service
-  grants: (userId) => loadGrants(db, userId),
-  // whom the demo shows
-  demoUsers: () => listSeededUsers(db),
-});
-```
-
-and the app's own functions for that, `apps/api/src/auth/users.ts`:
-
-<!-- example: apps/api/src/auth/users.ts -->
-
-```ts
-import { QuickdrawError, type AccessLevel } from "@fitzzero/quickdraw-core";
-import { defaultServiceAccess } from "@fitzzero/quickdraw-core/server/app";
-import type { AuthProfile, MockOAuthUser } from "@fitzzero/quickdraw-core/server/auth";
-import type { AppTypes } from "../quickdraw";
-
-type Db = AppTypes["db"];
-
-/** Finds or creates the user a provider's profile signs in; `null` refuses the sign-in. */
-export async function upsertUser(db: Db, profile: AuthProfile): Promise<string | null> {
-  if (profile.email === null || !profile.emailVerified) {
-    return null;
-  }
-  const user = await db.user.upsert({
-    where: { email: profile.email },
-    create: { email: profile.email, name: profile.name ?? profile.email },
-    update: {},
-  });
-  return user.id;
-}
-
-/** What a user may do in each service: what everybody may, and over it their own `User.serviceAccess`. */
-export async function loadGrants(db: Db, userId: string): Promise<Record<string, AccessLevel>> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { serviceAccess: true } });
-  const stored: unknown = user?.serviceAccess;
-  const own = typeof stored === "object" && stored !== null ? stored : {};
-  // SERVICE_DEFAULT_ACCESS: "taskService:Read"
-  return { ...defaultServiceAccess(), ...(own as Record<string, AccessLevel>) };
-}
-
-/** The demo accounts that the sign-in for development offers. */
-export async function listSeededUsers(db: Db): Promise<MockOAuthUser[]> {
-  const users = await db.user.findMany({ where: { email: { endsWith: "@demo.test" } }, take: 20 });
-  return users.map(({ id, email, name }) => ({ id, email, name: name ?? email }));
-}
-
-/** Creates a guest from the request body `{ name }`. */
-export async function createGuestUser(db: Db, input: unknown): Promise<string> {
-  const name =
-    typeof input === "object" && input !== null ? (input as { name?: unknown }).name : undefined;
-  if (typeof name !== "string" || name.length === 0) {
-    throw new QuickdrawError("VALIDATION", "A guest needs a name");
-  }
-  const user = await db.user.create({
-    data: { name, email: `${crypto.randomUUID()}@guest.invalid` },
-  });
-  return user.id;
-}
-```
-
-The Prisma models of `@project/db` (`packages/db/prisma/schema.prisma`),
-`User.serviceAccess` among them, which `loadGrants` reads. A write to it through
-`db` changes at once what that user's open pages may do:
+The Prisma models of `@project/db` (`packages/db/prisma/schema.prisma`). The first
+three are who signs in, and [Who signs in](#who-signs-in) says what their columns are
+for. A write to `User.serviceAccess` through `db` changes at once what that user's open
+pages may do:
 
 <!-- example: ../prisma/schema.prisma#people -->
 
@@ -1654,11 +1575,10 @@ itself:
 <!-- example: apps/api/src/server.ts -->
 
 ```ts
-import { socketAuth } from "@fitzzero/quickdraw-core/server/auth";
+import { createGrantsLoader, socketAuth } from "@fitzzero/quickdraw-core/server/auth";
 import express, { type Express } from "express";
-import { db } from "@project/db";
+import { db, prisma } from "@project/db";
 import { jwtSecret, sessions } from "./auth";
-import { loadGrants } from "./auth/users";
 import { qd, type AppPrincipal } from "./quickdraw";
 import { labelService } from "./services/label";
 import { projectService } from "./services/project";
@@ -1666,13 +1586,14 @@ import { taskService } from "./services/task";
 
 // the web app's origins: CORS, and the pages that may open a socket with the session cookie
 const webOrigins = ["http://localhost:3000"];
+const services = [labelService, projectService, taskService] as const;
 
 export const app: Express = express();
 
 export const server = qd.createServer({
   // the HTTP transport is mounted on it: POST /qd/{service}/{method}
   app,
-  services: [labelService, projectService, taskService],
+  services,
   db,
   cors: { origin: webOrigins, credentials: true },
   auth: {
@@ -1683,7 +1604,11 @@ export const server = qd.createServer({
       allowedOrigins: webOrigins,
       loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
     }),
-    loadServiceAccess: (userId) => loadGrants(db, userId),
+    // what is on the user's row, over what SERVICE_DEFAULT_ACCESS gives everybody
+    loadServiceAccess: createGrantsLoader({
+      prisma,
+      serviceNames: () => services.map(({ name }) => name),
+    }),
     // a tracked write to User.serviceAccess refreshes that user's open sockets
     serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
@@ -1708,14 +1633,15 @@ revoked session stops at once:
 // What a server that is put together by hand needs of its sign-in, for the
 // README's examples of `createServer` and of the MCP registry.
 
-import { bearerAuth, createMemorySessionStore } from "@fitzzero/quickdraw-core/server/auth";
+import { bearerAuth, prismaSessions } from "@fitzzero/quickdraw-core/server/auth";
+import { prisma } from "@project/db";
 import type { AppPrincipal } from "./quickdraw";
 
 /** Signs the session JWTs: one secret for the auth routes and `socketAuth`, 32 characters or more. */
 export const jwtSecret = process.env.JWT_SECRET ?? "";
 
-/** The sessions the auth routes issue. In production, a store over the database (see the auth routes kit). */
-export const sessions = createMemorySessionStore();
+/** The sessions the auth routes issue, in the table `Session`. */
+export const sessions = prismaSessions(prisma);
 
 /**
  * The agent a bearer token signs in, or `null` for no token: checked against
@@ -2139,7 +2065,8 @@ Two more needs are met by the options above, with nothing added:
 `defineApp` from `@fitzzero/quickdraw-core/server/app` takes what a server is:
 its name, its database, its services and how one signs in. What every app would
 write by hand beside that comes with the package. The [quick start](#3-the-server)
-has the shortest one. This one says more:
+has the shortest one. This one says more (its guests are under
+[Who signs in](#who-signs-in)):
 
 <!-- example: apps/api/src/examples/app.ts#app -->
 
@@ -2153,7 +2080,15 @@ export const app = defineApp(qd, {
   name: "acme-tasks",
   database,
   services,
-  signIn,
+  // a function of the database, so that a test signs people in with its own
+  signIn: ({ prisma }) => ({
+    with: ["google", "demo", guests(prisma)],
+    // who may: `email` is one that Google has verified, or null
+    allow: ({ email }) => email?.endsWith("@example.com") ?? false,
+    // what somebody new starts with, stored together with them or not at all
+    onNewUser: ({ id }, tx) =>
+      tx.project.create({ data: { name: "My first project", ownerId: id } }),
+  }),
   // its own addresses, behind the sign-in's
   routes: (express, { keys }) => {
     express.post("/webhooks/payments", (req, res, next) => {
@@ -2196,7 +2131,8 @@ Nothing happens yet, and no setting is read, so any file may import it.
 3. It looks at all settings, says everything that is wrong with them, a line for
    each (`<what is wrong> — refusing to start`), and ends with 1.
    [The settings of an app](docs/deploying.md#the-settings-of-an-app) has them in
-   one table.
+   one table. Then it says the same way which tables and columns of the
+   [sign-in](#who-signs-in) the Prisma schema lacks.
 4. It makes the Express app: how many proxies to believe, the headers that
    protect a page (`helmet`'s), which pages may ask from another address (`cors`'),
    JSON up to 100 KB (`server: { http: { maxBodyBytes } }` says another limit),
@@ -2219,15 +2155,16 @@ Nothing happens yet, and no setting is read, so any file may import it.
    still connected, then the server, the last traces and the database, and it says 0.
    A second signal ends it at once.
 
-- **`signIn` and `routes` get the database handed in.** Take it from there and not
-  from an import, and no test can reach for the app's own.
+- **`routes` gets the database handed in,** and so does a `signIn` that is a function
+  of it. Take it from there and not from an import, and no test can reach for the app's
+  own.
 - **`signIn.with` lists the ways to sign in,** in the order in which a page shows
   them. `"google"`, `"discord"` and `"github"` have their two keys from the
-  settings, and one without them isn't offered. `"demo"` shows `demoUsers`, in
-  development and in tests only. Anything else that
-  [`createAuthRoutes`](#auth-routes-kit) takes goes in there too. An app whose
-  principal has more than `userId` and `kind` gives a `loadPrincipal`, and the
-  types ask for it.
+  settings, and one without them isn't offered. `"demo"` shows the first twenty users,
+  or `demoUsers`, and whoever clicks one is signed in as them: in development and in
+  tests only. Anything else that [`createAuthRoutes`](#auth-routes-kit) takes goes in
+  there too. An app whose principal has more than `userId` and `kind` gives a
+  `loadPrincipal`, and the types ask for it.
 - **The log is `createServerLogger()`,** unless `logger` is another one: a JSON
   line for each entry in production, with the `severity` of Google Cloud Logging,
   and one that a person can read elsewhere. It reads `LOG_LEVEL` with each line,
@@ -2292,6 +2229,134 @@ nothing. `close()` ends it, and leaves the database to the test.
 
 Several nodes behind a Valkey, a server without Express or another order of all
 this: that's `createServer`, above.
+
+### Who signs in
+
+An app whose Prisma schema has the tables `User`, `Account` and `Session` says only
+which ways to sign in it has. Somebody's first sign-in makes their row in `User`, and
+each one after it finds that row again. Their sessions are in `Session`, and what they
+may do is in `User.serviceAccess`. The tables are the app's own, in its schema and its
+migrations, with whatever else it keeps there: [the example app's](#the-example-app) can
+be copied. These columns have to be there, by these names:
+
+| Table     | Column                                    | Type                     | What is in it                                                                                              |
+| --------- | ----------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `User`    | `id`                                      | `String`, with a default |                                                                                                            |
+|           | `email`                                   | `String`, `@unique`      | An address that a provider has verified, else `<their id there>@<provider>.local`                          |
+|           | `emailVerified`                           | `Boolean`                | Whether a provider has verified it                                                                         |
+|           | `name`                                    | `String?`                | Their name at the provider. It may be `@unique`                                                            |
+|           | `image`                                   | `String?`                | Their picture there, when it's an `https:` address                                                         |
+|           | `serviceAccess`                           | `Json?`                  | What they may do: `{ "taskService": "Admin" }`                                                             |
+| `Account` | `id`                                      | `String`, with a default |                                                                                                            |
+|           | `userId`, `provider`, `providerAccountId` | `String`                 | Whose it is, and who they are at the provider. The last two need `@@unique([provider, providerAccountId])` |
+|           | `accessToken`, `refreshToken`             | `String?`                | What the provider handed out, encrypted                                                                    |
+|           | `tokenType`, `scope`                      | `String?`                | The same, as the provider says it                                                                          |
+|           | `expiresAt`                               | `Int?`                   | When the token ends, in seconds since 1970                                                                 |
+| `Session` | `id`                                      | `String`, with a default |                                                                                                            |
+|           | `userId`, `provider`                      | `String`                 | Who is signed in, and how                                                                                  |
+|           | `expiresAt`                               | `DateTime`               | When it ends                                                                                               |
+|           | `userAgent`, `ip`                         | `String?`                | From where, for a list of somebody's devices                                                               |
+
+Any other column has to have a default or to hold null, since nobody who signs in knows
+what goes into it. With a `User.createdAt`, the demo shows people in the order in which
+they came.
+
+When a table or a column is missing, TypeScript asks for the part of `signIn` that would
+need it: `sessions`, `onLogin` or `grants`. What the types can't see, such as a key that
+isn't unique, the server says as it starts:
+`User.email isn't @unique in the Prisma schema. Make it so, or give signIn onLogin of the app's own — refusing to start`.
+It reads that in the schema that the client carries, and asks the database nothing.
+
+- **An address counts once its provider has verified it.** Anybody can type in somebody
+  else's. One that isn't verified is never stored, leads to nobody, and makes nobody an
+  administrator. It takes the placeholder's place once the provider verifies it.
+- **A verified address leads to whoever has it:** the same person at a second provider,
+  or somebody who was invited, whose row has no `Account` yet. But when nobody has
+  verified the address of that row, and somebody signs in to it already, the sign-in is
+  refused (`?error=denied`, and a warning in the log). They may have typed it in to wait
+  for its owner.
+- **Never store an address that somebody typed in,** such as a guest's or a form's. A row
+  without an `Account` counts as an invitation, so the address's owner would sign in to
+  the very row that a stranger is using.
+- **A name that is taken gets a number** where `User.name` is unique: the second Alex
+  begins as `Alex#4821`. No later sign-in changes a name or a picture.
+- **A provider's tokens are encrypted** with `ENCRYPTION_KEY`, and `decrypt` from
+  `./server` reads them. Without a key they are stored as they are in development and in
+  tests, and anywhere else the server doesn't start.
+- **`ADMIN_EMAILS` makes the first administrators.** Whoever signs in with a verified
+  address of it gets Admin in every service, stored in `User.serviceAccess`. To take an
+  address out takes nothing back: change the row. Everybody else has what
+  `SERVICE_DEFAULT_ACCESS` says, and over it the grants of their own row.
+
+Beside `with`, an app can say:
+
+- `allow(profile, provider)`: who may sign in. It's asked at each sign-in, before anybody
+  is looked for or stored, and only `true` lets them in. `profile.email` is `null` unless
+  the provider has verified it. It's asked about the demo's users too, whose `provider` is
+  `"mock"`, and never about guests, who have no profile. Whoever is signed in already
+  stays so until their sessions end.
+- `onNewUser({ id }, tx)`: what somebody new starts with. It runs in the transaction that
+  makes them, so when it fails, nothing of them is stored.
+- `onRevoke(userId, sessionId)`: what else has to end when somebody signs out. It hears
+  the session's id, or `null` when it was all of them, once their pages are closed. "All of
+  them" is every row in `Session` that a user has, whatever its `provider` says: also the
+  key of an agent, when an app keeps it there.
+- `demoUsers` and `devCredentials`: whom the demo shows, and whom a socket may be by an id
+  alone (`ENABLE_DEV_CREDENTIALS`), in the place of anybody in `User`.
+
+A guest has a name and a session, and no account. `apps/api/src/auth/guests.ts`:
+
+<!-- example: apps/api/src/auth/guests.ts -->
+
+```ts
+import { QuickdrawError } from "@fitzzero/quickdraw-core";
+import { guest, withFreeName, type GuestProvider } from "@fitzzero/quickdraw-core/server/auth";
+import type { prisma as untracked } from "@project/db";
+import { z } from "zod";
+
+const asked = z.object({ name: z.string().trim().min(1).max(40) });
+
+/** A way in without an account: `POST /auth/guest` with a name. */
+export const guests = (prisma: typeof untracked): GuestProvider =>
+  guest({
+    createUser: async (input) => {
+      const { success, data } = asked.safeParse(input);
+      if (!success) {
+        throw new QuickdrawError("VALIDATION", "A guest needs a name");
+      }
+      // Alex#4821 when somebody else is Alex
+      return await withFreeName(prisma, data.name, async (name) => {
+        // never one that the guest typed in: whoever owns it would sign in to this very row
+        const email = `${crypto.randomUUID()}@guest.invalid`;
+        const { id } = await prisma.user.create({ data: { name, email }, select: { id: true } });
+        return { userId: id, name };
+      });
+    },
+  });
+```
+
+Whichever of `sessions`, `onLogin` and `grants` an app says itself is its own from then on,
+and wants no table of quickdraw's:
+
+<!-- example: apps/api/src/examples/signIn.ts#own -->
+
+```ts
+import { defaultServiceAccess, type SignIn } from "@fitzzero/quickdraw-core/server/app";
+
+/** The company's directory knows who somebody is, and what they may do. The sessions are quickdraw's. */
+export const signIn: SignIn<AppTypes, typeof database> = {
+  with: ["google"],
+  // their id, or null to refuse them; an address that isn't verified may be somebody else's
+  onLogin: async ({ email, emailVerified }) =>
+    email !== null && emailVerified ? await directory.idOf(email) : null,
+  // what everybody may (SERVICE_DEFAULT_ACCESS), and over it their own
+  grants: async (userId) => ({ ...defaultServiceAccess(), ...(await directory.grantsOf(userId)) }),
+};
+```
+
+An app with another database says all three. So does a `SignIn<AppTypes>` that doesn't
+name its database. For a server that is put together by hand, the same functions are in
+the [auth routes kit](#auth-routes-kit).
 
 ## The client
 
@@ -4809,30 +4874,35 @@ export function matchPlayersLag(host: Host<typeof arena>, self: string | undefin
 ### Auth routes kit
 
 Sign-in for Google, Discord, GitHub, a development mock and guests, as one
-Express middleware (design: section 12.6). The app supplies how a provider's
-profile becomes its user (`onLogin`, returning the user's id) and where
-sessions are stored (a `SessionStore`); `socketAuth` then authenticates the
-server's sockets and HTTP calls by those sessions:
+Express middleware (design: section 12.6). An app of `defineApp`'s has it already
+([Who signs in](#who-signs-in)). This is what stands below it, for whoever puts a
+server together by hand. The app supplies how a provider's profile becomes its
+user (`onLogin`, returning the user's id) and where sessions are stored (a
+`SessionStore`); `socketAuth` then authenticates the server's sockets and HTTP
+calls by those sessions. `upsertOAuthUser` and `prismaSessions` are both, over
+the tables of [Who signs in](#who-signs-in):
 
 <!-- example: apps/api/src/auth/routes.ts#routes -->
 
 ```ts
 import {
   createAuthRoutes,
-  createMemorySessionStore,
+  createGrantsLoader,
   discord,
   github,
   google,
-  guest,
+  listDemoUsers,
   mock,
+  prismaSessions,
   socketAuth,
+  upsertOAuthUser,
 } from "@fitzzero/quickdraw-core/server/auth";
 import { createCallLimiter } from "@fitzzero/quickdraw-core/server/express";
 
 // the web app's origins: one list for both
 const allowedOrigins = [env.CLIENT_URL];
-// in production: a store over your database (below)
-const sessions = createMemorySessionStore();
+// in the table Session: nobody watches a session, so through the untracked client
+const sessions = prismaSessions(prisma);
 
 export const app: Express = express();
 // behind a proxy, so the rate limits see the client's IP; with none, a client would pick its own
@@ -4847,14 +4917,14 @@ app.use(
       github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
-      mock({ listUsers: () => listSeededUsers(db) }),
-      guest({ createUser: (input) => createGuestUser(db, input) }),
+      mock({ listUsers: () => listDemoUsers(prisma) }),
+      guests(prisma),
     ],
     sessions,
     // 32 characters or more
     jwtSecret: env.JWT_SECRET,
-    // the user's id, or null to refuse
-    onLogin: (profile) => upsertUser(db, profile),
+    // the user's id, or null to refuse; in a unit of work, so the pages hear what it writes
+    onLogin: (profile, provider) => qd.run(() => upsertOAuthUser(db, profile, provider)),
     allowedOrigins,
     // redirect URIs: {publicUrl}/auth/{provider}/callback
     publicUrl: env.API_URL,
@@ -4877,7 +4947,12 @@ export const server = qd.createServer({
       allowedOrigins,
       loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
     }),
-    loadServiceAccess: (userId) => loadGrants(db, userId),
+    loadServiceAccess: createGrantsLoader({
+      prisma,
+      serviceNames: () => services.map(({ name }) => name),
+    }),
+    // a tracked write to it changes at once what that user's open pages may do
+    serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
   // the HTTP transport has no limit of its own
   http: { rateLimit: createCallLimiter() },
@@ -5269,56 +5344,20 @@ app.get("/api/projects/:projectId/public-task-count", maybeSignedIn, (req, res) 
 });
 ```
 
-`createMemorySessionStore()` keeps sessions in the process, for development
-and tests. In production, store them in the database. Sessions are not live
-data, so nothing needs their writes tracked: with the tracked client, the
-first session write logs one development warning about a write outside a
-unit of work, which running the store's writes inside `qd.run(...)` (or
-using the untracked client here) avoids. Expired rows let nobody in, but they stay:
-an app of `defineApp`'s calls the store's `deleteExpired` as it starts and once an
-hour, and any other does so by itself.
+`prismaSessions(prisma)` keeps sessions in the table `Session`, whose columns are under
+[Who signs in](#who-signs-in). Nobody watches a session, so it gets the untracked
+client. `createMemorySessionStore()` keeps them in the process, for development and tests.
+A store over another database is an object with `create`, `get`, `revoke` and `revokeAll`
+(`SessionStore`), and `deleteExpired` when it can. Sessions that are over let nobody in,
+but their rows stay: an app of `defineApp`'s asks for `deleteExpired` as it starts and once
+an hour, and any other does so by itself. `deleteExpiredSessions(prisma)` goes a thousand at
+a time, so no statement of it runs into the database's limit.
 
-```prisma
-model Session {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  provider  String
-  userAgent String?
-  ip        String?
-  createdAt DateTime @default(now())
-  expiresAt DateTime
-
-  @@index([userId])
-  @@index([expiresAt])
-}
-```
-
-<!-- example: apps/api/src/auth/sessions.ts#store -->
-
-```ts
-import type { SessionStore } from "@fitzzero/quickdraw-core/server/auth";
-
-/** The methods of Prisma's `db.session` delegate the store calls. */
-interface SessionTable {
-  create(args: { data: SessionMeta & { userId: string } }): Promise<AuthSession>;
-  findUnique(args: { where: { id: string } }): Promise<AuthSession | null>;
-  deleteMany(args: {
-    where: { id: string } | { userId: string } | { expiresAt: { lte: Date } };
-  }): Promise<{ count: number }>;
-}
-
-export function prismaSessions(sessions: SessionTable): SessionStore {
-  return {
-    create: (userId, meta) => sessions.create({ data: { userId, ...meta } }),
-    get: (id) => sessions.findUnique({ where: { id } }),
-    revoke: (id) => sessions.deleteMany({ where: { id } }),
-    revokeAll: (userId) => sessions.deleteMany({ where: { userId } }),
-    deleteExpired: async (now) =>
-      (await sessions.deleteMany({ where: { expiresAt: { lte: now } } })).count,
-  };
-}
-```
+The rest of a sign-in is there too: `createGrantsLoader({ prisma, serviceNames })` is what
+somebody may do (`ADMIN_EMAILS` and `SERVICE_DEFAULT_ACCESS`, then their row),
+`listDemoUsers(prisma)` whom the mock shows, `prismaDevCredentials(prisma)` a socket by a
+user's id alone, `withFreeName(prisma, name, create)` a name for a guest that nobody has,
+and `safeImageUrl(url)` a picture's address, or `null` unless it is an `https:` one.
 
 ## Testing
 
@@ -6273,27 +6312,27 @@ bunx @fitzzero/quickdraw-codemod v5 .
 
 ## Package exports
 
-| Export              | Holds                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                        |
-| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                          |
-| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                             |
-| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), session stores, `issueSession`, `liveSession`, JWT, cookie and origin helpers                                                                                   |
-| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                               |
-| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                |
-| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                       |
-| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                  |
-| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                |
-| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                            |
-| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils` |
-| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`                                                                                                                                                                                                                                  |
-| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                   |
-| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                                                                      |
-| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                           |
-| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                  |
-| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                |
-| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                 |
-| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                 |
+| Export              | Holds                                                                                                                                                                                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                                  |
+| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                                    |
+| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                                       |
+| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), people in the app's own tables (`upsertOAuthUser`, `prismaSessions`, `createGrantsLoader`, `withFreeName`), `issueSession`, `liveSession`, JWT, cookie and origin helpers |
+| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                                         |
+| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                          |
+| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                                 |
+| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                            |
+| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                          |
+| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                                      |
+| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, auth helpers, peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils`           |
+| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`, `safeImageUrl`                                                                                                                                                                                                                            |
+| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                             |
+| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                                                                                |
+| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                                     |
+| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                            |
+| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                          |
+| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                           |
+| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                           |
 
 [Clients](docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

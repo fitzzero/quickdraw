@@ -91,15 +91,13 @@ export function resolveSignIn(
   } = own;
   // An app that knows its people itself says itself whom an id alone may be
   const byId =
-    left.includes("onLogin") && prisma !== undefined
-      ? prismaDevCredentials(prisma, loadPrincipal)
-      : undefined;
+    left.includes("onLogin") && prisma !== undefined && prismaDevCredentials(prisma, loadPrincipal);
   return {
     ...own,
     sessions,
     onLogin: allow === undefined ? onLogin : onlyAllowed(allow, onLogin),
     grants,
     demoUsers,
-    devCredentials: devCredentials ?? byId,
+    devCredentials: (devCredentials ?? byId) || undefined,
   };
 }

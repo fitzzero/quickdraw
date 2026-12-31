@@ -172,7 +172,7 @@ export const app = defineApp(qd, {
   name: "acme-books",
   database,
   services,
-  signIn, // ({ db, prisma }: typeof database): SignIn<AppTypes> => ({ with, sessions, onLogin, grants, … })
+  signIn: { with: ["google", "discord", "github", "demo"] },
   routes: (express, { keys }) => {
     express.post("/webhooks/payments", takePayment);
   },
@@ -188,11 +188,22 @@ export const app = defineApp(qd, {
   handler hands its error to `next`), `problems` (a sentence for each of its
   settings that is wrong), `allowedOrigins` (a host's previews), `server` (whatever
   else `createServer` takes, such as `peers: true`), `mcp`, `logger`.
-- `signIn`, `routes` and the tools of `mcp` get the database handed in. Use that one
-  and no import, so a test never reaches for the app's own.
-- `grants` answers what a user may do in each service. Begin with
-  `defaultServiceAccess()`, or the operator's `SERVICE_DEFAULT_ACCESS` does nothing.
-  An app whose principal has more than `userId` and `kind` gives `loadPrincipal`.
+- `routes`, the tools of `mcp` and a `signIn` that is a function get the database handed
+  in. Use that one and no import, so a test never reaches for the app's own.
+- `signIn` takes the ways to sign in and no more when the Prisma schema has `User`,
+  `Account` and `Session` with the columns that the README lists ("Who signs in"). Then
+  never write by hand what comes with that: finding or making a user, a second Alex's
+  name, encrypting tokens, sessions, `ADMIN_EMAILS`, the demo's users. When TypeScript
+  asks for `sessions`, `onLogin` or `grants`, or the server names a column as it starts,
+  the schema lacks it: add it with a migration.
+- What this app wants of it goes into its own word: `onNewUser({ id }, tx)` for what
+  somebody new starts with (write through `tx`), `allow(profile, provider)` for who may
+  sign in at all, `onRevoke` for what else ends with a session, a `guest(…)` in `with`.
+  A column of the app's own in one of the three tables has a default or holds null.
+- An app that keeps people elsewhere says `sessions`, `onLogin` and `grants` itself.
+  Begin `grants` with `defaultServiceAccess()`, or the operator's
+  `SERVICE_DEFAULT_ACCESS` does nothing. An app whose principal has more than `userId`
+  and `kind` gives `loadPrincipal`.
 - Read a setting in a function and never as a module is loaded: `start` reads
   `envFiles` after that. `apiUrl()`, `jwtSecretFromEnv()`, `allowedOriginsFromEnv()`,
   `isDevelopmentEnv()` and `defaultServiceAccess()` come from the same door.
@@ -304,11 +315,19 @@ allowedOrigins)`, and checks it with `liveSession`; `auth.token` holds
 
 ## Sign-in and boot fail closed
 
-The auth routes kit signs a user in; the app's `onLogin` decides which
-`User` that is, and the app's boot decides whether it may serve at all.
-Both refuse rather than guess:
+The auth routes kit signs a user in; `onLogin` decides which `User` that
+is, and the app's boot decides whether it may serve at all. Both refuse
+rather than guess:
 
-- `onLogin(profile, provider)` links a sign-in to an existing `User` by
+- Never store an address in `User.email` that a guest typed in: give the
+  row one that nobody can own (`<random>@guest.invalid`). A `User` without
+  an `Account` counts as somebody who was invited, so whoever owns the
+  address would sign in to the very row that the guest is using.
+- `allow` decides by `profile.email`, which is `null` unless the provider
+  has verified it. Never read the address in `profile.raw` for that.
+- `defineApp` without an `onLogin` keeps the next rule by itself, and so
+  does `upsertOAuthUser`. An `onLogin(profile, provider)` of the app's own
+  links a sign-in to an existing `User` by
   email only when `profile.emailVerified === true`. An unverified profile
   gets a user of its own, keyed by `providerAccountId`, with a placeholder
   email that routes nowhere (`<providerAccountId>@<provider>.local`), and

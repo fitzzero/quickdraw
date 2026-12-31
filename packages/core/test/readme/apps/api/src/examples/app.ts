@@ -2,7 +2,7 @@
 
 import * as database from "@project/db";
 import { z } from "zod";
-import { signIn } from "../auth/signIn";
+import { guests } from "../auth/guests";
 import { qd } from "../quickdraw";
 import { projectService } from "../services/project";
 import { taskService } from "../services/task";
@@ -23,7 +23,15 @@ export const app = defineApp(qd, {
   name: "acme-tasks",
   database,
   services,
-  signIn,
+  // a function of the database, so that a test signs people in with its own
+  signIn: ({ prisma }) => ({
+    with: ["google", "demo", guests(prisma)],
+    // who may: `email` is one that Google has verified, or null
+    allow: ({ email }) => email?.endsWith("@example.com") ?? false,
+    // what somebody new starts with, stored together with them or not at all
+    onNewUser: ({ id }, tx) =>
+      tx.project.create({ data: { name: "My first project", ownerId: id } }),
+  }),
   // its own addresses, behind the sign-in's
   routes: (express, { keys }) => {
     express.post("/webhooks/payments", (req, res, next) => {

@@ -202,6 +202,8 @@ describe("a sign-in that the app leaves to quickdraw", () => {
     defineApp(over, { ...base, signIn: { with: ["google"], grants, grantsIn } });
     // @ts-expect-error -- no grants of the app's own are there
     defineApp(over, { ...base, signIn: { with: ["google"], grantsIn } });
+    // @ts-expect-error -- nobody is one by an id alone there, unless the app says so
+    defineApp(over, { ...base, signIn: { with: ["google"], onLogin, devCredentials: false } });
     // @ts-expect-error -- the app's own `onLogin` knows who is new
     defineApp(over, { ...base, signIn: { with: ["google"], onLogin, onNewUser: () => null } });
   });

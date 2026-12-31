@@ -1671,35 +1671,12 @@ model Session {
 }
 ```
 
-The store over it is four calls. Sessions are not live data, so write them
-through the untracked client (or inside `qd.run`), and delete expired rows
-now and then:
-
-<!-- example: apps/api/src/auth/sessions.ts#store -->
-
-```ts
-import type { SessionStore } from "@fitzzero/quickdraw-core/server/auth";
-
-/** The methods of Prisma's `db.session` delegate the store calls. */
-interface SessionTable {
-  create(args: { data: SessionMeta & { userId: string } }): Promise<AuthSession>;
-  findUnique(args: { where: { id: string } }): Promise<AuthSession | null>;
-  deleteMany(args: {
-    where: { id: string } | { userId: string } | { expiresAt: { lte: Date } };
-  }): Promise<{ count: number }>;
-}
-
-export function prismaSessions(sessions: SessionTable): SessionStore {
-  return {
-    create: (userId, meta) => sessions.create({ data: { userId, ...meta } }),
-    get: (id) => sessions.findUnique({ where: { id } }),
-    revoke: (id) => sessions.deleteMany({ where: { id } }),
-    revokeAll: (userId) => sessions.deleteMany({ where: { userId } }),
-    deleteExpired: async (now) =>
-      (await sessions.deleteMany({ where: { expiresAt: { lte: now } } })).count,
-  };
-}
-```
+The store over it comes with the package: `prismaSessions(prisma)`, with the untracked
+client, since nobody watches a session. It calls the columns by the names that they
+have in the schema (`userId`), whatever they are called in the database. Sessions that
+are over let nobody in, but their rows stay: call `deleteExpiredSessions(prisma)` now and
+then. (An app of `defineApp`'s does so by itself. For an app with Prisma that's the
+shorter way for all of this section: the README's "Who signs in".)
 
 **2. The routes.** Under `basePath` (default `/auth`), with the web app's
 links and calls changed to match. Every POST needs
@@ -1748,9 +1725,12 @@ after `signOut()`, reconnect the provider's connection
 exchange (find the user by the provider account, link one by a verified
 email, create one, store the provider's tokens) moves into
 `onLogin(profile, provider)`, which returns the user's id, or `null` to
-refuse. `profile` carries `providerAccountId`, `email`, `emailVerified`,
-`name`, `image`, the provider's `tokens` and its `raw` answer. Link an
-existing user by email only when `emailVerified` is true.
+refuse. `upsertOAuthUser` does all of it over the tables `User` and `Account`,
+whose columns the README lists under "Who signs in": give `User` an
+`emailVerified Boolean @default(false)`. An app that keeps people in other
+tables writes its own. `profile` carries `providerAccountId`, `email`,
+`emailVerified`, `name`, `image`, the provider's `tokens` and its `raw`
+answer. Link an existing user by email only when `emailVerified` is true.
 
 **4. Wire it.** One `{ sessions, jwtSecret }` serves the routes, `socketAuth`
 and the app's own REST routes. A provider without credentials in an
@@ -1758,8 +1738,8 @@ environment (development without a Google app) is left out in place with
 `google.optional(...)` (`discord.optional` and `github.optional` too; the
 kit's providers are `google`, `discord` and `github`). 4.x's development
 sign-in by a user id in the handshake becomes
-`socketAuth({ devCredentials })`, which runs only when `NODE_ENV` is
-`development` or `test`. `createRequireAuth({ getSession })` on REST routes
+`socketAuth({ devCredentials })` with `prismaDevCredentials`, which runs only
+when `NODE_ENV` is `development` or `test`. `createRequireAuth({ getSession })` on REST routes
 becomes `requireSession(keys)`, which verifies the JWT once; the route reads
 the user with `sessionOf(req)` instead of `req.userId` (Express's `Request`
 type has no such member), and calls the services as `sessionOf(req).principal`
@@ -1783,24 +1763,24 @@ default): trusting a proxy that is not there lets a client pick its own
 ```ts
 import {
   createAuthRoutes,
+  createGrantsLoader,
   discord,
   google,
+  listDemoUsers,
   mock,
+  prismaDevCredentials,
+  prismaSessions,
   requireSession,
   sessionOf,
   socketAuth,
+  upsertOAuthUser,
   type SessionKeys,
 } from "@fitzzero/quickdraw-core/server/auth";
 
-// `sessions`: a SessionStore over the Session table, `prismaSessions(db.session)`
-const keys: SessionKeys = { sessions, jwtSecret: env.JWT_SECRET };
+const services = [projectService, taskService];
+const keys: SessionKeys = { sessions: prismaSessions(prisma), jwtSecret: env.JWT_SECRET };
 const allowedOrigins = [env.CLIENT_URL];
-
-/** A development handshake's user (`auth: { userId }`): the Godot editor, load-test bots. */
-async function devUser(userId: string): Promise<AppPrincipal | null> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { id: true } });
-  return user === null ? null : { userId: user.id, kind: "user" };
-}
+const loadPrincipal = (userId: string): AppPrincipal => ({ userId, kind: "user" });
 
 export const app: Express = express();
 // behind a proxy, so the rate limits see the client's IP; with none, a client would pick its own
@@ -1815,10 +1795,10 @@ app.use(
         clientId: env.DISCORD_CLIENT_ID,
         clientSecret: env.DISCORD_CLIENT_SECRET,
       }),
-      mock({ listUsers: () => listSeededUsers(db) }),
+      mock({ listUsers: () => listDemoUsers(prisma) }),
     ],
-    // 4.x's callback tail: find or create the user (and its account row); null refuses
-    onLogin: (profile) => upsertUser(db, profile),
+    // 4.x's callback tail: find or create the user and its account row; null refuses
+    onLogin: (profile, provider) => qd.run(() => upsertOAuthUser(db, profile, provider)),
     allowedOrigins,
     publicUrl: env.API_URL,
     // the web app's pages: /auth/callback signed in, /auth/login?error=state|denied|failed
@@ -1838,17 +1818,24 @@ app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, re
 
 export const server = qd.createServer({
   app,
-  services: [projectService, taskService],
+  services,
   db,
   auth: {
     authenticate: socketAuth({
       ...keys,
       allowedOrigins,
-      loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
+      loadPrincipal,
+      // a handshake with a user's id (`auth: { userId }`): the Godot editor, load-test bots;
       // only when NODE_ENV is development or test: socketAuth refuses it otherwise
-      devCredentials: env.ENABLE_DEV_CREDENTIALS === "true" ? devUser : undefined,
+      devCredentials:
+        env.ENABLE_DEV_CREDENTIALS === "true"
+          ? prismaDevCredentials(prisma, loadPrincipal)
+          : undefined,
     }),
-    loadServiceAccess: (userId) => loadGrants(db, userId),
+    loadServiceAccess: createGrantsLoader({
+      prisma,
+      serviceNames: () => services.map(({ name }) => name),
+    }),
     serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
 });
@@ -1880,7 +1867,9 @@ app.post("/auth/discord/activity", express.json(), (req, res) => {
       res.status(422).json({ error: "VALIDATION", message: "Send the Activity's code" });
       return;
     }
-    const userId = await upsertUser(db, await activityProfile(code));
+    const profile = await activityProfile(code);
+    // "discord", as at the provider's own sign-in: the same person has the same account there
+    const userId = await qd.run(() => upsertOAuthUser(db, profile, "discord"));
     if (userId === null) {
       res.status(401).json({ error: "UNAUTHENTICATED", message: "Sign-in refused" });
       return;

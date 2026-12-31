@@ -527,7 +527,7 @@ describe("onRevoke", () => {
 
 describe("a socket that names its user by an id alone", () => {
   /** Who that socket is, or `"refused"`. */
-  async function whoIs(userId: string, signIn: Partial<SignIn<Types>> = {}): Promise<unknown> {
+  async function whoIs(userId: string, signIn: object = {}): Promise<unknown> {
     const { url } = await served({ with: ["google"], ...signIn } as Definition["signIn"]);
     const socket = await connect(url, { userId }).catch(() => undefined);
     const question = { id: 1, s: "aboutService", m: "me", i: {} };

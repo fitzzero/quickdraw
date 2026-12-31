@@ -1,6 +1,5 @@
 import { defineApp } from "@fitzzero/quickdraw-core/server/app";
 import * as database from "@project/db";
-import { signIn } from "./auth/signIn";
 import { qd } from "./quickdraw";
 import { labelService } from "./services/label";
 import { projectService } from "./services/project";
@@ -12,7 +11,8 @@ export const app = defineApp(qd, {
   // a test hands in another one
   database,
   services: [labelService, projectService, taskService],
-  signIn,
+  // each is offered once its two keys are set, and the demo to developers alone
+  signIn: { with: ["google", "discord", "github", "demo"] },
   // a developer's own settings: whatever is set already stays
   envFiles: [new URL("../../../.env.local", import.meta.url)],
 });

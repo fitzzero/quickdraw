@@ -1,11 +1,11 @@
 // The README's auth routes kit example.
 
-import { db } from "@project/db";
+import { db, prisma } from "@project/db";
 import express, { type Express } from "express";
 import { qd, type AppPrincipal } from "../quickdraw";
 import { projectService } from "../services/project";
 import { taskService } from "../services/task";
-import { createGuestUser, listSeededUsers, loadGrants, upsertUser } from "./users";
+import { guests } from "./guests";
 
 /** The app's settings, read once at startup. */
 function setting(name: string): string {
@@ -35,20 +35,22 @@ const services = [projectService, taskService];
 // #region routes
 import {
   createAuthRoutes,
-  createMemorySessionStore,
+  createGrantsLoader,
   discord,
   github,
   google,
-  guest,
+  listDemoUsers,
   mock,
+  prismaSessions,
   socketAuth,
+  upsertOAuthUser,
 } from "@fitzzero/quickdraw-core/server/auth";
 import { createCallLimiter } from "@fitzzero/quickdraw-core/server/express";
 
 // the web app's origins: one list for both
 const allowedOrigins = [env.CLIENT_URL];
-// in production: a store over your database (below)
-const sessions = createMemorySessionStore();
+// in the table Session: nobody watches a session, so through the untracked client
+const sessions = prismaSessions(prisma);
 
 export const app: Express = express();
 // behind a proxy, so the rate limits see the client's IP; with none, a client would pick its own
@@ -63,14 +65,14 @@ app.use(
       github.optional({ clientId: env.GITHUB_CLIENT_ID, clientSecret: env.GITHUB_CLIENT_SECRET }),
       discord({ clientId: env.DISCORD_CLIENT_ID, clientSecret: env.DISCORD_CLIENT_SECRET }),
       // served only while isMockOAuthEnabled()
-      mock({ listUsers: () => listSeededUsers(db) }),
-      guest({ createUser: (input) => createGuestUser(db, input) }),
+      mock({ listUsers: () => listDemoUsers(prisma) }),
+      guests(prisma),
     ],
     sessions,
     // 32 characters or more
     jwtSecret: env.JWT_SECRET,
-    // the user's id, or null to refuse
-    onLogin: (profile) => upsertUser(db, profile),
+    // the user's id, or null to refuse; in a unit of work, so the pages hear what it writes
+    onLogin: (profile, provider) => qd.run(() => upsertOAuthUser(db, profile, provider)),
     allowedOrigins,
     // redirect URIs: {publicUrl}/auth/{provider}/callback
     publicUrl: env.API_URL,
@@ -93,7 +95,12 @@ export const server = qd.createServer({
       allowedOrigins,
       loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
     }),
-    loadServiceAccess: (userId) => loadGrants(db, userId),
+    loadServiceAccess: createGrantsLoader({
+      prisma,
+      serviceNames: () => services.map(({ name }) => name),
+    }),
+    // a tracked write to it changes at once what that user's open pages may do
+    serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
   // the HTTP transport has no limit of its own
   http: { rateLimit: createCallLimiter() },
