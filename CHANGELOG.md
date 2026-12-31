@@ -53,6 +53,10 @@ places of that change in an app, or makes the edit.
 - **`whoIsHere` tells its listeners what happened in order.** When one of them closed or
   opened the connection as it was told, those after it heard the newer state first and the
   older one last. Now they hear only the newer one.
+- **`app-ci.yml` starts the API of an app that has only hosted sign-ins.** Its `images` job
+  gave the API no keys for Google, Discord or GitHub, so a `defineApp` server with no other
+  way to sign in, `guest` for example, refused to start and the job failed. Now the job gives
+  it made-up keys for all three.
 
 ## [5.10.0] - 2026-12-31
 
