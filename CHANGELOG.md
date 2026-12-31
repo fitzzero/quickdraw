@@ -6,6 +6,12 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **What `holdQuery` returns has `setData`** (below). An object that an app writes out as a
+  `QueryHolding`, a test's stand-in for example, doesn't compile without it. (note:
+  query-holding-set-data)
+
 ### Added
 
 - **A page without React searches while somebody types.**

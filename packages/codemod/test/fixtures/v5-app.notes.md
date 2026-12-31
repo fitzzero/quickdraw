@@ -139,6 +139,12 @@ Add what is missing, or it doesn't compile. A test does best without such an obj
 
 - [ ] `apps/web/test/status.ts:4` a `QuickdrawStatus` without `live`
 
+### What `holdQuery` returns, a `QueryHolding`, has `setData` (`query-holding-set-data`, 5.1.6)
+
+Add `setData: () => undefined` to the object, or it doesn't compile. A stand-in whose answers a test changes can show what it's given instead. An object that doesn't name the type, such as a mock's `mockReturnValue({ current, ... })`, isn't listed here.
+
+- [ ] `apps/web/test/held.ts:4` a `QueryHolding` without `setData`
+
 ### A hook that returns a Prisma query runs it (`hook-returns-query`, 5.1.6)
 
 If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.
