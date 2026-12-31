@@ -199,6 +199,28 @@ async function recheckAccess(attempt: Attempt): Promise<void> {
   }
 }
 
+/** Authorizes the scope initially, re-checking up to `MAX_RECHECKS` times if a denial overlapped an access change. */
+async function authorizeInitial(attempt: Attempt): Promise<readonly string[]> {
+  let anchors = await anchorsOf(attempt, attempt.principal);
+  while (anchors === undefined && attempt.rounds < MAX_RECHECKS && accessMoved(attempt)) {
+    attempt.rounds += 1;
+    attempt.checkedAt = attempt.hub.subscriptions.accessChanges;
+    const now = attempt.socket.data.principal;
+    if (now === null || now.userId !== attempt.principal.userId) {
+      throw forbidden();
+    }
+    attempt.resolvedWith = now;
+    anchors = await anchorsOf(attempt, now);
+  }
+  if (anchors === undefined) {
+    throw forbidden();
+  }
+  if (attempt.rounds > 0) {
+    attempt.moving = true;
+  }
+  return anchors;
+}
+
 /** Authorizes again while access keeps changing, at most `MAX_RECHECKS` times in one subscribe. */
 async function settleAccess(attempt: Attempt): Promise<void> {
   for (; attempt.rounds < MAX_RECHECKS && accessMoved(attempt); attempt.rounds += 1) {
@@ -394,11 +416,7 @@ export async function subscribeScope(
     moving: false,
   };
   try {
-    const anchors = await anchorsOf(attempt, principal);
-    if (anchors === undefined) {
-      throw forbidden();
-    }
-    attempt.anchors = anchors;
+    attempt.anchors = await authorizeInitial(attempt);
     if (request.cursor !== undefined) {
       return await furtherPage(attempt);
     }

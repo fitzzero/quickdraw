@@ -25,7 +25,7 @@ import { SERVER_EVENTS, topicRoom } from "../contract/names";
 import { QuickdrawError } from "../protocol/errors";
 import { authorizeWatch, type WatchTarget } from "./collections/access";
 import type { CollectionHub } from "./collections/bind";
-import { enterSettled, raceMoved, raceStart, settleJoin, type RaceStart } from "./emit/race";
+import { authorizeRace, enterSettled, raceMoved, settleJoin, type RaceStart } from "./emit/race";
 import { recheck, settleAll, type RevocationHook } from "./emit/revocation";
 import { describeError } from "./pipeline/metrics";
 import { currentRev } from "./rev";
@@ -107,6 +107,7 @@ async function rewatch(
 interface Held {
   readonly own: TopicWatch;
   readonly start: RaceStart;
+  readonly rounds: number;
   readonly withdrawn: () => boolean;
 }
 
@@ -118,19 +119,26 @@ async function settleWatch(
   held: Held,
 ): Promise<TopicWatch | undefined> {
   const room = topicRoom(held.own.s, held.own.topic);
-  return await settleJoin(hub, socket, held.start, held.own, {
-    current: () => index.get(socket, room),
-    withdrawn: held.withdrawn,
-    authorize: async (watch) => await anchorsNow(hub, socket, watch),
-    reanchor: (watch, anchors) => {
-      const next = { ...watch, anchors };
-      index.watch(socket, next);
-      return next;
+  return await settleJoin(
+    hub,
+    socket,
+    held.start,
+    held.own,
+    {
+      current: () => index.get(socket, room),
+      withdrawn: held.withdrawn,
+      authorize: async (watch) => await anchorsNow(hub, socket, watch),
+      reanchor: (watch, anchors) => {
+        const next = { ...watch, anchors };
+        index.watch(socket, next);
+        return next;
+      },
+      leave: () => {
+        index.leave(socket, room);
+      },
     },
-    leave: () => {
-      index.leave(socket, room);
-    },
-  });
+    held.rounds,
+  );
 }
 
 /**
@@ -150,8 +158,11 @@ export async function joinWatch(
   index.checkRoom(socket, room);
   const withdrawn = (): boolean => !socket.connected || index.unwatches(socket, room) !== unwatches;
   // What the watch settles against, noted before it is authorized.
-  const start = raceStart(hub, socket);
-  const anchors = await authorizeWatch(hub, start.principal, target);
+  const {
+    start,
+    value: anchors,
+    rounds,
+  } = await authorizeRace(hub, socket, async (s) => await authorizeWatch(hub, s.principal, target));
   if (withdrawn()) {
     return;
   }
@@ -160,7 +171,7 @@ export async function joinWatch(
   const own = { ...watch, anchors };
   index.hold(socket, own);
   const settled = raceMoved(hub, socket, start)
-    ? await settleWatch(hub, index, socket, { own, start, withdrawn })
+    ? await settleWatch(hub, index, socket, { own, start, rounds, withdrawn })
     : own;
   if (settled !== undefined) {
     enterSettled(() => index.join(socket, room), withdrawn);

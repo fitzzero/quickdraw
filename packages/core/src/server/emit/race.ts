@@ -84,6 +84,41 @@ function sameAnchors(a: readonly string[] = [], b: readonly string[] = []): bool
 }
 
 /**
+ * Authorizes a subscribe, and re-checks up to `MAX_RECHECKS` times when an
+ * initial `FORBIDDEN` overlapped an access change or a replaced principal
+ * for the same user. Another identity (or none), any non-`FORBIDDEN` error,
+ * or a `FORBIDDEN` with no concurrent access change is rethrown at once.
+ */
+export async function authorizeRace<T>(
+  hub: AccessChanges,
+  socket: QuickdrawServerSocket,
+  authorize: (start: RaceStart) => Promise<T>,
+): Promise<{ readonly start: RaceStart; readonly value: T; readonly rounds: number }> {
+  let start = raceStart(hub, socket);
+  const userId = start.principal?.userId ?? null;
+  let rounds = 0;
+  for (;;) {
+    try {
+      return { start, value: await authorize(start), rounds };
+    } catch (error) {
+      if (
+        !(error instanceof QuickdrawError) ||
+        error.code !== "FORBIDDEN" ||
+        rounds >= MAX_RECHECKS ||
+        !raceMoved(hub, socket, start)
+      ) {
+        throw error;
+      }
+      rounds += 1;
+      start = raceStart(hub, socket);
+      if ((start.principal?.userId ?? null) !== userId) {
+        throw error;
+      }
+    }
+  }
+}
+
+/**
  * Settles a subscribe recorded as `own` (the module header). Resolves with
  * the record the socket holds once access stood still, `own` or a newer
  * one, or `undefined` when the client unsubscribed or the socket went.
@@ -96,12 +131,17 @@ export async function settleJoin<R extends { readonly anchors?: readonly string[
   start: RaceStart,
   own: R,
   joined: JoinedRecord<R>,
+  initialRounds = 0,
 ): Promise<R | undefined> {
   const userId = start.principal?.userId ?? null;
   let checked = start;
   let record = own;
-  let moving = false;
-  for (let round = 0; round < MAX_RECHECKS && raceMoved(hub, socket, checked); round += 1) {
+  let moving = initialRounds > 0;
+  for (
+    let round = initialRounds;
+    round < MAX_RECHECKS && raceMoved(hub, socket, checked);
+    round += 1
+  ) {
     checked = raceStart(hub, socket);
     const same = (checked.principal?.userId ?? null) === userId;
     const anchors = same ? await joined.authorize(record) : undefined;
