@@ -205,6 +205,10 @@ app keeps two small files, and a fix to the checks reaches it with the next rele
          release-branch: main
    ```
 
+   Look for a script `test:ci` in the app's root `package.json` before you switch. The
+   workflow runs that script in place of all other tests, on every machine, with
+   `--shard=<machine>/<machines>`. Rename one that was made for something else.
+
    Keep a job that only this app has, a deployment for example, in the same file beside
    `ci`. `needs: ci` makes it wait for all of the checks.
 
@@ -271,8 +275,13 @@ What can be set under `with` in `ci.yml`:
 `base: main` and `release-branch: ""` in `ci.yml`.
 
 - **It runs the app's own scripts**: `check:ci`, or `check` without it, `build`,
-  `build-storybook`, `db:generate`, and the script `test` of every workspace. Tests of
-  `apps/api` are split by file, with `test:unit` and `vitest.int.config.ts`.
+  `build-storybook`, `db:generate`, and the script `test` of every workspace, each on
+  one machine. What it runs of `apps/api` depends on that folder's scripts:
+  - With `test:unit`, that script and the integration tests (`src/**/*.int.test.ts`, with
+    `vitest.int.config.ts`) are split over all machines, and `test` doesn't run.
+  - With `test` and no `test:unit`, `test` runs whole on one machine. It has to run the
+    integration tests too, and a notice says so when there are any.
+  - With neither, only the integration tests run, split over all machines.
 - **A root script `test:ci` replaces that split.** It runs alone, on every machine, and
   gets `--shard=<machine>/<machines>`.
 - **It gives no secret to a job.** A check that needs one stays in the app's own file.

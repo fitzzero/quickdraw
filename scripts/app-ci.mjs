@@ -43,27 +43,37 @@ function workspaces(app) {
 }
 
 /**
- * The parts of the app's tests. The API's split over all machines, `unit` and
- * `integration` apart. Of every other workspace the script `test` runs on one
- * machine. An app that wants something else has a `test:ci` in its root
- * package.json, which gets `--shard=<machine>/<machines>` and is all that runs.
+ * The parts of the app's tests. Of every workspace the script `test` runs on one
+ * machine. The API's tests split over all machines instead, `unit` and `integration`
+ * apart, when it has a `test:unit`. With `test` alone nothing says which tests that
+ * script runs, so it runs whole, and `unsplit` says that there are integration files it
+ * has to run too. With neither script the integration files are split. An app that wants
+ * something else has a `test:ci` in its root package.json, which gets
+ * `--shard=<machine>/<machines>` and is all that runs.
  */
 export function testsOf(app) {
   if (scriptsOf(app, ".")["test:ci"]) {
-    return { own: true, unit: false, integration: [], whole: [] };
+    return { own: true, unit: false, integration: [], unsplit: false, whole: [] };
   }
   const api = "apps/api";
-  const unit = Boolean(scriptsOf(app, api)["test:unit"]);
-  const integration = existsSync(join(app, api, "vitest.int.config.ts"))
+  const scripts = scriptsOf(app, api);
+  const unit = Boolean(scripts["test:unit"]);
+  const files = existsSync(join(app, api, "vitest.int.config.ts"))
     ? globSync("src/**/*.int.test.ts", { cwd: join(app, api) })
         .map((file) => file.split(sep).join("/"))
         .toSorted()
     : [];
-  const split = unit || integration.length > 0;
+  const split = unit || !scripts.test;
   const whole = workspaces(app).filter(
     (folder) => !(split && folder === api) && scriptsOf(app, folder).test,
   );
-  return { own: false, unit, integration, whole };
+  return {
+    own: false,
+    unit,
+    integration: split ? files : [],
+    unsplit: !split && files.length > 0,
+    whole,
+  };
 }
 
 /** Whether to run an optional job. `needed` is what the app has to have for it. */
@@ -182,6 +192,14 @@ function main([command, app, machine, count]) {
   }
   if (command === "test" && Number(machine) > 0 && Number(count) >= Number(machine)) {
     const steps = plan(app, Number(machine), Number(count));
+    // Once, and not in `discover`, whose stdout goes into $GITHUB_OUTPUT.
+    if (Number(machine) === 1 && testsOf(app).unsplit) {
+      process.stdout.write(
+        "::notice::apps/api has no script test:unit, so its script test runs whole on one " +
+          "machine and has to run the integration tests (vitest.int.config.ts) too. " +
+          "Add a test:unit to split both over all machines.\n",
+      );
+    }
     if (steps.length === 0) {
       process.stdout.write("Fewer tests than machines: nothing is left for this one.\n");
     }
