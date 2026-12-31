@@ -129,8 +129,6 @@ interface Feed {
   readonly maxes: Map<object, number>;
   /** Items that arrived while a subscribe was unanswered; `undefined` otherwise. */
   pending: unknown[] | undefined;
-  /** True once a subscribe was sent: the server may hold the socket in the feed's room. */
-  sent: boolean;
   /** Raised by every subscribe and by `forget`, so an older answer is ignored. */
   attempt: number;
   /** Consecutive non-final refusals since the last good seed, revocation, connect, or user switch. */
@@ -346,16 +344,14 @@ function subscribe(feeds: Feeds, feed: Feed): void {
         subscribe(feeds, feed);
       }, outcome.delayMs);
     } else {
-      // Offline: the next connect, or the hello, subscribes again.
+      // Offline: the next connect, or the hello, subscribes again. (A feed let go of returned above.)
       feed.pending = undefined;
     }
   });
-  feed.sent ||= host.connection.getState().hello !== null && host.connection.socket.connected;
 }
 
 /** The feed's last holder let go a tick ago: unsubscribe, unless it was never sent. */
 function closeFeed(feeds: Feeds, feed: Feed): void {
-  const { socket } = feeds.host.connection;
   clearTimeout(feed.retry);
   feed.retry = undefined;
   feed.refusalAttempt = 0;
@@ -366,9 +362,7 @@ function closeFeed(feeds: Feeds, feed: Feed): void {
     setState(feeds, feed, PENDING_STREAM);
     return;
   }
-  if (feed.sent && socket.connected) {
-    socket.emit(CLIENT_EVENTS.streamUnsub, feed.frame);
-  }
+  feeds.host.connection.subscriptionLane.leave(CLIENT_EVENTS.streamUnsub, feed.frame);
   setState(feeds, feed, PENDING_STREAM);
 }
 
@@ -384,7 +378,6 @@ function openFeed(target: StreamTarget, scope: string | undefined, key: string):
     state: PENDING_STREAM,
     maxes: new Map(),
     pending: undefined,
-    sent: false,
     attempt: 0,
     refusalAttempt: 0,
     retry: undefined,
@@ -445,7 +438,6 @@ function revoked(feeds: Feeds, key: string): void {
   feed.refusalAttempt = 0;
   feed.attempt += 1;
   feed.pending = undefined;
-  feed.sent = false;
   const error = new QuickdrawError("FORBIDDEN", "Access to the stream was revoked");
   setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
 }

@@ -28,7 +28,12 @@ import {
 export { isFinalSubscriptionRefusal, refusalRetryDelayMs };
 import type { QuickdrawConnection } from "../connection";
 import type { CollectionQueryKey, EntityQueryKey } from "../keys";
-import { subscriptionLimits, type SubscriptionEvent, type SubscriptionLimits } from "../lane";
+import {
+  isLetGo,
+  subscriptionLimits,
+  type SubscriptionEvent,
+  type SubscriptionLimits,
+} from "../lane";
 
 /** The key of an entry of the live data: a row's (`entityKey`) or a collection scope's (`collectionKey`). */
 export type LiveKey = EntityQueryKey | CollectionQueryKey;
@@ -99,8 +104,12 @@ export function limitsOf(host: LiveHost): SubscriptionLimits {
 
 /** How a subscription event ended. */
 export type Outcome =
-  /** The server answered `{ ok: true, ... }`. */
-  | { readonly kind: "ok"; readonly reply: Readonly<Record<string, unknown>> }
+  /** The server answered `{ ok: true, ... }` to `frame`, the frame as it was sent (`LaneCallback`). */
+  | {
+      readonly kind: "ok";
+      readonly reply: Readonly<Record<string, unknown>>;
+      readonly frame: object;
+    }
   /** The server refused it, for a reason other than its lane being full. */
   | { readonly kind: "refused"; readonly error: QuickdrawError }
   /**
@@ -110,16 +119,21 @@ export type Outcome =
    */
   | { readonly kind: "retry"; readonly delayMs: number }
   /** The socket is down, or its hello has not arrived: send it again once it has. */
-  | { readonly kind: "offline" };
+  | { readonly kind: "offline" }
+  /** It was let go of before it was sent (`SubscriptionLane.leave`): nothing is left to do. */
+  | { readonly kind: "left" };
 
-function outcomeOf(host: LiveHost, error: Error | null, reply: unknown): Outcome {
+function outcomeOf(host: LiveHost, error: Error | null, reply: unknown, frame: object): Outcome {
+  if (isLetGo(error)) {
+    return { kind: "left" };
+  }
   if (error !== null) {
     return host.connection.socket.connected
       ? { kind: "retry", delayMs: DEFAULT_BACKOFF_MS }
       : { kind: "offline" };
   }
   if (isRecord(reply) && reply.ok === true) {
-    return { kind: "ok", reply };
+    return { kind: "ok", reply, frame };
   }
   const failure = fromWire(isRecord(reply) ? reply.e : undefined);
   if (failure.code === "RATE_LIMITED") {
@@ -147,8 +161,8 @@ export function request(
     done({ kind: "offline" });
     return;
   }
-  host.connection.subscriptionLane.send(event, frame, (error, reply) => {
-    done(outcomeOf(host, error, reply));
+  host.connection.subscriptionLane.send(event, frame, (error, reply, sent) => {
+    done(outcomeOf(host, error, reply, sent));
   });
 }
 

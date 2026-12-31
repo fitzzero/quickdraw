@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **A page that lets go of something it has only just asked for leaves no
+  subscription behind.** With more subscriptions than the server takes at once, or
+  while it backs off after `RATE_LIMITED`, the client keeps the others waiting. When
+  the page let go of a waiting row, scope, topic or stream, its unsubscribe passed
+  the subscribe, and the server went on sending what nobody showed until the socket
+  closed. Now the client never sends that subscribe. It still sends the unsubscribe
+  at once for anything it has subscribed on the current socket.
+
 ## [5.7.1] - 2026-12-31
 
 ### Fixed
