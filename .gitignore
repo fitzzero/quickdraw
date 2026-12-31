@@ -36,6 +36,9 @@ coverage/
 .claude/worktrees/
 .claude/plans/
 
+# Conveyor pod cache
+/.conveyor/
+
 # OS
 .DS_Store
 Thumbs.db
