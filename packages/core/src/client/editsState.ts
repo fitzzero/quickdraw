@@ -25,6 +25,8 @@ export interface EditsWorld {
   show(id: string, fields: Fields): () => void;
   /** The line that is there now, another object for each hello, or `undefined`. */
   line(): object | undefined;
+  /** True while whoever was here is signed out, and nobody else has come: what they change is still theirs. */
+  isSignedOut(): boolean;
   /** True while the server has asked for a break. */
   isResting(): boolean;
   /** Whoever is here now, for `isTheirs`. */

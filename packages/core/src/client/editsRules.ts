@@ -21,7 +21,8 @@
 // - What never left waits for the next line, and so does a change whose answer got lost. A new row whose answer got lost
 //   doesn't, since the server may have it: whoever sent it decides.
 // - A change belongs to whoever made it (`EditsWorld.sign`): nobody else sees it, and it's never sent as somebody else. While
-//   nobody knows who is here, after new credentials, all of it waits aside (`sortOut`).
+//   nobody knows who is here, after new credentials, all of it waits aside (`sortOut`). Whoever is only signed out goes on
+//   typing, and it goes once they are back.
 // - What the server refuses after the page has gone is there when the page comes back, with the server's words.
 // - Everybody who listens hears of it before the input's own function returns. A drawn field shows what its page knows, so a
 //   letter that comes a microtask later would be taken away again.
@@ -519,7 +520,7 @@ function moved(state: EditsState): void {
 
 /**
  * The page has gone. What is typed and right is asked for, a form keeps what "Save" was pressed for, and the rest goes. But an
- * app may have taken its page away because nobody knows who is here, and that drops nothing of theirs.
+ * app may have taken its page away because nobody knows who is here, or to have them sign in, and that drops nothing of theirs.
  */
 export function leaveAll(state: EditsState): void {
   sortOut(state);
@@ -531,7 +532,7 @@ export function leaveAll(state: EditsState): void {
   state.aside = aside?.rows.size === 0 ? undefined : aside;
   const all = [...rows.values(), ...(aside?.rows.values() ?? [])];
   for (const one of all.filter(({ isShown }) => isShown)) {
-    const isHere = rows.get(one.id) === one;
+    const isHere = rows.get(one.id) === one && !state.world.isSignedOut();
     one.isShown = false;
     one.wrong = isHere ? undefined : one.wrong;
     calm(one);
