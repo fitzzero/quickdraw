@@ -80,7 +80,11 @@ interface SignInParts {
    * Prisma schema has the table `User`.
    */
   readonly demoUsers?: () => Promise<MockOAuthUser[]>;
-  /** Where a sign-in ends, in the web app. Default: `/auth/callback`. */
+  /**
+   * Where a sign-in ends, in the web app, when its `returnTo` names an origin
+   * alone, is left out, or has more than 2,048 characters. One that names a
+   * page ends on that page. Default: `/auth/callback`.
+   */
   readonly successPath?: string;
   /** Where one ends that failed, with `?error=`. Default: `/auth/login`. */
   readonly errorPath?: string;

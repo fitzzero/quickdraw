@@ -83,6 +83,31 @@ describe("waysToSignIn", () => {
     }
   });
 
+  it.each([
+    ...[0, -1, Number.NaN, Infinity, 2 ** 31].map((timeoutMs) => ({ timeoutMs })),
+    ...[-1, Number.NaN, Infinity, 2 ** 31].map((retryDelayMs) => ({ retryDelayMs })),
+    ...[-1, 0.5, Number.NaN, Infinity].map((retries) => ({ retries })),
+  ])("rejects for %o before it asks, also when the page has gone", async (wrong) => {
+    const requests = stubServer();
+    const message = `waysToSignIn: ${Object.keys(wrong).join()} must be`;
+    for (const page of [{}, { signal: AbortSignal.abort() }]) {
+      const ways = waysToSignIn({ ...API, ...page, ...wrong });
+      await expect(ways).rejects.toThrow(TypeError);
+      await expect(ways).rejects.toThrow(message);
+    }
+    expect(requests).toHaveLength(0);
+  });
+
+  it("asks again at once with a delay of 0, and never with 0 retries", async () => {
+    const requests = stubServer(new TypeError("fetch failed"), listOf(GOOGLE));
+    const ways = waysToSignIn({ ...API, retryDelayMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect((await ways)?.oauth).toEqual([GOOGLE]);
+    stubServer(new TypeError("fetch failed"));
+    expect(await waysToSignIn({ ...API, retries: 0 })).toBeUndefined();
+    expect(requests).toHaveLength(2);
+  });
+
   it("rejects for options that no server has", async () => {
     await expect(waysToSignIn({ ...API, basePath: "auth" })).rejects.toThrow(TypeError);
   });

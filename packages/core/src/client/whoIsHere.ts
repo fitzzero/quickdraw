@@ -61,8 +61,10 @@ export interface WhoIsHere {
   current(): HereSnapshot;
   /**
    * Calls `listener` whenever that changes; returns the function that stops.
-   * While anybody listens, a signed-out page also asks the server again when
-   * somebody comes back to it, since they may have signed in in another tab.
+   * While anybody listens, a page whose user was signed out also asks the
+   * server again when somebody comes back to it (`focus`,
+   * `visibilitychange`), since they may have signed in in another tab. A page
+   * that nobody was signed in on doesn't.
    */
   subscribe(listener: (here: HereSnapshot) => void): () => void;
 }
@@ -245,7 +247,10 @@ export function whoIsHere(
     if (here !== told) {
       told = here;
       notifyEach(listeners, ({ listener }) => {
-        listener(here);
+        // A listener before this one may have changed it, and then all have heard what is newer
+        if (told === here) {
+          listener(here);
+        }
       });
     }
     const other = reader.other();
