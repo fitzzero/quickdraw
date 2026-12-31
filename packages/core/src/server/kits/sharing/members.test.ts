@@ -14,12 +14,12 @@ import { qd } from "../../access/__tests__/board";
 import { members, sharing } from "../../index";
 import {
   as,
-  letNamesRepeat,
   projectEntity,
   sharingApp,
   subscribeMine,
   subscribeProjects,
 } from "./__tests__/fixture";
+import { letNamesRepeat } from "./__tests__/repeatedNames";
 
 const kit = sharingApp();
 

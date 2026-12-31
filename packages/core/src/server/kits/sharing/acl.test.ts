@@ -12,13 +12,8 @@ import { defineContract } from "../../../index";
 import { createTestApp, type TestApp } from "../../../testing/index";
 import { qd } from "../../access/__tests__/board";
 import { jsonAcl, sharing } from "../../index";
-import {
-  as,
-  letNamesRepeat,
-  projectEntity,
-  sharingApp,
-  subscribeProjects,
-} from "./__tests__/fixture";
+import { as, projectEntity, sharingApp, subscribeProjects } from "./__tests__/fixture";
+import { letNamesRepeat } from "./__tests__/repeatedNames";
 
 const kit = sharingApp();
 
