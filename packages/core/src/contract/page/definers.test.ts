@@ -171,6 +171,13 @@ describe("a contract in a page", () => {
       "some of admin",
       (kits) => kits.admin.contract({ entity: row, expose: ["adminMeta", "adminDelete"] }),
     ],
+    ["admin with grants", (kits) => kits.admin.contract({ entity: row, grants: true })],
+    ["admin without grants", (kits) => kits.admin.contract({ entity: row, grants: false })],
+    [
+      "some of admin with grants",
+      (kits) =>
+        kits.admin.contract({ entity: row, grants: true, expose: ["adminGet", "adminSetGrants"] }),
+    ],
     ["search", (kits) => kits.search.contract({ entity: row, fields: ["title"] })],
     [
       "search of the entity",

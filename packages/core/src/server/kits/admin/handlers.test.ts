@@ -9,7 +9,7 @@ import { admin as contractAdmin, defineContract, QuickdrawError } from "../../..
 import * as page from "../../../page";
 import { qd } from "../../emit/__tests__/live";
 import { describeTools } from "../../mcp/index";
-import { admin, owner } from "../../index";
+import { admin, createDispatcher, owner } from "../../index";
 import { defineTaskService, taskContract, taskEntity } from "./__tests__/fixture";
 
 const notes = defineContract("noteService", {
@@ -183,6 +183,47 @@ describe("admin.handlers", () => {
     expect(refuse(undefined, twice)).toThrow(
       "admin.handlers: admin.contract was given two editable lists for twiceService",
     );
+  });
+});
+
+describe("admin.contract({ grants: true })", () => {
+  const entity = z.object({ id: z.string(), serviceAccess: z.json(), service_access: z.json() });
+  const users = defineContract("userService", {
+    entity,
+    methods: { ...contractAdmin.contract({ entity, grants: true }) },
+  });
+
+  it("needs grants: true on admin.handlers too, whichever methods it exposes", () => {
+    const needs = "admin.handlers: admin.contract({ grants: true }) needs grants: true here too";
+    expect(() => admin.handlers(users)).toThrow(needs);
+    expect(() => admin.handlers(users, { grants: false })).toThrow(needs);
+    const reads = defineContract("userService", {
+      entity,
+      methods: { ...contractAdmin.contract({ entity, grants: true, expose: ["adminGet"] }) },
+    });
+    expect(() => admin.handlers(reads)).toThrow(needs);
+    expect(Object.keys(admin.handlers(users, { grants: true }))).toContain("adminSetGrants");
+  });
+
+  it("takes transaction without a hook: adminSetGrants always writes in one", () => {
+    const transaction = { timeoutMs: 30_000 };
+    expect(() => admin.handlers(users, { grants: true, transaction })).not.toThrow();
+  });
+
+  it("is refused by a server that can't tell which of two grants fields counts", () => {
+    const service = qd.defineService(users, {
+      model: "user",
+      methods: { ...admin.handlers(users, { grants: true }) },
+    });
+    const serve =
+      (serviceAccessSource?: { readonly model: string; readonly column: string }) => () =>
+        createDispatcher({
+          services: [service],
+          db: {} as never,
+          ...(serviceAccessSource === undefined ? {} : { serviceAccessSource }),
+        });
+    expect(serve()).toThrow("the entity has serviceAccess and service_access");
+    expect(serve({ model: "user", column: "service_access" })).not.toThrow();
   });
 });
 

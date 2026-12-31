@@ -13,9 +13,12 @@ import {
   type PrismaClient,
 } from "../../../test/prisma/setup";
 import { INTEREST } from "../../prisma/__tests__/harness";
+import { z } from "zod";
+import { admin as adminContract, defineContract } from "../../index";
 import { trackPrisma, type Tracked } from "../../prisma/index";
 import { createTestApp, type TestApp } from "../../testing/index";
-import { projectService } from "../emit/__tests__/live";
+import { projectService, qd } from "../emit/__tests__/live";
+import { admin } from "../index";
 import { addTasks, defineTaskService } from "./crud/__tests__/fixture";
 import {
   as,
@@ -160,5 +163,78 @@ describe.skipIf(server === undefined)("the kits' changes on PostgreSQL (QD_PG_UR
       await app.as(as(board.bo)).taskService.reorder({ id: c, beforeId: a, afterId: b }),
     ).toMatchObject({ title: "Renamed", ordinal: 1536 });
     expect(seen.transactions).toBe(2);
+  });
+
+  describe("adminSetGrants", () => {
+    const entity = z.object({
+      id: z.string(),
+      name: z.string(),
+      serviceAccess: z.record(z.string(), z.string()).nullable(),
+    });
+    const users = defineContract("userService", {
+      entity,
+      methods: { ...adminContract.contract({ entity, editable: ["name"], grants: true }) },
+    });
+
+    /** Changes gus' rights as an administrator. */
+    async function usersApp(client: Tracked<PrismaClient>) {
+      const service = qd.defineService(users, {
+        model: "user",
+        methods: {
+          ...admin.handlers(users, { grants: true }),
+        },
+      });
+      const app = await createTestApp({ services: [service], db: client });
+      apps.push(app as unknown as TestApp);
+      const { adminSetGrants } = app.as(as(board.ada, { userService: "Admin" })).userService;
+      return async (changes: Parameters<typeof adminSetGrants>[0]["changes"]) =>
+        await adminSetGrants({ id: board.gus, changes });
+    }
+    const store = async (serviceAccess: Record<string, string>) =>
+      await prisma.user.update({ where: { id: board.gus }, data: { serviceAccess } });
+    const stored = async () =>
+      (await prisma.user.findUniqueOrThrow({ where: { id: board.gus } })).serviceAccess;
+
+    it("keeps both of two changes made at once", async () => {
+      await store({ taskService: "Admin", chatService: "Read" });
+      let open = (): void => undefined;
+      const both = new Promise<void>((resolve) => {
+        open = resolve;
+      });
+      const { client, seen } = interrupted(2, async (nth) => {
+        // Both took their snapshot before either writes.
+        if (nth === 2) {
+          open();
+        }
+        await both;
+      });
+      const change = await usersApp(client);
+      await Promise.all([change({ taskService: null }), change({ chatService: "Moderate" })]);
+      expect(await stored()).toEqual({ chatService: "Moderate" });
+      // One of them had to begin again.
+      expect(seen.transactions).toBe(3);
+    });
+
+    it("never brings back a right that somebody takes away in the middle of it", async () => {
+      await store({ taskService: "Admin", chatService: "Read" });
+      const { client, seen } = interrupted(1, () => store({ chatService: "Read" }));
+      const change = await usersApp(client);
+      expect(await change({ noteService: "Read" })).toMatchObject({
+        serviceAccess: { chatService: "Read", noteService: "Read" },
+      });
+      expect(await stored()).toEqual({ chatService: "Read", noteService: "Read" });
+      expect(seen.transactions).toBe(2);
+    });
+
+    it("says CONFLICT when every try meets another write, and loses none of those", async () => {
+      const { client, seen } = interrupted(3, (nth) => store({ [`service${nth}`]: "Read" }));
+      const change = await usersApp(client);
+      await expect(change({ noteService: "Read" })).rejects.toMatchObject({
+        code: "CONFLICT",
+        message: "Those grants changed while this edit ran; try again",
+      });
+      expect(seen.transactions).toBe(3);
+      expect(await stored()).toEqual({ service3: "Read" });
+    });
   });
 });

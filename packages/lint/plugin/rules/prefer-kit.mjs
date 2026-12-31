@@ -94,9 +94,15 @@ const KIT_METHODS = new Map([
     "remove",
     "listMembers",
   ].map((name) => [name, SHARING]),
-  ...["adminList", "adminGet", "adminCreate", "adminUpdate", "adminDelete", "adminMeta"].map(
-    (name) => [name, ADMIN],
-  ),
+  ...[
+    "adminList",
+    "adminGet",
+    "adminCreate",
+    "adminUpdate",
+    "adminDelete",
+    "adminMeta",
+    "adminSetGrants",
+  ].map((name) => [name, ADMIN]),
 ]);
 
 /** The admin kit's methods: `admin.handlers` enables every one of them. */

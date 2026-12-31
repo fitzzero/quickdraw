@@ -17,7 +17,11 @@ import type {
   UseQueryResult,
 } from "@tanstack/react-query";
 import type { AdminServiceMeta } from "../contract/kits/admin";
-import type { AdminPage, AdminSubscribers } from "../contract/kits/adminSchemas";
+import type {
+  AdminPage,
+  AdminSetGrantsInput,
+  AdminSubscribers,
+} from "../contract/kits/adminSchemas";
 import type { QuickdrawError } from "../protocol/errors";
 import { adminNamespaceOf, type AdminKeysOf } from "./admin";
 import type { AdminListRequest, AdminRow, AdminWriteData } from "./adminScreenTypes";
@@ -75,6 +79,8 @@ export interface AdminScreen {
   readonly adminDelete?: AdminMutationMember<{ readonly id: string }, null>;
   readonly adminSubscribers?: AdminQueryMember<{ readonly id: string }, AdminSubscribers>;
   readonly adminReemit?: AdminMutationMember<{ readonly id: string }, AdminSubscribers>;
+  /** Only with `admin.contract({ grants: true })`. */
+  readonly adminSetGrants?: AdminMutationMember<AdminSetGrantsInput, AdminRow>;
 }
 
 const SCREENS = new WeakMap<object, AdminScreen>();

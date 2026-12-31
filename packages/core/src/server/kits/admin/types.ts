@@ -192,7 +192,11 @@ export interface AdminHandlersOptions<C extends AnyContract, A, Db = unknown> {
    * grants, which the kit hides by default: `serviceAccess`,
    * `service_access`, or the column `auth.serviceAccessSource` names on this
    * service's model, whatever its name. An admin screen then edits grants
-   * through `adminUpdate` (a JSON field, checked by the entity's schema).
+   * through `adminUpdate` (a JSON field, checked by the entity's schema),
+   * which replaces the whole set. Better, `admin.contract({ grants: true })`
+   * adds `adminSetGrants({ id, changes })`, which changes only the rights it
+   * names; it needs this option, writes the field also when `editable` leaves
+   * it out, and its hooks hear an `adminUpdate`.
    * Only a caller whose own service-wide grant on this service is `Admin`
    * reads or writes it, whatever `access` gives a method; anyone else is
    * refused a write, filter or sort naming it (`FORBIDDEN`) and gets rows
@@ -236,6 +240,10 @@ export interface AdminHandlersOptions<C extends AnyContract, A, Db = unknown> {
    * `{ method: "adminDelete", id, before }` (`data` the caller's, `before`
    * the row, every field), the call's `ctx`, and the transaction's tracked
    * client as `db`. A throw fails the call and undoes everything.
+   * `adminSetGrants` is an `adminUpdate` here, `data` the whole new set.
+   * Its transaction begins again, up to three tries, when another write was
+   * in the way, and then this and `onWrite` run again: write with `db` only,
+   * and send nothing from them.
    *
    * Before `adminCreate` and `adminUpdate` it may return column values,
    * merged over the caller's data and written: a column the server computes
@@ -304,7 +312,8 @@ export interface AdminHandlersOptions<C extends AnyContract, A, Db = unknown> {
    * a large cascade written in `prepare`, such as a user's delete clearing
    * their rows in every service. Each is a positive number of milliseconds
    * a timer honors; without a hook the kit opens no transaction, so the
-   * option is refused there. The call's own time limit still applies, from
+   * option is refused there, unless it has `adminSetGrants`, which always
+   * writes in one. The call's own time limit still applies, from
    * the call's start: raise `limits.callTimeoutMs` above the transaction's
    * `timeoutMs` plus `maxWaitMs`, or the caller gets `TIMEOUT` for a write
    * that commits. A method's own `timeoutMs` (on its kit entry) raises it

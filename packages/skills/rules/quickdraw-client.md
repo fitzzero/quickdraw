@@ -283,7 +283,9 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   rows default to `staleTime: 0`, read again on every mount (`adminMeta`
   stays cached): pass a `staleTime` only to keep a page longer. A generic
   form shows the fields whose `showInForm` is not `false`; a user's grants
-  field says `kind: "grants"`: find it by that, never by its name.
+  field says `kind: "grants"`: find it by that, never by its name. Save a
+  changed right with `adminSetGrants` when the contract has it, sending only
+  what changed, never the whole set with `adminUpdate`.
 
 ## Server components and other runtimes
 

@@ -88,7 +88,8 @@ export interface GrantsLoaderOptions {
  *   `SERVICE_DEFAULT_ACCESS`. Whoever has no row has the defaults.
  * - A user whose address is in `ADMIN_EMAILS` gets Admin in every service,
  *   once a sign-in provider has verified it. The grants are stored on their
- *   row, so taking the address out takes nothing back.
+ *   row, beside those for other services, so taking the address out takes
+ *   nothing back.
  * - When nobody has verified that address, they get the defaults and none of
  *   the grants on their row: they may only have typed it in.
  *
@@ -122,7 +123,11 @@ export function createGrantsLoader(
     if (services.every((name) => stored[name] === "Admin")) {
       return stored;
     }
-    const all = Object.fromEntries(services.map((name) => [name, "Admin" as const]));
+    // A right for a service that this server doesn't have stays on the row
+    const all: Record<string, AccessLevel> = {
+      ...stored,
+      ...Object.fromEntries(services.map((name) => [name, "Admin" as const])),
+    };
     logger.info("ADMIN_EMAILS: Admin in every service", {
       category: "quickdraw.auth",
       userId,

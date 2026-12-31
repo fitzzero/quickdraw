@@ -7,6 +7,7 @@
 
 import { act, fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
 import { ADMIN_METHODS, admin as adminKit, defineContract, type AdminServiceMeta } from "../index";
 import { projectContract, projectService } from "../server/emit/__tests__/live";
 import type { CallRecord } from "../server/index";
@@ -183,6 +184,18 @@ describe("the kit's reads of rows", () => {
 });
 
 describe("adminOf", () => {
+  it("has adminSetGrants for a contract made with grants: true, and not for another", () => {
+    const entity = z.object({ id: z.string(), serviceAccess: z.json() });
+    const users = defineContract("userService", {
+      entity,
+      methods: { ...adminKit.contract({ entity, editable: [], grants: true }) },
+    });
+    const client = createQuickdrawClient({ users });
+    expect(adminOf(client, "users").adminSetGrants).toBe(client.users.adminSetGrants);
+    expect(client.users.admin.adminSetGrants).toBe(client.users.adminSetGrants);
+    expect(adminOf(qd, "task").adminSetGrants).toBeUndefined();
+  });
+
   it("gives a service's admin members by what the kit made them for, the same object every time", () => {
     const screen = adminOf(qd, "task");
     expect(screen.adminList).toBe(qd.task.admin.adminList);

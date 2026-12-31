@@ -16,6 +16,7 @@ import {
   adminGetHandler,
   adminUpdateHandler,
 } from "./rows";
+import { adminSetGrantsHandler } from "./setGrants";
 import type { AdminContext, AdminDefaultAccess } from "./types";
 
 /** The form every admin method runs under when `access` gives none. */
@@ -31,6 +32,7 @@ const MAKERS: Readonly<
   adminDelete: adminDeleteHandler,
   adminSubscribers: adminSubscribersHandler,
   adminReemit: adminReemitHandler,
+  adminSetGrants: adminSetGrantsHandler,
 });
 
 type Meta = ReturnType<AdminContext["fieldsFor"]>["meta"];

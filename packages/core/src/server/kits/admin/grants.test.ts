@@ -8,9 +8,9 @@
 
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { admin as adminContract, defineContract } from "../../../index";
+import { admin as adminContract, defineContract, QuickdrawError } from "../../../index";
 import { createTestApp, emitWithAck, type TestApp } from "../../../testing/index";
 import { captureLogger } from "../../__tests__/fixtures";
 import { qd } from "../../emit/__tests__/live";
@@ -596,5 +596,198 @@ describe("grants without auth.serviceAccessSource", () => {
     });
     kit.track(sourced as unknown as TestApp);
     expect(quiet.at("warn")).toEqual([]);
+  });
+});
+
+describe("adminSetGrants", () => {
+  // `editable` leaves the grants out: adminUpdate can't replace the whole set.
+  const singleContract = defineContract("userService", {
+    entity: userEntity,
+    methods: {
+      ...adminContract.contract({ entity: userEntity, editable: ["email", "name"], grants: true }),
+    },
+  });
+  type Options = NonNullable<Parameters<typeof admin.handlers<typeof singleContract>>[1]>;
+  const singleOf = (options: Options = {}) =>
+    qd.defineService(singleContract, {
+      model: "user",
+      access: owner("id"),
+      methods: {
+        ...admin.handlers(singleContract, {
+          grants: true,
+          access: { adminSetGrants: { service: "Moderate" } },
+          rowless: ["adminSetGrants"],
+          ...options,
+        }),
+      },
+    });
+  type Changes = Readonly<Record<string, z.infer<typeof level> | null>>;
+  type SetGrants = {
+    readonly userService: Users["userService"] & {
+      adminSetGrants(input: {
+        readonly id: string;
+        readonly changes: Changes;
+      }): Promise<Record<string, unknown>>;
+    };
+  };
+  const startSingle = async (options?: Options) =>
+    await start(singleOf(options) as unknown as typeof plainUsers);
+  const usersOf = (app: TestApp, principal: ReturnType<typeof as>) =>
+    (app.as(principal) as unknown as SetGrants).userService;
+  const storedOf = async (id: string) =>
+    (await kit.harness().prisma.user.findUniqueOrThrow({ where: { id } })).serviceAccess;
+  const store = async (id: string, serviceAccess: object) =>
+    await kit.harness().prisma.user.update({ where: { id }, data: { serviceAccess } });
+
+  it("sets and takes away the rights it names, and leaves every other one, a retired service's too", async () => {
+    const app = await startSingle();
+    const board = kit.board();
+    const users = usersOf(app, usersAdmin(board.ada));
+    // No rights are stored yet.
+    expect(
+      await users.adminSetGrants({ id: board.cy, changes: { taskService: "Read", other: null } }),
+    ).toMatchObject({ id: board.cy, serviceAccess: { taskService: "Read" } });
+    await store(board.cy, { taskService: "Read", chatService: "Admin", retiredService: "Read" });
+    const changed = { taskService: "Moderate", retiredService: "Read", noteService: "Public" };
+    expect(
+      await users.adminSetGrants({
+        id: board.cy,
+        changes: { taskService: "Moderate", chatService: null, noteService: "Public" },
+      }),
+    ).toMatchObject({ serviceAccess: changed });
+    expect(await storedOf(board.cy)).toEqual(changed);
+    await expect(
+      users.adminSetGrants({ id: "missing", changes: { taskService: "Read" } }),
+    ).rejects.toMatchObject({ code: "NOT_FOUND" });
+  });
+
+  it("drops stored entries that are no level, and what is no set of rights", async () => {
+    const app = await startSingle();
+    const board = kit.board();
+    const users = usersOf(app, usersAdmin(board.ada));
+    await store(board.cy, { taskService: "Owner", old: 1, chatService: "Read" });
+    await users.adminSetGrants({ id: board.cy, changes: { noteService: "Read" } });
+    expect(await storedOf(board.cy)).toEqual({ chatService: "Read", noteService: "Read" });
+    await store(board.cy, ["Admin"]);
+    await users.adminSetGrants({ id: board.cy, changes: { taskService: "Read" } });
+    expect(await storedOf(board.cy)).toEqual({ taskService: "Read" });
+  });
+
+  it("works where editable keeps adminUpdate from the grants", async () => {
+    const app = await startSingle();
+    const board = kit.board();
+    const users = usersOf(app, usersAdmin(board.ada));
+    await expect(
+      users.adminUpdate({ id: board.cy, data: { serviceAccess: { taskService: "Read" } } }),
+    ).rejects.toMatchObject({ code: "VALIDATION" });
+    await users.adminSetGrants({ id: board.cy, changes: { taskService: "Read" } });
+    expect(await storedOf(board.cy)).toEqual({ taskService: "Read" });
+  });
+
+  it("is only for a service-wide Admin, under a lowered form too", async () => {
+    const app = await startSingle();
+    const board = kit.board();
+    const changes = { userService: "Admin" } as const;
+    for (const caller of [as(board.bo, { userService: "Moderate" }), as(board.bo)]) {
+      await expect(
+        usersOf(app, caller).adminSetGrants({ id: board.bo, changes }),
+      ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    }
+    expect(await storedOf(board.bo)).toBeNull();
+  });
+
+  it("gives the user's open sockets the new grants at once", async () => {
+    const app = await startSingle();
+    const board = kit.board();
+    await store(board.cy, { taskService: "Admin", chatService: "Read" });
+    const target = await app.connect(as(board.cy));
+    const access: unknown[] = [];
+    target.socket.on("qd:access", (frame: unknown) => access.push(frame));
+    await usersOf(app, usersAdmin(board.ada)).adminSetGrants({
+      id: board.cy,
+      changes: { taskService: null },
+    });
+    await emitWithAck(target.socket, "qd:unsub", { s: "none", ids: [] });
+    expect(access).toEqual([{ serviceAccess: { chatService: "Read" } }]);
+  });
+
+  it("tells the hooks of an adminUpdate, with the whole set before and after", async () => {
+    const heard: unknown[] = [];
+    const hear = (hook: string) => (call: object) => {
+      heard.push({ hook, ...call });
+    };
+    const app = await startSingle({
+      prepare: hear("prepare"),
+      onWrite: hear("onWrite"),
+      onCommitted: hear("onCommitted"),
+    });
+    const board = kit.board();
+    await store(board.cy, { chatService: "Read" });
+    await usersOf(app, usersAdmin(board.ada)).adminSetGrants({
+      id: board.cy,
+      changes: { taskService: "Read" },
+    });
+    await vi.waitFor(() => expect(heard).toHaveLength(3));
+    const after = { chatService: "Read", taskService: "Read" };
+    const call = {
+      method: "adminUpdate",
+      id: board.cy,
+      before: expect.objectContaining({ serviceAccess: { chatService: "Read" } }),
+    };
+    const write = { ...call, after: expect.objectContaining({ serviceAccess: after }) };
+    expect(heard).toEqual([
+      { hook: "prepare", ...call, data: { serviceAccess: after } },
+      { hook: "onWrite", ...write },
+      { hook: "onCommitted", ...write },
+    ]);
+  });
+
+  it("stores nothing when a hook throws", async () => {
+    const committed = vi.fn();
+    const app = await startSingle({
+      onWrite: () => {
+        throw new QuickdrawError("CONFLICT", "Not today");
+      },
+      onCommitted: committed,
+    });
+    const board = kit.board();
+    await expect(
+      usersOf(app, usersAdmin(board.ada)).adminSetGrants({
+        id: board.cy,
+        changes: { taskService: "Read" },
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", message: "Not today" });
+    expect(await storedOf(board.cy)).toBeNull();
+    expect(committed).not.toHaveBeenCalled();
+  });
+
+  it("writes the column auth.serviceAccessSource names, whatever its name", async () => {
+    const entity = z.object({
+      id: z.string(),
+      title: z.string(),
+      details: z.record(z.string(), level).nullable(),
+    });
+    const contract = defineContract("accountService", {
+      entity,
+      methods: { ...adminContract.contract({ entity, editable: ["title"], grants: true }) },
+    });
+    const service = qd.defineService(contract, {
+      model: "task",
+      methods: { ...admin.handlers(contract, { grants: true }) },
+    });
+    const { db, prisma } = kit.harness();
+    const board = kit.board();
+    const dispatcher = createDispatcher({
+      services: [service],
+      db,
+      serviceAccessSource: { model: "task", column: "details" },
+    });
+    const caller = dispatcher.caller(as(board.ada, { accountService: "Admin" }));
+    await (
+      caller as unknown as { readonly accountService: SetGrants["userService"] }
+    ).accountService.adminSetGrants({ id: board.t1, changes: { taskService: "Read" } });
+    expect((await prisma.task.findUniqueOrThrow({ where: { id: board.t1 } })).details).toEqual({
+      taskService: "Read",
+    });
   });
 });

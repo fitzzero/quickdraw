@@ -44,7 +44,7 @@ export const SHARING_METHODS: {
   ]),
 });
 
-/** Every method of the admin kit, in the order `expose` defaults to. */
+/** The admin kit's methods, in the order `expose` defaults to. `grants: true` adds `adminSetGrants` after them. */
 export const ADMIN_METHODS: readonly AdminMethodName[] = /* @__PURE__ */ Object.freeze([
   "adminList",
   "adminGet",

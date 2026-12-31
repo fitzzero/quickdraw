@@ -12,6 +12,7 @@ import {
   type AdminKeysOf,
   type AdminRow,
   type AdminScreen,
+  type LiveAdminScreen,
 } from "../../../client/index";
 import {
   admin as adminContract,
@@ -19,8 +20,10 @@ import {
   query,
   type AdminData,
   type AdminFieldConfig,
+  type AdminMethodName,
   type AdminPage,
   type AdminServiceMeta,
+  type AdminSetGrantsInput,
   type AdminSubscribers,
   type InputOf,
   type OutputOf,
@@ -151,6 +154,55 @@ describe("admin.contract", () => {
       // @ts-expect-error the database sets createdAt
       editable: ["createdAt"],
     });
+  });
+});
+
+describe("admin.contract({ grants: true })", () => {
+  const userRow = z.object({
+    id: z.string(),
+    name: z.string(),
+    serviceAccess: z.record(z.string(), z.string()).nullable(),
+  });
+  type UserRow = z.output<typeof userRow>;
+  const users = defineContract("userService", {
+    entity: userRow,
+    methods: { ...adminContract.contract({ entity: userRow, editable: ["name"], grants: true }) },
+  });
+
+  test("adds adminSetGrants to the contract, the handlers and the client", () => {
+    expectTypeOf<InputOf<typeof users, "adminSetGrants">>().toEqualTypeOf<AdminSetGrantsInput>();
+    expectTypeOf<OutputOf<typeof users, "adminSetGrants">>().toEqualTypeOf<UserRow>();
+    const made = admin.handlers(users, { grants: true, rowless: ["adminSetGrants"] });
+    expectTypeOf(made.adminSetGrants.access).toEqualTypeOf<{ readonly service: "Admin" }>();
+    const client = createQuickdrawClient({ users });
+    const change = client.users.admin.adminSetGrants.useMutation();
+    change.mutate({ id: "u1", changes: { taskService: "Read", chatService: null } });
+    // @ts-expect-error Owner is not a level
+    change.mutate({ id: "u1", changes: { taskService: "Owner" } });
+    const screen = adminOf(client, "users");
+    const live = {} as LiveAdminScreen;
+    const input: AdminSetGrantsInput = { id: "u1", changes: { taskService: "Read" } };
+    expectTypeOf(screen.adminSetGrants?.call(input)).toEqualTypeOf<Promise<AdminRow> | undefined>();
+    expectTypeOf(live.adminSetGrants?.call(input)).toEqualTypeOf<Promise<AdminRow> | undefined>();
+  });
+
+  test("is what adminSetGrants takes to be there", () => {
+    expectTypeOf<"adminSetGrants" extends keyof (typeof task)["methods"] ? true : false>()
+      // The other eight are.
+      .toEqualTypeOf<false>();
+    adminContract.contract({
+      entity: userRow,
+      // @ts-expect-error adminSetGrants needs grants: true
+      expose: ["adminGet", "adminSetGrants"],
+    });
+    const some = adminContract.contract({
+      entity: userRow,
+      grants: true,
+      expose: ["adminSetGrants"],
+    });
+    expectTypeOf<keyof typeof some>().toEqualTypeOf<"adminSetGrants">();
+    // A list whose names only the run knows still passes.
+    adminContract.contract({ entity: userRow, expose: [] as readonly AdminMethodName[] });
   });
 });
 

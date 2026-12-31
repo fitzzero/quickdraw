@@ -100,7 +100,7 @@ throw ...`; `no-inline-auth-guard` reports it) or in a `custom` form:
   A check on a claim, such as a token's `scope`, is `claims`, never
   `custom` (below).
 - The users service's admin writes are for humans: give `adminCreate`,
-  `adminUpdate` and `adminDelete` (above all with
+  `adminUpdate`, `adminDelete` and `adminSetGrants` (above all with
   `admin.handlers(user, { grants: true })`) `kinds: ["user"]` by spreading
   each of the kit's entries (with `const userAdmin = admin.handlers(...)`,
   `adminUpdate: { ...userAdmin.adminUpdate, kinds: ["user"] }`), and leave
