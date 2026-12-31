@@ -74,6 +74,8 @@ interface Opened<C> {
 /** It takes a second to open, and on a busy computer more than the ten that a hook has. */
 const OPEN_TIMEOUT_MS = 60_000;
 
+const HOUR_MS = 3_600_000;
+
 /** `name` as the beginning of a database's name, which PostgreSQL cuts off after 63 characters. */
 function databaseNames(name: string): { readonly template: string; readonly worker: string } {
   const plain = name
@@ -113,8 +115,10 @@ async function openPostgres<C extends PrismaClientLike>(
   make: (options: PostgresClientOptions) => C,
 ): Promise<Opened<C>> {
   const { connect } = await import("../prisma/postgres/pool");
-  // The same line as the server's. PostgreSQL takes 100 connections, and several workers share them
-  const settings = { limitMs: 20_000, connectMs: 10_000, max: 10, min: 0 };
+  // The server's line, but with an hour to answer: pg's timers run by the clock that a test with
+  // fake timers moves on, and the server's 20 seconds would give up a query that is under way.
+  // PostgreSQL takes 100 connections, and several workers share them
+  const settings = { limitMs: HOUR_MS, connectMs: HOUR_MS, max: 10, min: 0 };
   const { client, pool } = connect(url, settings, make);
   return {
     client,
