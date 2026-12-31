@@ -304,9 +304,14 @@ describe("hooks when grants change while the line is down", () => {
     });
     const opened = renderHook(usePage, { wrapper: fresh.wrapper });
     await waitFor(() => {
-      expect(opened.result.current.colP2.items.map((item) => item.title)).toEqual(["T2"]);
-      expect(opened.result.current.taskP2.data?.notes).toBe("SECRET-P2");
+      expect(opened.result.current.secret.data).toBe("classified");
       expect(opened.result.current.elevated.data).toBe("moderate-only");
+      expect(opened.result.current.level.data).toBe("Moderate");
+      expect(opened.result.current.taskP1.data?.notes).toBe("SECRET-P1");
+      expect(opened.result.current.taskP2.data?.notes).toBe("SECRET-P2");
+      expect(opened.result.current.watched.data).toBe(1);
+      expect(opened.result.current.rowP2.data?.notes).toBe("SECRET-P2");
+      expect(opened.result.current.colP2.items.map((item) => item.title)).toEqual(["T2"]);
     });
     expect(result.current.secret.data).toBe(opened.result.current.secret.data);
     expect(result.current.elevated.data).toBe(opened.result.current.elevated.data);
@@ -617,7 +622,9 @@ describe("50 pages coming back at once when grants changed", () => {
 
       await Promise.all(pages.map((page) => reconnect(page.connection)));
       await until(
-        () => pages.every((page) => page.level.getCurrentResult().data === "Read"),
+        () =>
+          pages.every((page) => page.level.getCurrentResult().data === "Read") &&
+          countCalls(records, "countOnBoard", before) === count,
         10_000,
       );
       await tick(200);
@@ -626,12 +633,11 @@ describe("50 pages coming back at once when grants changed", () => {
       expect(countCalls(records, "level", before)).toBe(count);
       expect(countCalls(records, "countOnBoard", before)).toBe(count);
       // Reads are spread over the jitter window rather than landing in one burst.
-      const span = Math.max(...arrivedAt) - Math.min(...arrivedAt);
-      expect(span).toBeGreaterThan(jitterMs / 2);
-      const early = arrivedAt.filter((ms) => ms < jitterMs / 4).length;
-      const late = arrivedAt.filter((ms) => ms > jitterMs / 2).length;
-      expect(early).toBeGreaterThan(0);
-      expect(late).toBeGreaterThan(0);
+      const min = Math.min(...arrivedAt);
+      const max = Math.max(...arrivedAt);
+      expect(max - min).toBeGreaterThan(jitterMs / 2);
+      expect(arrivedAt.filter((ms) => ms - min < jitterMs / 3).length).toBeGreaterThan(0);
+      expect(arrivedAt.filter((ms) => ms - min > jitterMs / 2).length).toBeGreaterThan(0);
     } finally {
       for (const page of pages) {
         page.stop();

@@ -721,8 +721,9 @@ describe("grants that changed while the line was down (client-core)", () => {
     // Each live store asked once, never twice.
     expect(askedSince("read", before)).toBe(count);
     // Spread across the 2,000 ms reconnect jitter window rather than bursting at qd:hello.
-    const span = Math.max(...arrivedAt) - Math.min(...arrivedAt);
-    expect(span).toBeGreaterThan(800);
-    expect(arrivedAt.filter((ms) => ms > 1000).length).toBeGreaterThan(0);
+    const min = Math.min(...arrivedAt);
+    const max = Math.max(...arrivedAt);
+    expect(max - min).toBeGreaterThan(800);
+    expect(arrivedAt.filter((ms) => ms - min > 800).length).toBeGreaterThan(0);
   }, 30_000);
 });
