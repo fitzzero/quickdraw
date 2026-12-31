@@ -1,6 +1,7 @@
-// Reading a Prisma schema's text (`schemaText.ts`): which fields may hold
-// null, which models have an `id` the tracker can key, and which keys are
-// unique, by Prisma field name, with relation fields never taken for columns.
+// Reading a Prisma schema's text (`schemaText.ts`): which models and columns
+// there are, which may hold null, which models have an `id` the tracker can
+// key, and which keys are unique, by Prisma field name, with relation fields
+// never taken for columns.
 // The real client's text is read in `trackPrisma.test.ts`.
 
 import { describe, expect, it } from "vitest";
@@ -148,6 +149,30 @@ describe("parsePrismaSchema", () => {
     expect(schema.keys("hidden")).toBeUndefined();
   });
 
+  it("answers which models there are, in either spelling", () => {
+    for (const model of ["task", "Task", "verificationToken", "VerificationToken"]) {
+      expect(schema.hasModel(model)).toBe(true);
+    }
+    // An enum, a block that is no model, one that it ignores, and nothing at all.
+    for (const other of ["role", "client", "db", "hidden", "nothing", ""]) {
+      expect(schema.hasModel(other)).toBe(false);
+    }
+  });
+
+  it("answers what a column is, and nothing for what is none", () => {
+    const plain = { optional: false, list: false };
+    expect(schema.field("task", "id")).toEqual({ type: "String", ...plain });
+    expect(schema.field("Task", "notes")).toEqual({ type: "String", optional: true, list: false });
+    expect(schema.field("task", "ordinal")).toEqual({ type: "Int", ...plain });
+    expect(schema.field("task", "tags")).toEqual({ type: "String", optional: false, list: true });
+    expect(schema.field("member", "id")).toEqual({ type: "Role", ...plain });
+    for (const field of ["project", "subtasks", "legacy", "shape", "task_title", "nope"]) {
+      expect(schema.field("task", field)).toBeUndefined();
+    }
+    expect(schema.field("nothing", "id")).toBeUndefined();
+    expect(schema.field("hidden", "id")).toBeUndefined();
+  });
+
   it("takes a field's kind from the runtime data model when it lists the model", () => {
     const runtime = {
       models: {
@@ -179,6 +204,7 @@ describe("parsePrismaSchema", () => {
         undefined,
         undefined,
       ]);
+      expect([empty.field("task", "notes"), empty.hasModel("task")]).toEqual([undefined, false]);
     }
   });
 });

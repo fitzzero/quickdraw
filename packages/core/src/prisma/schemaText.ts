@@ -1,6 +1,7 @@
 // What a Prisma client's own schema says about its models' fields, for the
-// storage adapter's `nullable` and `trackable` (`trackPrisma.ts`), and which
-// keys are unique, for a delete whose answer got lost (`tried.ts`). Prisma 7's
+// storage adapter's `nullable` and `trackable` (`trackPrisma.ts`), which keys
+// are unique, for a delete whose answer got lost (`tried.ts`), and whether the
+// tables of a sign-in are there (`server/app/managedSignIn.ts`). Prisma 7's
 // generated client carries the schema's text (`config.inlineSchema`), which
 // its runtime keeps on every client, extended ones included, as
 // `_engineConfig.inlineSchema`. Its runtime data model (`_runtimeDataModel`)
@@ -39,10 +40,17 @@ export interface PrismaSchemaFacts {
   trackable(model: string): boolean | undefined;
   /** The unique keys of `model`; `undefined` when the schema does not say. */
   keys(model: string): UniqueKeys | undefined;
+  /** Whether the schema declares `model`, and doesn't `@@ignore` it. */
+  hasModel(model: string): boolean;
+  /**
+   * `column` of `model` as the schema declares it; `undefined` for a
+   * relation, and when there is no such column.
+   */
+  field(model: string, column: string): SchemaField | undefined;
 }
 
 /** One scalar field of a model, as its schema declares it. */
-interface SchemaField {
+export interface SchemaField {
   readonly type: string;
   readonly optional: boolean;
   readonly list: boolean;
@@ -218,8 +226,9 @@ function modelOf(
 }
 
 /**
- * Reads a Prisma schema's text: what each model's fields say about null, and
- * whether the model has an `id` the tracker can key. A relation field is not
+ * Reads a Prisma schema's text: which models and columns there are, what each
+ * column says about null, which keys are unique, and whether a model has an
+ * `id` the tracker can key. A relation field is not
  * a column: the runtime data model's kinds say so when given (a client's
  * `_runtimeDataModel`), else a field whose type is a model. A model the text
  * does not declare, or marks `@@ignore`, is not answered.
@@ -238,13 +247,17 @@ export function parsePrismaSchema(text: string, runtimeDataModel?: unknown): Pri
       models.set(modelKey(block.name), modelOf(block, kinds, records, enums));
     }
   }
+  const field = (model: string, column: string): SchemaField | undefined =>
+    models.get(modelKey(model))?.fields.get(column);
   return Object.freeze({
     nullable(model: string, column: string): boolean | undefined {
-      const field = models.get(modelKey(model))?.fields.get(column);
-      return field === undefined ? undefined : field.optional && !field.list;
+      const found = field(model, column);
+      return found === undefined ? undefined : found.optional && !found.list;
     },
     trackable: (model: string): boolean | undefined => models.get(modelKey(model))?.trackable,
     keys: (model: string): UniqueKeys | undefined => models.get(modelKey(model))?.keys,
+    hasModel: (model: string): boolean => models.has(modelKey(model)),
+    field,
   });
 }
 
