@@ -213,6 +213,7 @@ function setState(feeds: Feeds, feed: Feed, state: StreamState): void {
 
 /** The subscribe was answered: the seed, then what arrived meanwhile. */
 function answered(feeds: Feeds, feed: Feed, reply: Readonly<Record<string, unknown>>): void {
+  const { attempt } = feed;
   clearTimeout(feed.retry);
   feed.retry = undefined;
   feed.refusalAttempt = 0;
@@ -220,13 +221,17 @@ function answered(feeds: Feeds, feed: Feed, reply: Readonly<Record<string, unkno
   const items = latest([...seed, ...(feed.pending ?? [])], capOf(feed));
   feed.pending = undefined;
   setState(feeds, feed, Object.freeze({ items, isLoading: false, error: null }));
-  settled(feeds, feed);
+  settled(feeds, feed, attempt);
 }
 
-/** The latest subscribe was answered, with a seed or a refusal: lets go who waited for it. */
-function settled(feeds: Feeds, feed: Feed): void {
-  feed.waits.answered(feed.attempt);
-  if (feed.again) {
+/**
+ * Subscribe number `attempt` was answered, with a seed or a refusal: lets go
+ * who waited for it. A listener told of that answer may have asked for the
+ * next one already, which is on its way then and answers its own.
+ */
+function settled(feeds: Feeds, feed: Feed, attempt: number): void {
+  feed.waits.answered(attempt);
+  if (feed.again && feed.attempt === attempt) {
     subscribe(feeds, feed, true);
   }
 }
@@ -267,7 +272,7 @@ function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
     feed.retry = undefined;
     feed.pending = undefined;
     setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
-    settled(feeds, feed);
+    settled(feeds, feed, attempt);
   };
   if (!isName(scope) || scope.length > MAX_SCOPE_LENGTH) {
     refused(
@@ -322,11 +327,6 @@ function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
       } else {
         const failure = fromWire(error);
         feed.pending = undefined;
-        setState(
-          feeds,
-          feed,
-          Object.freeze({ items: feed.state.items, isLoading: false, error: failure }),
-        );
         clearTimeout(feed.retry);
         const delayMs = refusalRetryDelayMs(feed.refusalAttempt, failure);
         feed.refusalAttempt += 1;
@@ -334,7 +334,13 @@ function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
           feed.retry = undefined;
           subscribeHost(feeds, feed, false);
         }, delayMs);
-        settled(feeds, feed);
+        // After the retry is set: a listener's `refresh` takes its place.
+        setState(
+          feeds,
+          feed,
+          Object.freeze({ items: feed.state.items, isLoading: false, error: failure }),
+        );
+        settled(feeds, feed, attempt);
       }
     },
     lost: () => {
@@ -382,11 +388,6 @@ function subscribe(feeds: Feeds, feed: Feed, isRenewal = false): void {
         feed.refusalAttempt = 0;
         setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error: outcome.error }));
       } else {
-        setState(
-          feeds,
-          feed,
-          Object.freeze({ items: feed.state.items, isLoading: false, error: outcome.error }),
-        );
         clearTimeout(feed.retry);
         const delayMs = refusalRetryDelayMs(feed.refusalAttempt, outcome.error);
         feed.refusalAttempt += 1;
@@ -394,8 +395,14 @@ function subscribe(feeds: Feeds, feed: Feed, isRenewal = false): void {
           feed.retry = undefined;
           subscribe(feeds, feed);
         }, delayMs);
+        // After the retry is set: a listener's `refresh` takes its place.
+        setState(
+          feeds,
+          feed,
+          Object.freeze({ items: feed.state.items, isLoading: false, error: outcome.error }),
+        );
       }
-      settled(feeds, feed);
+      settled(feeds, feed, attempt);
     } else if (outcome.kind === "retry") {
       clearTimeout(feed.retry);
       feed.retry = setTimeout(() => {
@@ -513,8 +520,9 @@ function revoked(feeds: Feeds, key: string): void {
   feed.attempt += 1;
   feed.pending = undefined;
   const error = new QuickdrawError("FORBIDDEN", "Access to the stream was revoked");
-  setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
+  // Before the listeners hear: one that asks again now waits for its own answer.
   endWaits(feed);
+  setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
 }
 
 function listen(feeds: Feeds, key: string, listener: () => void): () => void {

@@ -13,7 +13,7 @@ import { createLocalLink } from "../host/local";
 import { controlOf, type LinkControl } from "../peer/core";
 import { CACHES } from "./__tests__/caches";
 import { fakeConnection } from "./__tests__/fakeSocket";
-import { feedKey, HOST_RETRY_MS, type StreamTarget } from "./streams";
+import { feedKey, HOST_RETRY_MS, type StreamStore, type StreamTarget } from "./streams";
 
 const ROOM = "world:1";
 
@@ -28,6 +28,24 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+/**
+ * Calls `refresh` `times` times from inside a listener, at the next change of
+ * the feed only; returns how many of them have resolved.
+ */
+function refreshOnce(streams: StreamStore, key: string, times = 1): () => number {
+  let resolved = 0;
+  const count = (): void => {
+    resolved += 1;
+  };
+  const stop = streams.listen(key, () => {
+    stop();
+    for (let asked = 0; asked < times; asked += 1) {
+      void streams.refresh(key).then(count);
+    }
+  });
+  return () => resolved;
+}
 
 describe.each(CACHES)("over $name", (kind) => {
   /** A connection whose socket hosts `ROOM`, over its in-process link: what its host hears, and how it answers. */
@@ -183,6 +201,28 @@ describe.each(CACHES)("over $name", (kind) => {
       expect([heard.length, refreshed]).toEqual([5, 2]);
       release();
     });
+
+    it.each([
+      ["a seed", [6, "gameService", "world", "w1", [{ tick: 1 }], true]],
+      ["a final refusal", [8, "gameService", "world", "w1", { code: "FORBIDDEN", message: "No" }]],
+      ["a refusal to retry", [8, "gameService", "world", "w1", { code: "INTERNAL", message: "" }]],
+    ] as [string, HostMessage][])(
+      "refresh() from a listener that hears %s waits for its own seed",
+      async (_name, first) => {
+        vi.useFakeTimers();
+        const { live, heard, send } = hosted();
+        const key = feedKey("gameService", "world", "w1");
+        live.streams.hold(target, "w1", 10);
+        const refreshed = refreshOnce(live.streams, key);
+        send(first);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect([heard.length, refreshed()]).toEqual([3, 0]);
+        send([6, "gameService", "world", "w1", [{ tick: 2 }], true]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect([heard.length, refreshed()]).toEqual([3, 1]);
+        expect(live.streams.state(key)).toMatchObject({ items: [{ tick: 2 }], error: null });
+      },
+    );
   });
 
   describe("refresh() of a server-served feed", () => {
@@ -283,6 +323,49 @@ describe.each(CACHES)("over $name", (kind) => {
       fake.answer("qd:stream:sub", 2, { ok: true, seed: [5] });
       await vi.advanceTimersByTimeAsync(0);
       expect([items(), refreshed()]).toEqual([[5], true]);
+    });
+
+    it.each([
+      ["a seed", { ok: true, seed: [2] }],
+      ["a final refusal", { ok: false, e: { code: "FORBIDDEN", message: "No" } }],
+      ["a refusal to retry", { ok: false, e: { code: "INTERNAL", message: "Busy" } }],
+    ])("asked by a listener that hears %s, waits for its own seed", async (_name, first) => {
+      vi.useFakeTimers();
+      const { fake, live, items, refresh } = held();
+      const before = refresh();
+      const refreshed = refreshOnce(live.streams, key);
+      fake.answer("qd:stream:sub", 1, first);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([before(), refreshed(), fake.sent("qd:stream:sub").length]).toEqual([true, 0, 3]);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [3] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([items(), refreshed(), fake.sent("qd:stream:sub").length]).toEqual([[3], 1, 3]);
+    });
+
+    it("asked by a listener that hears of a revocation, waits for its own seed", async () => {
+      const { fake, live, items } = held();
+      const refreshed = refreshOnce(live.streams, key);
+      live.streams.revoked("chatService", "ticker", "lobby");
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([2, 0]);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      await tick();
+      expect([items(), refreshed()]).toEqual([[2], 1]);
+    });
+
+    it("asked twice by one listener, sends one subscribe now and one after its answer", async () => {
+      const { fake, live } = held();
+      void live.streams.refresh(key);
+      const refreshed = refreshOnce(live.streams, key, 2);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([3, 0]);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [3] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([4, 1]);
+      fake.answer("qd:stream:sub", 3, { ok: true, seed: [4] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([4, 2]);
     });
   });
 
