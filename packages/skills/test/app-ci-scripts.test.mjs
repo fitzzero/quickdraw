@@ -235,6 +235,80 @@ describe("app-ci.mjs test", () => {
     }
   });
 
+  describe("of an API with integration tests", () => {
+    const files = ["src/a.int.test.ts", "src/deep/b.int.test.ts", "src/deep/c.int.test.ts"];
+    const api = (...names) =>
+      folder({
+        "package.json": { workspaces: ["apps/*"] },
+        "apps/api/package.json": {
+          scripts: Object.fromEntries(names.map((name) => [name, "x"])),
+        },
+        "apps/api/vitest.int.config.ts": "",
+        ...Object.fromEntries(files.map((file) => [`apps/api/${file}`, ""])),
+      });
+    /** What runs on all machines together: integration files, shards of unit tests, `test`. */
+    const ran = (from, machines) => {
+      const steps = all(from, machines).flat();
+      const words = steps.flatMap(({ command }) => command);
+      return {
+        files: words.filter((word) => word.includes(".int.test.")).toSorted(),
+        shards: words.filter((word) => word.startsWith("--shard=")),
+        whole: steps.filter(({ command }) => command.join(" ") === "bun run test").length,
+      };
+    };
+    const shards = (machines) =>
+      Array.from({ length: machines }, (_, index) => `--shard=${index + 1}/${machines}`);
+    const inputs = {
+      MIGRATIONS: "auto",
+      IMAGES: "auto",
+      CLOUDFLARE: "auto",
+      TEST_MACHINES: "2",
+      BROWSER_MACHINES: "0",
+    };
+    const cases = [
+      {
+        name: "splits all of them with `test:unit`",
+        scripts: ["test", "test:unit"],
+        expected: (machines) => ({ files, shards: shards(machines), whole: 0 }),
+        notices: 0,
+      },
+      {
+        name: "runs `test` whole without `test:unit`, and says what it has to run",
+        scripts: ["test"],
+        expected: () => ({ files: [], shards: [], whole: 1 }),
+        notices: 1,
+      },
+      {
+        name: "splits the integration tests with neither script",
+        scripts: [],
+        expected: () => ({ files, shards: [], whole: 0 }),
+        notices: 0,
+      },
+    ];
+    for (const { name, scripts, expected, notices } of cases) {
+      it(name, () => {
+        const from = api(...scripts);
+        for (const machines of [1, 2, 3]) {
+          assert.deepEqual(ran(from, machines), expected(machines), `${machines} machines`);
+        }
+        const command = join(root, "scripts/app-ci.mjs");
+        const found = run(process.execPath, [command, "discover", "."], { cwd: from, env: inputs });
+        assert.equal(found.status, 0);
+        assert.match(found.stdout, /^(?:[a-z-]+=.*\n)+$/);
+        assert.match(found.stdout, /^test=true$/m);
+
+        const path = commands({ bun: "#!/bin/sh\nexit 0\n", bunx: "#!/bin/sh\nexit 0\n" });
+        const said = ["1", "2"].map((machine) => {
+          const args = [command, "test", ".", machine, "2"];
+          const { status, stdout } = run(process.execPath, args, { cwd: from, path });
+          assert.equal(status, 0);
+          return stdout.match(/^::notice::.*test:unit.*$/gm)?.length ?? 0;
+        });
+        assert.deepEqual(said, [notices, 0]);
+      });
+    }
+  });
+
   it("runs the whole of an API that has only the script `test`", () => {
     const small = folder({
       "package.json": { workspaces: { packages: ["apps/*"] } },
