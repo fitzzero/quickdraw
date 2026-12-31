@@ -56,12 +56,20 @@ query no `watch`. The kits' lists have none.
 | ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                                             |
 | show a change before the server answers                    | `useMutation`                               | `mutationOf`                                            |
 | let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                                               |
+| get a stream's latest items anew                           | let go of it and hold it again              | `refresh()` of `holdStream`                             |
 | stay in a room over every new connection                   | `useJoin`                                   | `holdJoin`                                              |
 | send on a channel                                          | `useChannel`                                | `channelOf`                                             |
 | hear an event                                              | `useEvent`                                  | `onEvent`                                               |
 | see who is in a room                                       | `usePresence`                               | `holdPresence`                                          |
 | search while somebody types                                | `useSearch`                                 | `holdQuery` of the search kit's method, per text        |
 | see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdQuery` and `callMethod` of the admin kit's methods |
+
+Code that is no hook in a React page, such as a game loop, takes the page's live
+data instead of a live store: `const { live } = useQuickdraw()`. `channelOf`,
+`onEvent`, `holdStream`, `holdJoin` and `holdPresence` work over it, on the
+page's own connection, and share each subscription with the hooks. Rows, lists,
+queries and mutations stay the hooks' there. A page has no live store of its
+own: `liveStoreOf` throws for a provider's connection.
 
 The last two have no function of their own there yet: the app waits for a
 pause in the typing itself, and asks each service's `adminMeta` what it may

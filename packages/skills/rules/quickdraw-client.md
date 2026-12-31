@@ -54,7 +54,7 @@ export function Providers({ children }: { readonly children: React.ReactNode }) 
   Never add retries around calls: the query hooks retry a read once after
   `INTERNAL`, and a write is retried only by its own `retry` option.
 - `useQuickdraw()` gives
-  `{ connection, status, isConnected, isKnown, reconnecting, userId, serviceAccess, hello, refusal, isRateLimited }`.
+  `{ connection, live, status, isConnected, isKnown, reconnecting, userId, serviceAccess, hello, refusal, isRateLimited }`.
   Gate on `isKnown` (the server's hello named the user; `userId` is then
   final, `null` meaning signed out), never on `isConnected` or `userId`
   alone: `userId` is `null` before the hello too, `isConnected` turns true
@@ -332,9 +332,22 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   as it changes; check `error` as well as the data. Call `release()` when
   done: the entry goes a tick after its last holding ends. For "Try again"
   after a final error, call the holding's `refresh()` (a row's, a scope's,
-  a query's): never let go of it and hold it anew. Never call
+  a query's, a stream's): never let go of it and hold it anew. A stream's
+  brings a new seed, which replaces the items. Never call
   `liveStoreOf` on a connection a `QuickdrawProvider` or `liveDataOf` uses
   (it throws): give the script its own connection.
+- Code that is no hook in a React page (a game loop, a canvas) takes the page's
+  live data: `const { live } = useQuickdraw()`, handed over in an effect with
+  `[live]`. `channelOf(live, ...)`, `onEvent`, `holdStream`, `holdJoin` and
+  `holdPresence` take it, and share each subscription with the hooks. Never put
+  a stream of many items a second through `useStream` and state, never write
+  frames on `connection.socket`, and never open a second connection for it. A
+  listener of `holdStream` gets the whole list each time: to handle each item
+  once, go on after the last one handled, or from the start when the list no
+  longer has it. Rows, collections, queries and mutations stay the hooks'
+  (`holdEntity` and the others throw for it). Under `mock.$Provider`,
+  `holdPresence` shows what `$presence` set; the mock's streams, channels and
+  events reach the mock's hooks only.
 - Several React-free rows, such as the names of whoever wrote something, are
   one `holdEntities`, never a `Map` of `holdEntity`: read `byId.get(id)`, and
   call its `hold(ids)` when the ids change.

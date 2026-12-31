@@ -25,6 +25,14 @@
 //   `qd:revoked { kind: "stream" }` (access lowered while subscribed) does
 //   the same as a `FORBIDDEN` refusal: the server took the socket out of the
 //   feed's room.
+// - `refresh` subscribes again while the feed is held, and the new seed
+//   replaces the items. An item the server sent before it answered may be in
+//   that seed too, so none of those may follow it: the feed is left first
+//   (`qd:stream:unsub`), and only what arrives after the server's answer to
+//   that is kept for the seed. A host has no such answer, but what it sends
+//   before a seed is older than it (a volatile item that overtakes the seed
+//   is dropped). Until then items are shown as before (`renewing`). A
+//   refresh while a subscribe is unanswered asks once that is answered.
 // - The last holder's release unsubscribes a tick later (`qd:stream:unsub`),
 //   unless the feed is held again first.
 // - A host-served stream (`serve: "host"`) is not the server's: its feed
@@ -48,6 +56,7 @@ import { hostLinksOf } from "../host/links";
 import { notifyEach } from "../watch";
 import { request, type LiveHost } from "./host";
 import { createRegistry, type Registry } from "./registry";
+import { answeredOrGone, createWaits, isGone, type Waits } from "./waits";
 
 /** The most items a feed keeps, whatever `max` asks for. */
 export const STREAM_MAX_ITEMS = 10_000;
@@ -100,6 +109,11 @@ export interface StreamStore {
   state(key: string): StreamState;
   /** Calls `listener` whenever the feed of `key` changes; returns the unsubscribe function. */
   listen(key: string, listener: () => void): () => void;
+  /**
+   * Asks for the seed of a held feed again (the module header). Resolves once
+   * a subscribe sent after this call was answered, or none will be.
+   */
+  refresh(key: string): Promise<void>;
   /** A `qd:stream` frame arrived. */
   receive(frame: unknown): void;
   /**
@@ -131,6 +145,15 @@ interface Feed {
   pending: unknown[] | undefined;
   /** Raised by every subscribe and by `forget`, so an older answer is ignored. */
   attempt: number;
+  /** Who waits for an answer (`refresh`), by the `attempt` that brings it. */
+  readonly waits: Waits;
+  /** A `refresh` came while a subscribe was unanswered: subscribe again after it. */
+  again: boolean;
+  /**
+   * True while what arrives was sent before the seed a refresh asked for:
+   * it is shown, and not kept to follow that seed.
+   */
+  renewing: boolean;
   /** Consecutive non-final refusals since the last good seed, revocation, connect, or user switch. */
   refusalAttempt: number;
   retry: ReturnType<typeof setTimeout> | undefined;
@@ -197,6 +220,31 @@ function answered(feeds: Feeds, feed: Feed, reply: Readonly<Record<string, unkno
   const items = latest([...seed, ...(feed.pending ?? [])], capOf(feed));
   feed.pending = undefined;
   setState(feeds, feed, Object.freeze({ items, isLoading: false, error: null }));
+  settled(feeds, feed);
+}
+
+/** The latest subscribe was answered, with a seed or a refusal: lets go who waited for it. */
+function settled(feeds: Feeds, feed: Feed): void {
+  feed.waits.answered(feed.attempt);
+  if (feed.again) {
+    subscribe(feeds, feed, true);
+  }
+}
+
+/** Starts another subscribe of `feed`; returns its number. */
+function nextAttempt(feed: Feed): number {
+  clearTimeout(feed.retry);
+  feed.retry = undefined;
+  feed.again = false;
+  feed.renewing = false;
+  feed.attempt += 1;
+  return feed.attempt;
+}
+
+/** Nobody is answered any more: the feed was closed, or its access revoked. */
+function endWaits(feed: Feed): void {
+  feed.again = false;
+  feed.waits.end();
 }
 
 /**
@@ -207,13 +255,10 @@ function answered(feeds: Feeds, feed: Feed, reply: Readonly<Record<string, unkno
 export const HOST_RETRY_MS = 1000;
 
 /** Holds a host-served feed over the way to its room's host, and settles it by what the host sends. */
-function subscribeHost(feeds: Feeds, feed: Feed): void {
-  clearTimeout(feed.retry);
-  feed.retry = undefined;
+function subscribeHost(feeds: Feeds, feed: Feed, isRenewal: boolean): void {
+  const attempt = nextAttempt(feed);
   feed.release?.();
   feed.release = undefined;
-  feed.attempt += 1;
-  const { attempt } = feed;
   const current = (): boolean => feed.attempt === attempt && feeds.registry.get(feed.key) === feed;
   const { s: service, stream } = feed.frame;
   const scope = feed.frame.scope ?? "";
@@ -222,6 +267,7 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
     feed.retry = undefined;
     feed.pending = undefined;
     setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
+    settled(feeds, feed);
   };
   if (!isName(scope) || scope.length > MAX_SCOPE_LENGTH) {
     refused(
@@ -242,6 +288,7 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
     return;
   }
   feed.pending = [];
+  feed.renewing = isRenewal;
   feed.release = hostLinksOf(feeds.host.connection).subscribe(feed.room, {
     service,
     stream,
@@ -265,7 +312,7 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
         feed.retry = setTimeout(
           () => {
             feed.retry = undefined;
-            subscribeHost(feeds, feed);
+            subscribeHost(feeds, feed, false);
           },
           HOST_RETRY_MS * (1 + Math.random() / 2),
         );
@@ -285,8 +332,9 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
         feed.refusalAttempt += 1;
         feed.retry = setTimeout(() => {
           feed.retry = undefined;
-          subscribeHost(feeds, feed);
+          subscribeHost(feeds, feed, false);
         }, delayMs);
+        settled(feeds, feed);
       }
     },
     lost: () => {
@@ -295,23 +343,33 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
         feed.retry = undefined;
         feed.refusalAttempt = 0;
         feed.pending = [];
+        feed.renewing = false;
       }
     },
   });
 }
 
-/** Sends `qd:stream:sub` for `feed` through the connection's lane, and settles the feed by its answer. */
-function subscribe(feeds: Feeds, feed: Feed): void {
+/**
+ * Sends `qd:stream:sub` for `feed` through the connection's lane, and settles
+ * the feed by its answer. For a renewal (`refresh`) the socket may be in the
+ * feed's room still, and leaves it first (the module header).
+ */
+function subscribe(feeds: Feeds, feed: Feed, isRenewal = false): void {
   if (feed.hosted) {
-    subscribeHost(feeds, feed);
+    subscribeHost(feeds, feed, isRenewal);
     return;
   }
   const { host } = feeds;
-  clearTimeout(feed.retry);
-  feed.retry = undefined;
-  feed.attempt += 1;
-  const { attempt } = feed;
+  const attempt = nextAttempt(feed);
   feed.pending = [];
+  if (isRenewal) {
+    const { subscriptionLane } = host.connection;
+    feed.renewing = subscriptionLane.leave(CLIENT_EVENTS.streamUnsub, feed.frame, () => {
+      if (feed.attempt === attempt) {
+        feed.renewing = false;
+      }
+    });
+  }
   request(host, CLIENT_EVENTS.streamSub, feed.frame, (outcome) => {
     if (feed.attempt !== attempt || feeds.registry.get(feed.key) !== feed) {
       return;
@@ -337,6 +395,7 @@ function subscribe(feeds: Feeds, feed: Feed): void {
           subscribe(feeds, feed);
         }, delayMs);
       }
+      settled(feeds, feed);
     } else if (outcome.kind === "retry") {
       clearTimeout(feed.retry);
       feed.retry = setTimeout(() => {
@@ -356,6 +415,7 @@ function closeFeed(feeds: Feeds, feed: Feed): void {
   feed.retry = undefined;
   feed.refusalAttempt = 0;
   feed.attempt += 1;
+  endWaits(feed);
   if (feed.hosted) {
     feed.release?.();
     feed.release = undefined;
@@ -379,6 +439,9 @@ function openFeed(target: StreamTarget, scope: string | undefined, key: string):
     maxes: new Map(),
     pending: undefined,
     attempt: 0,
+    waits: createWaits(),
+    again: false,
+    renewing: false,
     refusalAttempt: 0,
     retry: undefined,
     hosted: host !== undefined,
@@ -417,13 +480,24 @@ function receive(feeds: Feeds, value: unknown): void {
   if (feed === undefined) {
     return;
   }
-  if (feed.pending !== undefined) {
+  if (feed.pending !== undefined && !feed.renewing) {
     feed.pending = [...latest(feed.pending, capOf(feed) - 1), frame.item];
     return;
   }
   if (!feed.state.isLoading && feed.state.error === null) {
     const items = latest([...feed.state.items, frame.item], capOf(feed));
     setState(feeds, feed, Object.freeze({ ...feed.state, items }));
+  }
+}
+
+/** Asks for a held feed's seed again, once the subscribe on its way is answered, if there is one. */
+function renew(feeds: Feeds, feed: Feed): void {
+  feed.refusalAttempt = 0;
+  if (feed.pending === undefined) {
+    subscribe(feeds, feed, true);
+  } else {
+    // With a retry set, the next subscribe is still to be sent: it asks after this call.
+    feed.again = feed.retry === undefined;
   }
 }
 
@@ -440,6 +514,7 @@ function revoked(feeds: Feeds, key: string): void {
   feed.pending = undefined;
   const error = new QuickdrawError("FORBIDDEN", "Access to the stream was revoked");
   setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
+  endWaits(feed);
 }
 
 function listen(feeds: Feeds, key: string, listener: () => void): () => void {
@@ -471,6 +546,15 @@ export function createStreamStore(host: LiveHost): StreamStore {
       hold(feeds, target, scope, max),
     state: (key: string) => feeds.registry.get(key)?.state ?? PENDING_STREAM,
     listen: (key: string, listener: () => void) => listen(feeds, key, listener),
+    async refresh(key: string): Promise<void> {
+      const feed = feeds.registry.get(key);
+      if (feed !== undefined && !isGone(host.connection)) {
+        await answeredOrGone(host.connection, (done) => {
+          feed.waits.after(feed.attempt, done);
+          renew(feeds, feed);
+        });
+      }
+    },
     receive: (frame: unknown) => {
       receive(feeds, frame);
     },

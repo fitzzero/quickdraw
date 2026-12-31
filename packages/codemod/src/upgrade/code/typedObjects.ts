@@ -16,7 +16,7 @@ export interface NewFields {
   readonly types: Readonly<Record<string, readonly string[]>>;
   /** Whether `module` has these types, for a name that another entry of quickdraw's has too. */
   readonly isFrom?: (module: string) => boolean;
-  /** The members that give a whole object of such a type: `useEntity`. */
+  /** The members and functions that give a whole object of such a type: `useEntity`. */
   readonly givenBy?: readonly string[];
 }
 
@@ -64,16 +64,20 @@ export function withoutFields(
 
   /** Whether `node` is a whole `name` itself: quickdraw gave it, or it's declared as one. */
   const isWhole = (node: Node, name: string): boolean => {
-    const member = memberIn(Node.isCallExpression(node) ? node.getExpression() : node);
+    const giver = Node.isCallExpression(node) ? node.getExpression() : node;
+    const given = memberIn(giver)?.name ?? coreName(app, giver, isFrom) ?? "";
     const holder = Node.isIdentifier(node) ? declarationOf(app, node) : node;
     return (
-      givenBy.includes(member?.name ?? "") ||
-      (Node.isTyped(holder) && nameOf(holder.getTypeNode()) === name)
+      givenBy.includes(given) || (Node.isTyped(holder) && nameOf(holder.getTypeNode()) === name)
     );
   };
 
   const findingsAt = (object: Node, name: string): Finding[] => {
     const lacking = (types[name] ?? []).flatMap((field) => {
+      // `{ live }`: whatever a parameter holds, the field is there.
+      if (Node.isObjectLiteralExpression(object) && object.getProperty(field) !== undefined) {
+        return [];
+      }
       // What sets the field later comes too late for the type.
       const option = onEveryPath(shownOption(app, object, field));
       const isHidden = option.state === "hidden";

@@ -47,7 +47,7 @@ import {
 import { QuickdrawContext, useConnectionState, useQuickdrawContext } from "./context";
 import { createInvalidationCoordinator, reconnectJitter } from "./coordinator";
 import { bindConnection, isWatchedQuery } from "./createClient";
-import { liveDataOf } from "./live/liveData";
+import { liveDataOf, type LiveData } from "./live/liveData";
 import { reloadOncePerSession } from "./reload";
 import { refetchOnAccessChanges, sessionOf } from "./session";
 
@@ -84,6 +84,15 @@ export interface QuickdrawProviderProps<Contracts extends ContractMap> extends O
 export interface QuickdrawStatus {
   /** The provider's connection, for non-hook code such as `call`. */
   readonly connection: QuickdrawConnection;
+  /**
+   * The provider's live data, which the hooks read: the same object while the
+   * provider keeps its connection and `QueryClient`. For code that isn't a
+   * hook, such as a game loop, pass it to `channelOf`, `onEvent`,
+   * `holdStream`, `holdJoin` and `holdPresence`, which share its
+   * subscriptions with the hooks. Rows, collections, queries and mutations
+   * stay the hooks'.
+   */
+  readonly live: LiveData;
   readonly status: ConnectionStatus;
   /**
    * True while the connection is connected. It turns true before the
@@ -264,11 +273,13 @@ export function QuickdrawProvider<Contracts extends ContractMap>(
  * return userId === null ? <SignIn /> : <App />;
  */
 export function useQuickdraw(): QuickdrawStatus {
-  const { connection } = useQuickdrawContext("useQuickdraw");
+  const { connection, queryClient } = useQuickdrawContext("useQuickdraw");
+  const live = liveDataOf(connection, queryClient);
   const state = useConnectionState(connection);
   return React.useMemo(
     () => ({
       connection,
+      live,
       status: state.status,
       isConnected: state.status === "connected",
       isKnown: state.hello !== null,
@@ -279,6 +290,6 @@ export function useQuickdraw(): QuickdrawStatus {
       refusal: state.refusal,
       isRateLimited: Object.keys(state.backoff).length > 0,
     }),
-    [connection, state],
+    [connection, live, state],
   );
 }

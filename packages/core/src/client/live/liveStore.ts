@@ -39,10 +39,16 @@ import { createOverlaySlot, type OverlaySlot } from "./overlaySlot";
 import { claimLive } from "./owner";
 import { createStores, followConnection, type LiveData } from "./stores";
 
-/** A script's live data: the stores of `connection`, over a cache of their own. */
+/** Tells a live store from a `QueryClient`'s live data in the types: no object has it. */
+declare const LIVE_STORE: unique symbol;
+
+/**
+ * A script's live data: the stores of its connection, over a cache of their
+ * own. Whatever takes a {@link LiveData} takes it; what holds rows, scopes
+ * and queries takes nothing else (`liveStoreOf` makes one).
+ */
 export interface LiveStore extends LiveData {
-  /** The connection the store follows. */
-  readonly connection: QuickdrawConnection;
+  readonly [LIVE_STORE]: true;
 }
 
 /** What a live store works over: its cache, the overlays of its mutations, and its cache's session. */
@@ -58,7 +64,7 @@ const backings = new WeakMap<LiveStore, Backing>();
 function createLiveStore(connection: QuickdrawConnection): LiveStore {
   const cache = createMemoryCache();
   const overlays = createOverlaySlot((key) => cache.get(key));
-  const live = createStores({ connection, cache, overlays });
+  const live = createStores({ connection, cache, overlays }, cache) as LiveStore;
   listenToFrames(connection.socket, live);
   // Made once `followConnection` listens to the socket, and the same one after.
   const session = (): CacheSession =>
@@ -77,9 +83,8 @@ function createLiveStore(connection: QuickdrawConnection): LiveStore {
       overlays.start();
     }
   });
-  const store: LiveStore = Object.freeze({ ...live, connection });
-  backings.set(store, { cache, overlays, session: session() });
-  return store;
+  backings.set(live, { cache, overlays, session: session() });
+  return live;
 }
 
 /**
@@ -110,7 +115,9 @@ export function liveStoreOf(connection: QuickdrawConnection): LiveStore {
 function backingOf(store: LiveStore): Backing {
   const backing = backings.get(store);
   if (backing === undefined) {
-    throw new TypeError("not a live store: make one with liveStoreOf(connection)");
+    throw new TypeError(
+      "not a live store (liveStoreOf). In a page, rows, collections, queries and mutations are the hooks'; its live data is for channelOf, onEvent, holdStream, holdJoin and holdPresence",
+    );
   }
   return backing;
 }

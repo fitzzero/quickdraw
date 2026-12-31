@@ -22,8 +22,8 @@ const chat = defineContract("chatService", {
 const nothing = (): void => undefined;
 const mine = { id: "m1", chatId: "c1" };
 
-/** What `refresh()` asks for again. */
-export const REFRESHED = [
+/** Everything that is held, which `refresh()` asks for again. */
+export const HELD = [
   {
     name: "a row",
     hold: (live: LiveStore) => holdEntity(live, { contract: chat, id: "m1" }, nothing),
@@ -58,11 +58,6 @@ export const REFRESHED = [
     shown: { data: 1 },
     nothing: { data: undefined, isLoading: true },
   },
-] as const;
-
-/** Everything that is held. */
-export const HELD = [
-  ...REFRESHED,
   {
     name: "a feed",
     hold: (live: LiveStore) => holdStream(live, { contract: chat, stream: "logs" }, nothing),

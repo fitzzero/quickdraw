@@ -84,9 +84,11 @@ export interface SubscriptionLane {
    * never sent: a waiting `qd:sub` loses the ids, and an event that names
    * nothing else is answered with an error `isLetGo` knows. `event` is sent at
    * once for those the server may know of, which a subscribe was sent for on
-   * the current socket, and not at all when there are none.
+   * the current socket, and not at all when there are none. Returns whether
+   * it was sent: `left` is then called with the server's answer, which comes
+   * after everything the server sent for them.
    */
-  leave(event: UnsubscribeEvent, frame: object): void;
+  leave(event: UnsubscribeEvent, frame: object, left?: () => void): boolean;
   /** Events sent and not answered yet. */
   inFlight(): number;
   /** Events waiting for a slot. */
@@ -270,17 +272,23 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
       queue.push({ event, frame, keys: keysOf(frame), done });
       pump();
     },
-    leave(event: UnsubscribeEvent, frame: object): void {
+    leave(event: UnsubscribeEvent, frame: object, left?: () => void): boolean {
       checkSocket();
       const keys = keysOf(frame);
       const known = keys.map((key) => sent.delete(key));
       dropWaiting(new Set(keys));
-      if (known.includes(true) && host.socket.connected) {
-        const left = known.includes(false)
+      const sends = known.includes(true) && host.socket.connected;
+      if (sends) {
+        const rest = known.includes(false)
           ? withIds(frame, (_, position) => known[position] === true)
           : frame;
-        (host.socket as unknown as Emitter).emit(event, left);
+        (host.socket as unknown as Emitter).emit(
+          event,
+          rest,
+          ...(left === undefined ? [] : [left]),
+        );
       }
+      return sends;
     },
     inFlight: () => inFlight,
     waiting: () => queue.length,

@@ -1,4 +1,4 @@
-// `onEvent(store, { contract, event }, listener)` (RFC 0003 sections 8.3,
+// `onEvent(live, { contract, event }, listener)` (RFC 0003 sections 8.3,
 // 11.5 and 12.5): hears a contract's typed room events without React, from
 // the event handlers `useEvent` registers with too (`events.ts`). The socket
 // gets the events of the rooms a method joined it to (`ctx.rooms.join`), so
@@ -12,7 +12,7 @@ import type { ContractFacts } from "../../contract/facts";
 import type { EventName, EventPayloadOf } from "../../contract/infer";
 import type { EventHandler } from "./events";
 import type { Releasable } from "./holding";
-import type { LiveStore } from "./liveStore";
+import type { LiveData } from "./stores";
 
 /** The event {@link onEvent} hears. */
 export interface OnEventTarget<C extends AnyContract, K extends EventName<C>> {
@@ -23,7 +23,8 @@ export interface OnEventTarget<C extends AnyContract, K extends EventName<C>> {
 /**
  * Calls `listener` with the payload of each event `target.event` of
  * `target.contract` the socket receives, until `release()`: every one, as it
- * arrives. Throws a `TypeError` for an event the contract does not declare.
+ * arrives. `live` is a live store, or a provider's live data
+ * (`useQuickdraw().live`). Throws a `TypeError` for an event the contract does not declare.
  *
  * @example
  * const cursors = onEvent(live, { contract: task, event: "cursorMoved" }, ({ userId, x, y }) => {
@@ -31,7 +32,7 @@ export interface OnEventTarget<C extends AnyContract, K extends EventName<C>> {
  * });
  */
 export function onEvent<C extends AnyContract, K extends EventName<C>>(
-  store: LiveStore,
+  live: LiveData,
   target: OnEventTarget<C, K>,
   listener: (payload: EventPayloadOf<C, K>) => void,
 ): Releasable {
@@ -41,6 +42,6 @@ export function onEvent<C extends AnyContract, K extends EventName<C>>(
     throw new TypeError(`onEvent: ${contract.name} declares no event ${event}`);
   }
   return Object.freeze({
-    release: store.events.on(contract.name, event, listener as EventHandler),
+    release: live.events.on(contract.name, event, listener as EventHandler),
   });
 }

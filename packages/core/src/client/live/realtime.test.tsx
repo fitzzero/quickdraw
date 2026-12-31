@@ -4,21 +4,29 @@
 // after a reconnect; `useChannel` sends what the server's handler receives,
 // every message of a burst, and drops one only while the connection is
 // backed up; `useEvent` hears the typed events of the rooms its socket is
-// in; `usePresence` follows who joins and leaves an app room. Then the same
-// members on a mock client.
+// in; `usePresence` follows who joins and leaves an app room. Then code that
+// is no hook, over the page's own live data (`useQuickdraw().live`), and the
+// same members on a mock client.
 
 import { act, render, waitFor, within } from "@testing-library/react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import { defineContract, mutation, QuickdrawError } from "../../index";
 import { FAST_BACKLOG_BYTES } from "../../protocol/version";
+import { tick } from "../../server/__tests__/fixtures";
 import { initQuickdraw, type Principal } from "../../server/index";
 import { createMockClient, renderWithQuickdraw } from "../../testing/client";
 import { createTestApp, type TestApp } from "../../testing/index";
 import { outgoing } from "../__tests__/fixtures";
 import { createQuickdrawClient } from "../createClient";
 import { useQuickdraw } from "../provider";
+import { channelOf } from "./channelOf";
+import { holdJoin } from "./holdJoin";
+import { holdPresence } from "./holdPresence";
+import { holdStream } from "./holdStream";
+import { onEvent } from "./onEvent";
+import type { LiveData } from "./stores";
 import { usePresence } from "./usePresence";
 
 const server = initQuickdraw<{ principal: Principal }>();
@@ -538,6 +546,166 @@ describe("frames from a later revision of protocol 5", () => {
     await act(async () => {
       expect(await qd.room.exit.call({ room: "lobby" })).toBe(true);
     });
+  });
+});
+
+describe("the live data of a page, for code that is no hook", () => {
+  /** Gives the page's live data to `take`, as a component that starts a game does. */
+  function Page({ take }: { readonly take: (live: LiveData) => void }) {
+    const { live } = useQuickdraw();
+    useEffect(() => {
+      take(live);
+    }, [live, take]);
+    return <p>page</p>;
+  }
+
+  async function open(ui: ReactNode = null) {
+    const app = await start();
+    const taken: LiveData[] = [];
+    const take = (live: LiveData): void => {
+      taken.push(live);
+    };
+    const page = (more: ReactNode) => (
+      <>
+        <Page take={take} />
+        {more}
+      </>
+    );
+    const view = await renderWithQuickdraw(page(ui), { app, as: ada, client: qd });
+    const live = taken[0] as LiveData;
+    return {
+      app,
+      live,
+      taken,
+      view,
+      show: (more: ReactNode) => {
+        view.rerender(page(more));
+      },
+    };
+  }
+
+  it("joins, sends, hears and sees who is there, over the provider's connection", async () => {
+    const { live, taken, view } = await open(<Lobby />);
+    expect(live.connection).toBe(view.connection);
+    const heard: string[] = [];
+    const held = [
+      holdJoin(live, { contract: room, method: "enter", input: { room: "lobby" } }, () => {}),
+      onEvent(live, { contract: room, event: "shouted" }, ({ text }) => heard.push(text)),
+    ];
+    const present = holdPresence(live, { room: "lobby" }, () => {});
+    await view.findByText("present [ada]");
+    expect(present.current()).toEqual(["ada"]);
+    const cursor = channelOf(live, { contract: room, channel: "cursor" });
+    expect(cursor.isReady).toBe(true);
+    cursor.send({ x: 4 });
+    await qd.room.shout.call({ room: "lobby", text: "go" });
+    await waitFor(() => {
+      expect([heard, cursors]).toEqual([["go"], [{ userId: "ada", x: 4, y: 0 }]]);
+    });
+    await view.disconnect();
+    await view.reconnect();
+    await view.findByText("present [ada]");
+    // One object over a reconnect, so what an effect makes with it stays.
+    expect(new Set(taken).size).toBe(1);
+    for (const each of [...held, present]) {
+      each.release();
+    }
+  });
+
+  it("holds a feed together with a hook: one subscribe, and one unsubscribe after both", async () => {
+    const { app, live, view, show } = await open();
+    const sent = outgoing(view.connection);
+    const frames = (event: string) => sent.filter(([name]) => name === event);
+    const ticker = app.server.stream(room, "ticker");
+    const feed = holdStream(live, { contract: room, stream: "ticker", scope: "lobby" }, () => {});
+    show(<Ticker scope="lobby" />);
+    await view.findByText("ticks []");
+    ticker.push("lobby", { n: 1 });
+    await view.findByText("ticks [1]");
+    expect(feed.current().items).toEqual([{ n: 1 }]);
+    show(null);
+    await act(async () => {
+      await tick();
+    });
+    ticker.push("lobby", { n: 2 });
+    await waitFor(() => {
+      expect(feed.current().items).toEqual([{ n: 1 }, { n: 2 }]);
+    });
+    expect([frames("qd:stream:sub").length, frames("qd:stream:unsub").length]).toEqual([1, 0]);
+    feed.release();
+    await waitFor(() => {
+      expect(frames("qd:stream:unsub")).toHaveLength(1);
+    });
+    expect(frames("qd:stream:sub")).toHaveLength(1);
+  });
+
+  it("refresh() replaces the items with the server's latest, for the hook too", async () => {
+    const { app, live, view } = await open(<Ticker scope="lobby" />);
+    const ticker = app.server.stream(room, "ticker");
+    const feed = holdStream(live, { contract: room, stream: "ticker", scope: "lobby" }, () => {});
+    await view.findByText("ticks []");
+    // The server keeps the latest three.
+    for (const n of [1, 2, 3, 4]) {
+      ticker.push("lobby", { n });
+    }
+    await view.findByText("ticks [1,2,3,4]");
+    await act(async () => {
+      await feed.refresh();
+    });
+    expect(feed.current().items).toEqual([{ n: 2 }, { n: 3 }, { n: 4 }]);
+    view.getByText("ticks [2,3,4]");
+    ticker.push("lobby", { n: 5 });
+    await view.findByText("ticks [2,3,4,5]");
+    feed.release();
+    await feed.refresh();
+    act(() => {
+      view.connection.close();
+    });
+    // Nothing is coming to answer it.
+    const closed = holdStream(live, { contract: room, stream: "ticker", scope: "lobby" }, () => {});
+    await closed.refresh();
+    closed.release();
+  });
+
+  it("shows nothing of the last user's while new credentials await their hello", async () => {
+    const { app, live, view } = await open();
+    const feed = holdStream(live, { contract: room, stream: "ticker", scope: "lobby" }, () => {});
+    const present = holdPresence(live, { room: "lobby" }, () => {});
+    await qd.room.enter.call({ room: "lobby" });
+    app.server.stream(room, "ticker").push("lobby", { n: 1 });
+    await waitFor(() => {
+      expect([feed.current().items, present.current()]).toEqual([[{ n: 1 }], ["ada"]]);
+    });
+    act(() => {
+      view.connection.setAuth({ principal: bo });
+    });
+    expect(view.connection.getState().hello).toBe(null);
+    expect([feed.current(), present.current()]).toEqual([
+      { items: [], isLoading: true, error: null },
+      [],
+    ]);
+    await waitFor(() => {
+      expect(feed.current().items).toEqual([{ n: 1 }]);
+    });
+    feed.release();
+    present.release();
+  });
+
+  it("is there under a mock's provider, with the presence a test sets", async () => {
+    const mock = createMockClient({ room });
+    const taken: LiveData[] = [];
+    render(<Page take={(live) => taken.push(live)} />, { wrapper: mock.$Provider });
+    const present = holdPresence(taken[0] as LiveData, { room: "lobby" }, () => {});
+    expect(present.current()).toEqual([]);
+    act(() => {
+      mock.$presence("lobby", ["ada", "bo"]);
+    });
+    expect(present.current()).toEqual(["ada", "bo"]);
+    act(() => {
+      mock.$session({ isKnown: false });
+    });
+    expect(present.current()).toEqual([]);
+    present.release();
   });
 });
 

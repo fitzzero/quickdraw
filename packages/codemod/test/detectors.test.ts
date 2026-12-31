@@ -20,6 +20,7 @@ import { mockSession } from "../src/upgrade/notes/mock-session";
 import { mockSignInPath } from "../src/upgrade/notes/mock-sign-in-path";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { pageAsksAKit } from "../src/upgrade/notes/page-asks-a-kit";
+import { pageLiveData } from "../src/upgrade/notes/page-live-data";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
@@ -4106,6 +4107,22 @@ export const store: EntityStore = { size: 1 };
 export const row: UseEntityResult = { data };
 `,
       "apps/web/src/own.ts": "export interface UseEntityResult { data: unknown }\n",
+    });
+  });
+});
+
+describe("page-live-data", () => {
+  it("finds the statuses and live data that are written out without a new field", () => {
+    expectPlaces(pageLiveData, {
+      "apps/web/test/status.ts": `import { liveDataOf, useQuickdraw, type LiveData, type QuickdrawStatus, type StreamStore } from "@fitzzero/quickdraw-core/client";
+export const away: QuickdrawStatus = { connection, status: "connecting", userId: null }; // here: a \`QuickdrawStatus\` without \`live\`
+export const back: QuickdrawStatus = { connection, live: liveDataOf(connection, queryClient), status: "connected" };
+export const signedIn: QuickdrawStatus = { ...back, userId: "ada" };
+export const own = (): QuickdrawStatus => ({ ...useQuickdraw(), userId: "ada" });
+export const data = { entities, collections, streams, events, presence } as LiveData; // here: a \`LiveData\` without \`connection\`
+export const spied: LiveData = { ...liveDataOf(connection, queryClient), events };
+export const feeds = { hold, state, listen } as StreamStore; // here: a \`StreamStore\` without \`refresh\`
+`,
     });
   });
 });

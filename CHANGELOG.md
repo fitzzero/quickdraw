@@ -19,9 +19,26 @@ places of that change in an app, or makes the edit.
   on the server and in a test. A page alone kept the mark of the admin or the search
   kit. `{ ...kit.adminList, describe }` without `query` stays the kit's method
   everywhere. (note: none, the server has taken the copy for a plain query all along)
+- **`useQuickdraw()` returns `live`, too:** the live data that the page's hooks read, for
+  code that is no hook (below). `LiveData` has the `connection` that it follows, and a
+  `StreamStore` has `refresh`. An object that an app writes out as a `QuickdrawStatus`, a
+  test's stand-in for the hook for example, doesn't compile without the field, and a test
+  that compares everything the hook returns fails until it allows it. (note:
+  page-live-data)
 
 ### Added
 
+- **A game loop in a React page sends and hears without a hook.** `channelOf`, `onEvent`,
+  `holdStream`, `holdJoin` and `holdPresence` take the page's live data now:
+  `const { live } = useQuickdraw()`. So no 40 Hz stream has to go through React state, and
+  nobody writes the protocol's frames by hand. A stream that a hook and `holdStream` both
+  hold is subscribed once, until the last of them lets go. `live` stays the same object for
+  as long as the page has its connection. Rows, collections, queries and mutations stay the
+  hooks': `holdEntity` and the others still take a live store of a script only, and say so.
+- **`holdStream(...).refresh()` asks for a new seed,** from the server or from the room's
+  host. It replaces the items, for the hooks that show the stream, too. The items stay until
+  then, and none shows twice. An app that let go of a stream for some milliseconds to get a
+  new seed no longer has to.
 - **An app's checks on GitHub come with the package.** An app calls
   `.github/workflows/app-ci.yml` of this repository from a `ci.yml` of twelve lines and
   gets the template's whole CI: a scan for secrets, the dependency audit, migrations,
