@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "budgets": {
+    "reconnect with unchanged grants": {
+      "statements": 5,
+      "bytes": 458,
+      "calls": [
+        {
+          "call": "taskService.countOnBoard",
+          "statements": 1,
+          "bytes": 21
+        }
+      ]
+    }
+  }
+}

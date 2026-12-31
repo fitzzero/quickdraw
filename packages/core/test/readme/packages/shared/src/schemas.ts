@@ -9,7 +9,7 @@ export const taskSchema = z.object({
   status: z.string(),
   ordinal: z.number(),
   assigneeId: z.string().nullable(),
-  notes: z.string().nullable(),
+  notes: z.string().nullable().describe("What only the task's Admins read."),
 });
 
 /** The lean shape a board shows. */

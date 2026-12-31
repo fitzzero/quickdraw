@@ -394,7 +394,31 @@ function newSession(
   lane: SubscriptionLane,
   retry: Retry,
 ): Session {
-  return { established: false, epoch: 0, hold: createCallHold(socket), topics, lane, retry };
+  return {
+    established: false,
+    epoch: 0,
+    hold: createCallHold(socket),
+    grantsChanged: new Set(),
+    topics,
+    lane,
+    retry,
+  };
+}
+
+/**
+ * Calls `listener` when a `qd:hello` names other `serviceAccess` grants for
+ * the same user than the connection last held (from its previous hello or
+ * `qd:access` push): the user's grants changed while the connection was away.
+ * Not on the first hello, not after `setAuth` or a session the server ended,
+ * and not when another user acts on the connection. Returns the unsubscribe
+ * function.
+ */
+export function onHelloAccessChange(
+  connection: QuickdrawConnection,
+  listener: () => void,
+): () => void {
+  const session = sessions.get(connection);
+  return session === undefined ? () => undefined : addListener(session.grantsChanged, listener);
 }
 
 /**
@@ -528,6 +552,8 @@ interface Session {
   ended?: { readonly hello: HelloFrame | null } | undefined;
   /** The calls held until the socket's own hello confirms it (`callHoldOf`). */
   readonly hold: CallHold;
+  /** Listeners told when a reconnect's `qd:hello` names other grants for the same user. */
+  readonly grantsChanged: Set<() => void>;
   readonly topics: Topics;
   readonly lane: SubscriptionLane;
   readonly retry: Retry;
@@ -762,17 +788,46 @@ function listenToSocket(wiring: Wiring): void {
   });
 }
 
+/** The user a hello names: its `userId`, or `null` for an anonymous socket. */
+function helloUser(hello: unknown): string | null {
+  return isRecord(hello) && typeof hello.userId === "string" ? hello.userId : null;
+}
+
+/** True when `a` and `b` hold the exact same service grants. */
+function sameGrants(
+  a: Readonly<Record<string, unknown>>,
+  b: Readonly<Record<string, unknown>>,
+): boolean {
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && b[key] === a[key])
+  );
+}
+
 /** The pushes a server sends the whole connection. */
 function listenToPushes(wiring: Wiring): void {
   const { socket, store, lifecycle, session } = wiring;
   socket.on(SERVER_EVENTS.hello, (frame) => {
     // The calls held for it go first (or are refused), before anything the hello sets off.
     session.hold.confirm(frame);
+    const before = store.get();
     const grants = isRecord(frame) && isRecord(frame.serviceAccess) ? frame.serviceAccess : null;
+    const grantsChanged =
+      before.hello !== null &&
+      before.serviceAccess !== null &&
+      grants !== null &&
+      helloUser(before.hello) === helloUser(frame) &&
+      !sameGrants(before.serviceAccess, grants);
     store.set({ hello: frame, serviceAccess: grants as HelloFrame["serviceAccess"] | null });
     notifyEach(wiring.hellos, (entry) => {
       sayHello(wiring.hellos, entry, frame);
     });
+    if (grantsChanged) {
+      notifyEach(session.grantsChanged, (listener) => {
+        listener();
+      });
+    }
   });
   socket.on(SERVER_EVENTS.access, (frame) => {
     if (isRecord(frame) && isRecord(frame.serviceAccess)) {

@@ -4,6 +4,45 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **A change of rights goes through by itself when another write was in its way.**
+  Somebody changes who may read a board while others draw there, and now and then
+  they read "try again". Nothing was wrong: two writes met in the database, and it
+  refused one of them. Now the server makes that change again by itself, up to three
+  tries in all, and says `CONFLICT` only after the third. This holds for every change
+  of the sharing kit (access lists and members) and for `reorder`. Each try reads the
+  rows and the caller's rights anew, so whoever lost their right meanwhile is refused.
+  **The sharing kit's `onChange` runs again with its change.** What it writes with its
+  `db` is stored once. A mail or a push that it sends could go out twice: write a row
+  that a job sends from, or send once the kit's handler has returned. An app that
+  tries again after a `CONFLICT` can go on doing so.
+  (note: none, only two writes that meet in the same moment show it)
+
+### Fixed
+
+- **A page that was away while its user's grants changed reloads what it shows as
+  soon as it is back.** Before this, a reconnect asked again only for watched or
+  stale queries, so an unwatched fresh query stayed on screen for up to five minutes
+  even though the server's `qd:hello` already carried the user's new `serviceAccess`.
+  Now a reconnect's `qd:hello` that names other grants for the same user reloads
+  every query with the reconnect's jitter (marking inactive cached queries stale),
+  asking each query at most once and doing no extra work when grants are unchanged.
+
+### Docs and skills
+
+- **A new model or field gets its name from schema.org, and a field can have a
+  sentence of its own.** `quickdraw-new-service` states the five naming rules for
+  models and fields (schema.org's word when it means the same, Prisma's names for
+  database timestamps, plain words otherwise), and `quickdraw-new-service`,
+  `quickdraw-services.md`, `quickdraw-api-docs` and the README note that schema
+  fields can carry `.describe(...)` for the API docs and MCP tool inputs.
+- **The API docs show the limits, the format and the sentence of a field that may
+  be null.** An app that has its pages in the repository runs its `docs:generate`
+  once, or `docs:check` says that they are old.
+
 ## [5.6.0] - 2026-12-30
 
 ### Behavior changes

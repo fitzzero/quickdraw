@@ -48,6 +48,10 @@ export const task = defineContract("taskService", {
   bridge uses a method's as its tool's description, and `quickdraw-docs`
   leads each section with it. Lint's `require-describe` warns on each one
   missing; kits' contract halves write their own.
+- A field can have a sentence as well, where its name and its limits don't
+  say enough: `text: z.string().max(10_000).describe("Plain text, shown as it was typed.")`.
+  The API docs and an agent's tool show it. How a field gets its name: the
+  skill `quickdraw-new-service`, step 1.
 - Schemas are any Standard Schema. Use Zod 4.2 or later: MCP tools, the admin
   kit, projection keys and `quickdraw-docs` read their JSON Schema.
 - Methods, collections, streams, channels and events share one namespace
@@ -431,7 +435,11 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   `crud.handlers(task, { access: { get: { entry: "Read" }, ... }, prepare })`.
 - `search.contract({ entity, fields, item?, scope? })` with `search.handlers(task, { access })`.
 - `sharing.contract({ mode: "acl" | "members" })` with `sharing.handlers(project)`,
-  on a service whose policy has a `jsonAcl` or `members`.
+  on a service whose policy has a `jsonAcl` or `members`. Its `onChange` runs
+  inside the change's transaction, which the server begins again, up to three
+  tries, when another write was in the way: write with its `db` only, and never
+  send a mail, a push or a room event there, which could go out twice. Write a
+  row that a job sends from, or send once the kit's handler has returned.
 - `admin.contract({ entity })` with `admin.handlers(task)` (`{ service: "Admin" }` by default).
   Name what an admin may change with `editable: ["title", "status"]` (on
   `admin.contract` too, so the input schemas and MCP tools name only those):

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "budgets": {
+    "invite a member": {
+      "statements": 6,
+      "bytes": 83,
+      "calls": [
+        {
+          "call": "projectService.invite",
+          "statements": 4,
+          "bytes": 83
+        }
+      ]
+    },
+    "share a project": {
+      "statements": 7,
+      "bytes": 125,
+      "calls": [
+        {
+          "call": "projectService.share",
+          "statements": 5,
+          "bytes": 125
+        }
+      ]
+    }
+  }
+}

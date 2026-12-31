@@ -10,7 +10,9 @@
 // would let two changes that run at once both read the old list and the
 // second write drop the first (an unshare undone), or two Admin members each
 // see the other and both leave. Under SERIALIZABLE the database fails one of
-// them instead; the kit answers it `CONFLICT`, and the caller may try again.
+// them instead, and the kit runs that one again from its beginning
+// (`../transactions.ts`): it reads the caller's level and the rows anew. One
+// that fails three times is `CONFLICT`.
 
 import type { SharingChange, SharingOnChange } from "./types";
 import { QuickdrawError } from "../../../protocol/errors";
@@ -75,16 +77,21 @@ export function tableOf(db: unknown, model: string): ModelDelegate {
  * Runs `fn` in a SERIALIZABLE interactive transaction of the database
  * client: its writes join the call's unit of work when it commits and are
  * dropped when it rolls back. A transaction the database fails for a
- * concurrent one is `CONFLICT`.
+ * concurrent one runs again, `fn` and the app's `onChange` with it, and is
+ * `CONFLICT` when it fails three times.
  */
-export async function inSerializable<T>(db: unknown, fn: (tx: unknown) => Promise<T>): Promise<T> {
-  return await inKitTransaction(db, fn, {
+export async function inSerializable<T>(
+  call: SharingCall,
+  fn: (tx: unknown) => Promise<T>,
+): Promise<T> {
+  return await inKitTransaction(call.db, fn, {
     owner: "The sharing kit's changes",
+    signal: call.ctx.signal,
     conflict: "Another change to this row's access ran at the same time; try again",
   });
 }
 
-/** Tells the app's `onChange` about a change, inside its transaction (`tx`). */
+/** Tells the app's `onChange` about a change, inside its transaction (`tx`): once per try. */
 export async function notifyChange(
   onChange: SharingOnChange | undefined,
   call: SharingCall,

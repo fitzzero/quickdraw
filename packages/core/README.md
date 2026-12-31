@@ -356,7 +356,7 @@ export const taskSchema = z.object({
   status: z.string(),
   ordinal: z.number(),
   assigneeId: z.string().nullable(),
-  notes: z.string().nullable(),
+  notes: z.string().nullable().describe("What only the task's Admins read."),
 });
 
 /** The lean shape a board shows. */
@@ -587,7 +587,10 @@ export const healthContract = defineContract("healthService", {
   the contract itself (what the service is for), each method (its MCP tool's
   description), collection, stream, channel and event. `quickdraw-docs`
   leads each section of the API docs with it. It is optional in the types;
-  lint's `require-describe` (a warning) lists each member without one.
+  lint's `require-describe` (a warning) lists each member without one. A field
+  of a schema can have one, too, as the schemas further up show:
+  `quickdraw-docs` prints it beside the field and an agent's tool has it in
+  its input. Lint does not ask for it.
 - `output` is a schema, or a projection: `"entity"`, a named projection,
   `nullable("entity")` or `listOf("card")`. A handler returns database rows
   for a projection output, and the framework projects them.
@@ -2402,9 +2405,11 @@ export function TaskDetail({ id }: { readonly id: string }) {
   meanwhile) or stale are refetched, each after a random delay of up to
   `reconnectJitterMs` (2,000 ms by default), so clients that reconnect
   together, after a server restart say, do not refetch in one burst; cached
-  data stays on screen until then. `reconnectJitterMs={0}` refetches them at
-  once; a client without React passes `jitterMs` to the coordinator's
-  `refetchAfterReconnect`.
+  data stays on screen until then. When the reconnect's `qd:hello` names other
+  service grants for the same user than before, every query is refetched with
+  that same jitter instead, and each one at most once. `reconnectJitterMs={0}`
+  refetches them at once; a client without React passes `jitterMs` to the
+  coordinator's `refetchAfterReconnect` and to `refetchOnAccessChanges`.
 - `useCollection` holds one scope: its index (the members, in order), the
   items loaded, and `loadMore`/`loadItems`; `view` filters the members by a
   view of the contract, for the user the server's hello names; `load: "all"`
@@ -2420,7 +2425,8 @@ export function TaskDetail({ id }: { readonly id: string }) {
   quickdraw cached, and no `useQuery` of the client shows a placeholder made
   from it (`placeholderData` such as `keepPreviousData`), nor `useSearch` its
   last results; new credentials for the same user refetch it; new grants
-  (`qd:access`) refetch every query. Live entries never take a placeholder,
+  (`qd:access`, or a reconnect's `qd:hello` with other grants for the same
+  user) refetch every query. Live entries never take a placeholder,
   whatever `placeholderData` default the `QueryClient` sets: `useEntity`,
   `useCollection` and a search's held scope show nothing of another row,
   scope or user while a new id, scope or user loads. A mounted mutation
@@ -3177,8 +3183,10 @@ export const taskService = qd.defineService(task, {
   null one is each caller's own. The rows it names are read through that
   same filter, so a policy whose filter matches no row (a `resolver` without
   `where`) moves nothing below a service-wide grant, as its lists show
-  nothing. Moves run SERIALIZABLE: two at
-  once into one gap fail one of them with `CONFLICT` (try again).
+  nothing. Moves run SERIALIZABLE: of two at
+  once into one gap the database fails one, and the server makes that one
+  again by itself, with the caller's rights and the list read anew. It is
+  `CONFLICT` (try again) only when three tries in a row met another write.
 - The generated inputs carry JSON Schema, so the kit's methods are MCP tools
   too. For hand-written handlers, `./server` has `requireRow(row, message?)`
   (`NOT_FOUND` for a missing row) and `nextOrdinal(db, model, where)`.
@@ -3504,8 +3512,11 @@ export const projectService = qd.defineService(project, {
   writes nothing.
 - Each change reads and writes in one SERIALIZABLE transaction, so two
   changes to one row at once cannot lose one or both remove the last two
-  Admins: the database fails the second, which answers `CONFLICT` (try
-  again). The writes go through the tracked client, so the flush revokes
+  Admins: the database fails the second. It also fails a change when
+  something else stored the same row in the same moment. The server then makes
+  the change again by itself, from its beginning: a caller who lost their
+  level meanwhile is refused. It is `CONFLICT` (try again) only when three
+  tries in a row met another write. The writes go through the tracked client, so the flush revokes
   the live subscriptions of whoever lost access (`qd:revoked`) and sends
   the `via` collections over the table `added` and `removed`; the kit sends
   nothing itself. The by-name methods tell a row's owner whether an account
@@ -3521,6 +3532,15 @@ export const projectService = qd.defineService(project, {
   commits: a join that runs before the commit (a check that still sees the
   old list) puts the user back until they disconnect, and a change whose
   commit fails has still taken them out until their next connection.
+- **`onChange` can run more than once for one change**, up to three times:
+  when another write was in the way, the transaction is rolled back and
+  begins again, `onChange` with it. What it writes with its `db` is stored
+  once, with the change. What it does elsewhere is not taken back: a mail, a
+  push, a call to another service or a room event sent there can go out
+  twice, or for a change that is refused in the end. So write down with `db`
+  what is to be sent (a row that a job sends from), or send it in the method,
+  once the kit's handler has returned. `ctx.rooms.leave` there is fine: doing
+  it twice does no harm.
 
 ### Admin kit
 
@@ -5940,7 +5960,8 @@ one page per service (its `describe`, its entity and field tiers,
 projections, methods with their `describe`, kind, default MCP tool name
 (`{service}_{method}`: a registry's `name`, `include` and `exclude` options
 are not visible to the command), the MCP read-only hint on a query, input
-fields and output, collections, streams, channels and events with their
+fields and output, with their limits and their own `describe`, collections,
+streams, channels and events with their
 `describe`, from the schemas' JSON Schema where they have one) and a
 `README.md` index that lists each service's `describe`. It reads contracts (and, with `--services`, the
 services' definitions), never source code.

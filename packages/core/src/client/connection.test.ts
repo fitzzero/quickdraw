@@ -19,6 +19,7 @@ import {
   callHoldOf,
   isServerDisconnect,
   isSessionRefusal,
+  onHelloAccessChange,
   type ConnectionState,
   type QuickdrawConnection,
 } from "./connection";
@@ -662,6 +663,80 @@ describe("createQuickdrawConnection", () => {
     expect(connection.getState().backoff.query).toBe(ends);
     connection.close();
     expect(connection.getState()).toMatchObject({ status: "idle", backoff: {} });
+  });
+
+  it("tells onHelloAccessChange only when a subsequent hello names other grants for the same user", async () => {
+    const grants = new Map<string, Record<string, "Read" | "Moderate">>([
+      ["alice", { probeService: "Read" }],
+      ["bob", { probeService: "Moderate" }],
+    ]);
+    let sessionUser = alice;
+    const { app } = await harness.start({
+      auth: {
+        authenticate: () => sessionUser,
+        loadServiceAccess: (userId) => grants.get(userId) ?? {},
+      },
+    });
+    const connection = harness.connection(app.url, { auth: {} });
+    const changes = vi.fn();
+    const stop = onHelloAccessChange(connection, changes);
+    connection.open();
+    await until(() => connection.getState().hello !== null);
+    // First hello is not a change.
+    expect(changes).not.toHaveBeenCalled();
+
+    const rotateAndWait = async (): Promise<void> => {
+      const before = connection.getState().hello;
+      app.server.rotate({ withinMs: 0 });
+      await until(() => {
+        const { status, hello } = connection.getState();
+        return status === "connected" && hello !== null && hello !== before;
+      });
+    };
+
+    // Same grants on reconnect: silent.
+    await rotateAndWait();
+    expect(changes).toHaveBeenCalledTimes(0);
+
+    // Changed grant on reconnect: fires once.
+    grants.set("alice", { probeService: "Moderate" });
+    await rotateAndWait();
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    // Live qd:access lowers the grant; reconnecting with that same grant is silent.
+    grants.set("alice", { probeService: "Read" });
+    await app.server.access.refresh("alice");
+    await until(() => connection.getState().serviceAccess?.probeService === "Read");
+    expect(changes).toHaveBeenCalledTimes(1);
+    await rotateAndWait();
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    // Another user arriving on the same connection (cookie switched): silent.
+    sessionUser = bob;
+    await rotateAndWait();
+    expect(connection.getState().hello?.userId).toBe("bob");
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    // New credentials via setAuth clear hello first: silent.
+    sessionUser = alice;
+    grants.set("alice", {});
+    connection.setAuth({ refreshed: true });
+    await until(() => connection.getState().hello?.userId === "alice");
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    // Server-ended session clears hello first: silent when re-opened.
+    app.server.access.disconnectUser("alice");
+    await whenStatus(connection, "disconnected");
+    grants.set("alice", { probeService: "Read" });
+    connection.open();
+    await until(() => connection.getState().hello !== null);
+    expect(changes).toHaveBeenCalledTimes(1);
+
+    // Stopped listener hears nothing further.
+    stop();
+    grants.set("alice", { probeService: "Moderate" });
+    await rotateAndWait();
+    expect(changes).toHaveBeenCalledTimes(1);
   });
 
   it("refuses a missing url or a time limit that is not a positive number", () => {

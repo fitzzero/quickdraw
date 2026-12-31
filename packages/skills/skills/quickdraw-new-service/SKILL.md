@@ -45,6 +45,14 @@ model Label {
 }
 ```
 
+How a model and its fields get their names:
+
+- **A new model or field has the name that schema.org has for it** (`https://schema.org/<name>`), if that means the same: `Event`, `Order`, `Comment`; `name`, `text`, `telephone`, `startDate`.
+- **Another row is that name and `Id`:** `author` and `authorId`. What belongs to somebody's account has `userId`.
+- **What the database notes about a row keeps Prisma's names:** `createdAt`. `dateCreated` is when the thing itself was made.
+- **If nothing fits, plain words:** `level`, `status`. But none that people would misread, such as `address` for a link.
+- **A field that pages read keeps its name,** `title` for example, or has both names for one release.
+
 A membership or junction table (`projectMember`, `taskLabel`) gets the same
 `id` and keeps its pair unique with `@@unique([projectId, userId])`, never a
 composite `@@id`: the write tracker keys rows by `id`, so a table without one
@@ -101,6 +109,9 @@ export const labelContract = defineContract("labelService", {
   methods, collections, streams, channels and events a `describe` sentence:
   MCP clients and the generated API docs read it, and lint's
   `require-describe` warns on each one missing.
+- A field can have a sentence as well, where its name and its limits don't
+  say enough: `text: z.string().max(10_000).describe("Plain text, shown as it was typed.")`.
+  The API docs and an agent's tool show it.
 - Export the contract from `packages/shared/src/contracts/index.ts`, next to
   the others, and add it to the `contracts` map there: that map types the
   web client and `qd.caller`.

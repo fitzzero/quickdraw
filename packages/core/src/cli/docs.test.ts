@@ -674,4 +674,15 @@ describe("schema text", () => {
     expect(notes(z.number().int().min(1).max(200))).toBe("1 to 200");
     expect(notes(z.number().int().min(0).lt(10))).toBe("non-negative, less than 10");
   });
+
+  it("keeps constraints, formats and descriptions of nullable fields", () => {
+    const notes = (schema: z.ZodType): string => schemaNotes(jsonSchemaOf(schema, "input") ?? {});
+    expect(notes(z.string().min(1).max(50).nullable())).toBe("1 to 50 characters");
+    expect(notes(z.iso.datetime().nullable())).toBe("format date-time");
+    expect(notes(z.string().nullable().describe("x"))).toBe("x");
+    expect(notes(z.string().describe("x").nullable())).toBe("x");
+    expect(notes(z.string().min(1).max(50).nullable().describe("x"))).toBe("1 to 50 characters; x");
+    expect(notes(z.string().min(1).max(50).describe("x").nullable())).toBe("1 to 50 characters; x");
+    expect(notes(z.union([z.string().max(5), z.number(), z.null()]))).toBe("");
+  });
 });
