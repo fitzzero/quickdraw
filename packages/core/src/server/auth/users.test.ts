@@ -66,6 +66,17 @@ describe("an address that nobody has verified", () => {
   });
 });
 
+describe("a provider that calls an address verified and has none", () => {
+  it("has verified nothing, at the first sign-in and at each one after it", async () => {
+    for (const [index, email] of [undefined, null, "", { not: "" }].entries()) {
+      const nobodys = profileOf(`none-${index}`, email as string | null, true);
+      const first = await at.signedIn(nobodys, "custom");
+      expect(first).toMatchObject({ email: `none-${index}@custom.local`, emailVerified: false });
+      expect(await at.signedIn(nobodys, "custom")).toEqual(first);
+    }
+  });
+});
+
 describe("a verified address", () => {
   it("is refused the user of somebody who may only have typed it in (PRE-HIJACK)", async () => {
     // The row as an app may have it from a time when any address was stored

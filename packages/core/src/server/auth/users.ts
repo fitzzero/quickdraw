@@ -152,8 +152,9 @@ function attemptOf(
     tokens: storedTokens(tokens),
     name: (name ?? "").trim() === "" ? null : name,
     image: safeImageUrl(image),
-    // Only `true`: some providers write `"false"`, which isn't empty
-    verified: emailVerified === true && email !== null && email !== "" ? email : null,
+    // Only `true`: some providers write `"false"`, which isn't empty. And only a text: with none,
+    // Prisma would keep the address that is stored, and it would count as verified
+    verified: emailVerified === true && typeof email === "string" && email !== "" ? email : null,
     placeholder: `${providerAccountId}@${provider}.local`,
     onNewUser,
     logger: guardLogger(logger),
@@ -296,6 +297,8 @@ async function findOrCreate(attempt: Attempt): Promise<string | null> {
  *   already, who may have typed it in to wait for its owner.
  * - A new user whose name is taken begins with a tag: `"Alex#4821"`
  *   (`withFreeName`). No later sign-in changes a name or a picture.
+ * - Tokens are encrypted with `ENCRYPTION_KEY`. Without one they are stored as
+ *   they are in development and in tests, and anywhere else nobody signs in.
  * - Somebody new who signs in twice in one moment, in two tabs, is one user.
  *   The second one is refused the address or the account, begins once more,
  *   and finds what the first one has stored.
