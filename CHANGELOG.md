@@ -21,6 +21,16 @@ places of that change in an app, or makes the edit.
   tries again after a `CONFLICT` can go on doing so.
   (note: none, only two writes that meet in the same moment show it)
 
+### Fixed
+
+- **A page that was away while its user's grants changed reloads what it shows as
+  soon as it is back.** Before this, a reconnect asked again only for watched or
+  stale queries, so an unwatched fresh query stayed on screen for up to five minutes
+  even though the server's `qd:hello` already carried the user's new `serviceAccess`.
+  Now a reconnect's `qd:hello` that names other grants for the same user reloads
+  every query with the reconnect's jitter (marking inactive cached queries stale),
+  asking each query at most once and doing no extra work when grants are unchanged.
+
 ## [5.6.0] - 2026-12-30
 
 ### Behavior changes

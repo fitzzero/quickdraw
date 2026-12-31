@@ -40,7 +40,8 @@ import {
   askAfterReconnect,
   createPace,
   reconnectJitter,
-  stopTimers,
+  stopDelayed,
+  type DelayedRefetch,
   type Pace,
   type Timer,
 } from "./pacing";
@@ -129,8 +130,8 @@ interface State {
   readonly maxKeys: number;
   /** By query hash. */
   readonly entries: Map<string, Entry>;
-  /** The delayed refetches of `refetchAfterReconnect`. */
-  readonly delayed: Set<Timer>;
+  /** The delayed refetches of `refetchAfterReconnect`, at most one per query. */
+  readonly delayed: Map<Query, DelayedRefetch>;
   /** Stops watching the cache; set while there are entries. */
   unsubscribe: (() => void) | undefined;
   disposed: boolean;
@@ -270,7 +271,7 @@ function refetchAfterReconnect(state: State, options: ReconnectRefetchOptions): 
           }
         },
       };
-      askAfterReconnect(reconnecting, jitterMs, state.delayed);
+      askAfterReconnect(query, reconnecting, jitterMs, state.delayed);
     }
   }
 }
@@ -309,7 +310,7 @@ function dispose(state: State, coordinator: InvalidationCoordinator): void {
     entry.pace.stop();
   }
   state.entries.clear();
-  stopTimers(state.delayed);
+  stopDelayed(state.delayed);
   state.unsubscribe?.();
   state.unsubscribe = undefined;
   if (coordinators.get(state.queryClient) === coordinator) {
@@ -349,7 +350,7 @@ export function createInvalidationCoordinator(
     windowMs: checkCount("windowMs", options.windowMs, DEFAULT_INVALIDATION_WINDOW_MS),
     maxKeys: checkCount("maxKeys", options.maxKeys, DEFAULT_MAX_COORDINATED_KEYS),
     entries: new Map(),
-    delayed: new Set(),
+    delayed: new Map(),
     unsubscribe: undefined,
     disposed: false,
     users: 0,

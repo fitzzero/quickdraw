@@ -32,8 +32,11 @@
 //
 // Pushes that say the user's access changed refetch what it may have
 // changed, through the invalidation coordinator (`refetchOnAccessChanges`):
-// new service grants (`qd:access`) every quickdraw query, and a revoked row
-// or scope (`qd:revoked`) the method queries of its service.
+// new service grants (`qd:access`) every quickdraw query, a reconnect's
+// `qd:hello` that names other grants for the same user every quickdraw query
+// with the reconnect's jitter (marking inactive ones stale without reading
+// them), and a revoked row or scope (`qd:revoked`) the method queries of its
+// service.
 //
 // React-free: the provider makes the session of its connection and
 // `QueryClient`, and the live data uses the same one.
@@ -42,7 +45,7 @@ import type { Mutation, MutationCache, QueryClient } from "@tanstack/react-query
 import { onAccessChange } from "./accessChanges";
 import { awaitingHelloOf, cacheSessionOf, userOf, type CacheSession } from "./cacheSession";
 import { endedSessionOf, type QuickdrawConnection } from "./connection";
-import type { InvalidationCoordinator } from "./coordinator";
+import { reconnectJitter, type InvalidationCoordinator } from "./coordinator";
 import { KEY_ROOT, serviceKeyPrefix } from "./keys";
 import { resetOverlays } from "./queryOverlays";
 
@@ -136,22 +139,46 @@ export function sessionOf(connection: QuickdrawConnection, queryClient: QueryCli
   });
 }
 
+/** Options of {@link refetchOnAccessChanges}. */
+export interface AccessChangeRefetchOptions {
+  /**
+   * The longest random delay before each refetch when a reconnect's
+   * `qd:hello` names other grants for the same user, so clients that
+   * reconnect together do not refetch in one burst; `0` refetches at once.
+   * Default 2,000 ms. The provider passes its `reconnectJitterMs`.
+   */
+  readonly jitterMs?: number;
+}
+
 /**
  * Refetches, through `coordinator`, what a change of the user's access may
  * have changed: every quickdraw query when the server pushes new service
- * grants (`qd:access`), and the method queries of a service when it ends a
- * subscription of that service (`qd:revoked`: access to a row or a scope was
- * revoked, or its anchor deleted, so a method may refuse now what it served).
- * A query refused that way loses its cached result (`query.ts`). Returns the
- * function that stops; the provider runs it while it is mounted.
+ * grants (`qd:access`), every quickdraw query with the reconnect's jitter
+ * when a reconnect's `qd:hello` names other grants for the same user
+ * (marking inactive ones stale without reading them), and the method queries
+ * of a service when it ends a subscription of that service (`qd:revoked`:
+ * access to a row or a scope was revoked, or its anchor deleted, so a method
+ * may refuse now what it served). A query refused that way loses its cached
+ * result (`query.ts`). Returns the function that stops; the provider runs it
+ * while it is mounted.
  */
 export function refetchOnAccessChanges(
   connection: QuickdrawConnection,
   coordinator: InvalidationCoordinator,
+  options?: AccessChangeRefetchOptions,
 ): () => void {
-  return onAccessChange(connection, (service) => {
-    coordinator.invalidate(
-      service === undefined ? [KEY_ROOT] : [...serviceKeyPrefix(service), "m"],
-    );
+  const jitterMs = reconnectJitter("refetchOnAccessChanges: jitterMs", options?.jitterMs);
+  return onAccessChange(connection, ({ service, reconnected }) => {
+    if (reconnected) {
+      void coordinator.queryClient.invalidateQueries({
+        queryKey: [KEY_ROOT],
+        refetchType: "none",
+      });
+      coordinator.refetchAfterReconnect({ watched: () => true, jitterMs });
+    } else {
+      coordinator.invalidate(
+        service === undefined ? [KEY_ROOT] : [...serviceKeyPrefix(service), "m"],
+      );
+    }
   });
 }

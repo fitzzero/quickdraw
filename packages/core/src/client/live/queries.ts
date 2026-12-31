@@ -57,9 +57,11 @@ function follow(store: LiveStore, registry: Registry<HeldQuery>): void {
       query.reconnected();
     }
   });
-  onAccessChange(connection, (service) => {
+  onAccessChange(connection, ({ service, reconnected }) => {
     for (const query of registry.settled()) {
-      if (service === undefined || query.service === service) {
+      if (reconnected) {
+        query.reconnected();
+      } else if (service === undefined || query.service === service) {
         query.ask();
       }
     }

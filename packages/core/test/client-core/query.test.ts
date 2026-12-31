@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QuickdrawError } from "../../src/index";
 import * as core from "../../src/client/core";
 import { deferred } from "../../src/server/__tests__/fixtures";
-import { initQuickdraw, type Principal } from "../../src/server/index";
+import { initQuickdraw, type Principal, type ServiceGrants } from "../../src/server/index";
 import { as, e2eApp, tick } from "../fixtures/app";
 import { noteContract } from "../fixtures/contracts";
 import { noteContract as notes, taskContract } from "../fixtures/forPages";
@@ -489,4 +489,241 @@ describe("refresh() of a held row", () => {
       "FORBIDDEN",
     ]);
   });
+});
+
+describe("grants that changed while the line was down (client-core)", () => {
+  async function startWithGrants(initialGrants: Readonly<Record<string, ServiceGrants>> = {}) {
+    const grants = new Map<string, ServiceGrants>(Object.entries(initialGrants));
+    const cookies = new Map<string, string>();
+    const service = initQuickdraw<{ principal: Principal }>().defineService(noteContract, {
+      methods: {
+        read: {
+          access: { service: "Read" },
+          handler: ({ ctx }) => said(ctx.principal.serviceAccess?.noteService ?? "none"),
+        },
+        write: { access: "authenticated", handler: () => null },
+      },
+    });
+    const started = await e2e.start({
+      services: [service],
+      auth: {
+        authenticate: ({ auth }) => {
+          if (typeof auth.cookie === "string") {
+            const userId = cookies.get(auth.cookie);
+            return userId === undefined ? null : { userId };
+          }
+          const principal = auth.principal as Principal | undefined;
+          return principal === undefined ? null : { userId: principal.userId };
+        },
+        loadServiceAccess: (userId) => grants.get(userId) ?? {},
+      },
+    });
+    const board = e2e.board();
+    await e2e.prisma().task.update({ where: { id: board.t1 }, data: { notes: "SECRET-P1" } });
+    await e2e.prisma().task.update({ where: { id: board.t2 }, data: { notes: "SECRET-P2" } });
+    return {
+      ...started,
+      board,
+      grants,
+      cookies,
+      askedSince: (method: string, since: number): number =>
+        started.records.slice(since).filter((record) => record.method === method).length,
+    };
+  }
+
+  it("takes away, gives, and changes grants both ways to match a newly opened live store", async () => {
+    const board = e2e.board();
+    const { app, grants, records, askedSince } = await startWithGrants({
+      [board.cy]: { noteService: "Moderate", taskService: "Admin" },
+    });
+    const live = lives.as(app, board.cy);
+    const note = holdNotes(live).held;
+    const taskP1 = core.holdQuery(
+      live,
+      { contract: taskContract, method: "get", input: { id: board.t1 } },
+      () => undefined,
+    );
+    const taskP2 = core.holdQuery(
+      live,
+      { contract: taskContract, method: "get", input: { id: board.t2 } },
+      () => undefined,
+    );
+    const countP2 = core.holdQuery(
+      live,
+      { contract: taskContract, method: "countOnBoard", input: { projectId: board.p2 } },
+      () => undefined,
+    );
+    const rowP2 = core.holdEntity(live, { contract: taskContract, id: board.t2 }, () => undefined);
+    const boardP2 = core.holdCollection(
+      live,
+      { contract: taskContract, collection: "board", scope: board.p2 },
+      () => undefined,
+    );
+
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Moderate"));
+      expect(taskP1.current().data?.notes).toBe("SECRET-P1");
+      expect(taskP2.current().data?.notes).toBe("SECRET-P2");
+      expect(countP2.current().data).toBe(1);
+      expect(rowP2.current().data?.notes).toBe("SECRET-P2");
+      expect(boardP2.current().items.map((item) => item.title)).toEqual(["T2"]);
+    });
+
+    // Lower grants (Moderate -> Read, Admin -> Read).
+    await drop(app, live.connection);
+    grants.set(board.cy, { noteService: "Read", taskService: "Read" });
+    const beforeLower = records.length;
+    await bringBack(live.connection);
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Read"));
+      expect(taskP1.current().data?.notes).toBeUndefined();
+      expect(taskP2.current()).toMatchObject({ data: undefined, error: { code: "FORBIDDEN" } });
+      expect(countP2.current()).toMatchObject({ data: undefined, error: { code: "FORBIDDEN" } });
+      expect(rowP2.current()).toMatchObject({ data: undefined, error: { code: "FORBIDDEN" } });
+      expect(boardP2.current()).toMatchObject({ items: [], error: { code: "FORBIDDEN" } });
+    });
+    await tick(100);
+    // Each query asked once, never twice.
+    expect(askedSince("read", beforeLower)).toBe(1);
+    expect(askedSince("countOnBoard", beforeLower)).toBe(1);
+
+    // Take remaining grants away completely (Read -> none).
+    await drop(app, live.connection);
+    grants.set(board.cy, {});
+    await bringBack(live.connection);
+    await vi.waitFor(() => {
+      expect(note.current()).toMatchObject({ data: undefined, error: { code: "FORBIDDEN" } });
+    });
+
+    // Give grants back (none -> Read -> Moderate/Admin).
+    await drop(app, live.connection);
+    grants.set(board.cy, { noteService: "Read", taskService: "Read" });
+    await bringBack(live.connection);
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Read"));
+    });
+
+    await drop(app, live.connection);
+    grants.set(board.cy, { noteService: "Moderate", taskService: "Admin" });
+    await bringBack(live.connection);
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Moderate"));
+      expect(taskP1.current().data?.notes).toBe("SECRET-P1");
+      expect(taskP2.current().data?.notes).toBe("SECRET-P2");
+      expect(countP2.current().data).toBe(1);
+      expect(rowP2.current().data?.notes).toBe("SECRET-P2");
+      expect(boardP2.current().items.map((item) => item.title)).toEqual(["T2"]);
+    });
+
+    // Matches a freshly opened live store.
+    const fresh = lives.as(app, board.cy);
+    const freshNote = holdNotes(fresh).held;
+    const freshTask = core.holdQuery(
+      fresh,
+      { contract: taskContract, method: "get", input: { id: board.t2 } },
+      () => undefined,
+    );
+    await vi.waitFor(() => {
+      expect(freshNote.current().data).toEqual(said("Moderate"));
+      expect(freshTask.current().data?.notes).toBe("SECRET-P2");
+    });
+    expect(note.current().data).toEqual(freshNote.current().data);
+    expect(taskP2.current().data).toEqual(freshTask.current().data);
+  });
+
+  it("shows another user on the connection nothing of the one before and reads once", async () => {
+    const board = e2e.board();
+    const { app, cookies, records, askedSince } = await startWithGrants({
+      [board.ada]: { noteService: "Moderate", taskService: "Admin" },
+      [board.cy]: { noteService: "Read" },
+    });
+    cookies.set("c1", board.ada);
+    const live = lives.as(app, board.ada, { auth: { cookie: "c1" } });
+    const seen: (string | undefined)[] = [];
+    const note = holdNotes(live).held;
+    const task = core.holdQuery(
+      live,
+      { contract: taskContract, method: "get", input: { id: board.t1 } },
+      ({ data }) => {
+        seen.push(data?.notes ?? undefined);
+      },
+    );
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Moderate"));
+      expect(task.current().data?.notes).toBe("SECRET-P1");
+    });
+
+    await drop(app, live.connection);
+    cookies.set("c1", board.cy);
+    const before = records.length;
+    const seenBefore = seen.length;
+    await bringBack(live.connection);
+    await vi.waitFor(() => {
+      expect(note.current().data).toEqual(said("Read"));
+      expect(task.current().data?.title).toBe("T1");
+      expect(task.current().data?.notes).toBeUndefined();
+    });
+    await tick(100);
+    expect(seen.slice(seenBefore).filter((notesText) => notesText === "SECRET-P1")).toEqual([]);
+    expect(askedSince("read", before)).toBe(1);
+    expect(askedSince("get", before)).toBe(1);
+  });
+
+  it("spreads 50 live stores coming back at once when grants changed and asks each query once", async () => {
+    // Use real random jitter for this test instead of the file's Math.random -> 0 mock.
+    vi.restoreAllMocks();
+    const board = e2e.board();
+    const { app, grants, records, askedSince } = await startWithGrants({
+      [board.ada]: { noteService: "Moderate" },
+    });
+    const count = 50;
+    const stores = Array.from({ length: count }, () => {
+      const live = lives.as(app, board.ada);
+      const note = holdNotes(live).held;
+      return { live, note };
+    });
+    await vi.waitFor(
+      () => {
+        expect(
+          stores.every((entry) => entry.note.current().data?.lines[0]?.text === "Moderate"),
+        ).toBe(true);
+      },
+      { timeout: 10_000 },
+    );
+
+    await Promise.all(stores.map((entry) => drop(app, entry.live.connection)));
+    grants.set(board.ada, { noteService: "Read" });
+
+    const arrivedAt: number[] = [];
+    const startedAt = Date.now();
+    const origPush = records.push.bind(records);
+    records.push = (...items) => {
+      for (const item of items) {
+        if (item.method === "read") {
+          arrivedAt.push(Date.now() - startedAt);
+        }
+      }
+      return origPush(...items);
+    };
+    const before = records.length;
+
+    await Promise.all(stores.map((entry) => bringBack(entry.live.connection)));
+    await vi.waitFor(
+      () => {
+        expect(stores.every((entry) => entry.note.current().data?.lines[0]?.text === "Read")).toBe(
+          true,
+        );
+      },
+      { timeout: 10_000 },
+    );
+    await tick(200);
+
+    // Each live store asked once, never twice.
+    expect(askedSince("read", before)).toBe(count);
+    // Spread across the 2,000 ms reconnect jitter window rather than bursting at qd:hello.
+    const min = Math.min(...arrivedAt);
+    const max = Math.max(...arrivedAt);
+    expect(max - min).toBeGreaterThan(800);
+    expect(arrivedAt.filter((ms) => ms - min > 800).length).toBeGreaterThan(0);
+  }, 30_000);
 });
