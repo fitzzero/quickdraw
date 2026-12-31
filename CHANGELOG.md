@@ -8,6 +8,7 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **Collection scopes, change topic watches, and realtime stream feeds re-check an initial `FORBIDDEN` when access moved concurrently.** A subscribe to `qd:col:sub`, `qd:watch`, or `qd:stream:sub` whose first authorization check was refused while access changed or the same user's grants were replaced now re-checks up to `MAX_RECHECKS` times instead of returning a stale `FORBIDDEN`, matching entity subscription readmission. Denials with no concurrent access change, non-`FORBIDDEN` errors, and socket identity switches still fail immediately.
 - **Held live collections, entities, and streams retry automatically after a
   non-final refusal.** When a server refuses a subscription right after a reconnect
   or while a database recovers (`INTERNAL`, `TIMEOUT`, etc.), held collections,

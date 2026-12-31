@@ -125,6 +125,7 @@ function join(attempt: Attempt): void {
   const record: ScopeSubscription = { s: request.s, c: request.c, scope: request.scope, anchors };
   hub.collections.scopes.set(socket, record);
   attempt.record = record;
+  attempt.moving = false;
 }
 
 /** Ends the subscription this subscribe made; another's is left alone. */
@@ -188,21 +189,59 @@ async function recheckAccess(attempt: Attempt): Promise<void> {
     leave(attempt);
     throw forbidden();
   }
+  const previous = attempt.anchors;
   attempt.anchors = anchors;
   releaseTaken(attempt);
   const { record } = attempt;
-  if (record !== undefined && !sameAnchors(record.anchors, anchors)) {
-    const moved: ScopeSubscription = { ...record, anchors };
-    attempt.hub.collections.scopes.set(attempt.socket, moved);
-    attempt.record = moved;
+  if (record !== undefined) {
+    if (!sameAnchors(record.anchors, anchors)) {
+      const moved: ScopeSubscription = { ...record, anchors };
+      attempt.hub.collections.scopes.set(attempt.socket, moved);
+      attempt.record = moved;
+      attempt.moving = true;
+    }
+  } else if (!sameAnchors(previous, anchors)) {
     attempt.moving = true;
   }
+}
+
+/** Authorizes the scope initially, re-checking up to `MAX_RECHECKS` times if a denial overlapped an access change. */
+async function authorizeInitial(attempt: Attempt): Promise<readonly string[]> {
+  let anchors = await anchorsOf(attempt, attempt.principal);
+  while (anchors === undefined && attempt.rounds < MAX_RECHECKS && accessMoved(attempt)) {
+    attempt.rounds += 1;
+    attempt.checkedAt = attempt.hub.subscriptions.accessChanges;
+    const now = attempt.socket.data.principal;
+    if (now === null || now.userId !== attempt.principal.userId) {
+      throw forbidden();
+    }
+    attempt.resolvedWith = now;
+    anchors = await anchorsOf(attempt, now);
+  }
+  if (anchors === undefined) {
+    throw forbidden();
+  }
+  if (attempt.rounds > 0) {
+    attempt.moving = true;
+    if (attempt.rounds >= MAX_RECHECKS && accessMoved(attempt)) {
+      throw forbidden();
+    }
+  }
+  return anchors;
 }
 
 /** Authorizes again while access keeps changing, at most `MAX_RECHECKS` times in one subscribe. */
 async function settleAccess(attempt: Attempt): Promise<void> {
   for (; attempt.rounds < MAX_RECHECKS && accessMoved(attempt); attempt.rounds += 1) {
     await recheckAccess(attempt);
+  }
+}
+
+/** Settles access before joining the scope's room, failing closed if anchors moved past `MAX_RECHECKS`. */
+async function settleBeforeJoin(attempt: Attempt): Promise<void> {
+  await settleAccess(attempt);
+  if (accessMoved(attempt) && attempt.moving) {
+    throw forbidden();
   }
 }
 
@@ -315,11 +354,17 @@ async function furtherPage(attempt: Attempt): Promise<CollectionSnapshot> {
   const under = readUnder(attempt);
   const page = await pageOf(attempt, await pageRev(attempt));
   await settleAccess(attempt);
+  if (accessMoved(attempt)) {
+    throw forbidden();
+  }
   if (!filterMoved(attempt, under)) {
     return page;
   }
   const again = await pageOf(attempt, await pageRev(attempt));
   await settleAccess(attempt);
+  if (accessMoved(attempt)) {
+    throw forbidden();
+  }
   return again;
 }
 
@@ -328,7 +373,7 @@ async function answer(attempt: Attempt): Promise<CollectionSubscribeReply> {
   const { hub, request, room } = attempt;
   const group = groupOf(request.s, request.c);
   if (request.since !== undefined && usableChangeLog(hub) !== undefined) {
-    await settleAccess(attempt);
+    await settleBeforeJoin(attempt);
     join(attempt);
     const replay = hub.collections.buffer.since(room, request.since, group);
     if (replay !== undefined) {
@@ -341,7 +386,7 @@ async function answer(attempt: Attempt): Promise<CollectionSubscribeReply> {
   const claimed = pageRev(attempt);
   const rev = typeof claimed === "number" ? claimed : await claimed;
   let page = await pageOf(attempt, rev);
-  await settleAccess(attempt);
+  await settleBeforeJoin(attempt);
   join(attempt);
   await recheckAccess(attempt);
   const joined = attempt.record !== undefined || attempt.taken;
@@ -394,11 +439,7 @@ export async function subscribeScope(
     moving: false,
   };
   try {
-    const anchors = await anchorsOf(attempt, principal);
-    if (anchors === undefined) {
-      throw forbidden();
-    }
-    attempt.anchors = anchors;
+    attempt.anchors = await authorizeInitial(attempt);
     if (request.cursor !== undefined) {
       return await furtherPage(attempt);
     }

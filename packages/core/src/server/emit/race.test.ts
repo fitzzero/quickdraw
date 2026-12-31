@@ -5,9 +5,10 @@
 // pin each branch on its own.
 
 import { describe, expect, it } from "vitest";
+import { QuickdrawError } from "../../protocol/errors";
 import type { QuickdrawServerSocket } from "../transports/types";
 import type { Principal } from "../types";
-import { enterSettled, raceStart, settleJoin, type JoinedRecord } from "./race";
+import { authorizeRace, enterSettled, raceStart, settleJoin, type JoinedRecord } from "./race";
 import { MAX_RECHECKS } from "./subscribe";
 
 interface Held {
@@ -58,12 +59,21 @@ class World {
   }
 
   /** Settles `own`, recorded after an access change moved since the subscribe began unless `still`. */
-  async settle(options: { readonly still?: boolean } = {}): Promise<Held | undefined> {
+  async settle(
+    options: { readonly still?: boolean; readonly initialRounds?: number } = {},
+  ): Promise<Held | undefined> {
     const start = raceStart(this.hub, this.socket);
     if (options.still !== true) {
       this.moveAccess();
     }
-    return await settleJoin(this.hub, this.socket, start, this.own, this.joined());
+    return await settleJoin(
+      this.hub,
+      this.socket,
+      start,
+      this.own,
+      this.joined(),
+      options.initialRounds,
+    );
   }
 }
 
@@ -189,6 +199,136 @@ describe("settleJoin", () => {
     });
     expect(await world.settle()).toEqual({ anchors: ["project:p2"] });
     expect(world.checked).toHaveLength(2);
+  });
+
+  it("shares the MAX_RECHECKS budget with initialRounds", async () => {
+    const world = new World(own, (w) => {
+      w.moveAccess();
+      return [`project:p${w.checked.length + 1}`];
+    });
+    await expect(world.settle({ initialRounds: MAX_RECHECKS - 1 })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(world.checked).toHaveLength(1);
+    expect(world.leaves).toBe(1);
+  });
+
+  it("fails closed when initialRounds already exhausted MAX_RECHECKS and access moved", async () => {
+    const world = new World(own, allowed);
+    await expect(world.settle({ initialRounds: MAX_RECHECKS })).rejects.toMatchObject({
+      code: "FORBIDDEN",
+    });
+    expect(world.checked).toEqual([]);
+    expect(world.leaves).toBe(1);
+  });
+
+  it("keeps the record when initialRounds reached MAX_RECHECKS and access stood still", async () => {
+    const world = new World(own, allowed);
+    expect(await world.settle({ still: true, initialRounds: MAX_RECHECKS })).toBe(own);
+    expect(world.checked).toEqual([]);
+    expect(world.leaves).toBe(0);
+  });
+});
+
+describe("authorizeRace", () => {
+  const denied = () => new QuickdrawError("FORBIDDEN", "Insufficient permissions");
+
+  it("returns the value with zero rounds when the first check succeeds", async () => {
+    const world = new World(own, allowed);
+    const result = await authorizeRace(world.hub, world.socket, async () => ["project:p1"]);
+    expect(result.value).toEqual(["project:p1"]);
+    expect(result.rounds).toBe(0);
+  });
+
+  it("rethrows FORBIDDEN immediately when access did not move", async () => {
+    const world = new World(own, allowed);
+    let calls = 0;
+    await expect(
+      authorizeRace(world.hub, world.socket, async () => {
+        calls += 1;
+        throw denied();
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(calls).toBe(1);
+  });
+
+  it("retries FORBIDDEN while access moves and returns the winning round count", async () => {
+    const world = new World(own, allowed);
+    let calls = 0;
+    const result = await authorizeRace(world.hub, world.socket, async () => {
+      calls += 1;
+      if (calls < 3) {
+        world.moveAccess();
+        throw denied();
+      }
+      return ["project:p1"];
+    });
+    expect(result.value).toEqual(["project:p1"]);
+    expect(result.rounds).toBe(2);
+    expect(calls).toBe(3);
+  });
+
+  it("retries FORBIDDEN when only the same user's principal was replaced with updated grants", async () => {
+    const world = new World(own, allowed);
+    const seen: (Principal | null)[] = [];
+    const refreshed: Principal = { userId: "ada", serviceAccess: { taskService: "Read" } };
+    const result = await authorizeRace(world.hub, world.socket, async (start) => {
+      seen.push(start.principal);
+      if (seen.length === 1) {
+        world.data.principal = refreshed;
+        throw denied();
+      }
+      return ["project:p1"];
+    });
+    expect(result.value).toEqual(["project:p1"]);
+    expect(result.rounds).toBe(1);
+    expect(result.start.principal).toBe(refreshed);
+    expect(seen).toEqual([{ userId: "ada" }, refreshed]);
+  });
+
+  it.each([
+    ["another user", { userId: "bo" } as Principal],
+    ["no principal", null],
+  ])("rethrows FORBIDDEN without retrying when the socket switched to %s", async (_what, next) => {
+    const world = new World(own, allowed);
+    let calls = 0;
+    await expect(
+      authorizeRace(world.hub, world.socket, async () => {
+        calls += 1;
+        world.data.principal = next;
+        throw denied();
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(calls).toBe(1);
+  });
+
+  it.each(["UNAUTHENTICATED", "VALIDATION", "NOT_FOUND", "INTERNAL"] as const)(
+    "rethrows %s without retrying even when access moved",
+    async (code) => {
+      const world = new World(own, allowed);
+      let calls = 0;
+      await expect(
+        authorizeRace(world.hub, world.socket, async () => {
+          calls += 1;
+          world.moveAccess();
+          throw new QuickdrawError(code, "boom");
+        }),
+      ).rejects.toMatchObject({ code });
+      expect(calls).toBe(1);
+    },
+  );
+
+  it(`stops after ${MAX_RECHECKS} retries when FORBIDDEN persists`, async () => {
+    const world = new World(own, allowed);
+    let calls = 0;
+    await expect(
+      authorizeRace(world.hub, world.socket, async () => {
+        calls += 1;
+        world.moveAccess();
+        throw denied();
+      }),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(calls).toBe(MAX_RECHECKS + 1);
   });
 });
 
