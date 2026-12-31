@@ -705,6 +705,73 @@ describe("a subscribe to a list answers with what holds when it answers", () => 
     expect(await list(page)).toMatchObject({ ok: false, e: { code: "FORBIDDEN" } });
     expect(page.rooms()).toEqual([]);
   });
+
+  it("a cursor page readmitted on its last look fails closed when access is lost while reading", async () => {
+    await twoPages();
+    const desk = await serve();
+    const page = await openPage(desk);
+    const { cursor } = await list(page);
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const other = (role: string) => desk.role(role, board.cy);
+    steps = [
+      other("Moderate"),
+      other("Read"),
+      desk.joins(board.p1),
+      undefined,
+      desk.leaves(board.p1),
+    ];
+    expect(await list(page, { cursor })).toMatchObject({ ok: false, e: { code: "FORBIDDEN" } });
+    expect(steps).toEqual([]);
+  });
+
+  it("a list readmitted on its last look fails closed before joining when access is lost while reading", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const other = (role: string) => desk.role(role, board.cy);
+    steps = [
+      other("Moderate"),
+      other("Read"),
+      desk.joins(board.p1),
+      undefined,
+      async () => {
+        await desk.leaves(board.p1)();
+        await desk.titled("New")();
+      },
+    ];
+    expect(await list(page)).toMatchObject({ ok: false, e: { code: "FORBIDDEN" } });
+    await settle(page);
+    expect(steps).toEqual([]);
+    expect(page.rooms()).toEqual([]);
+    expect(page.heard).toEqual([]);
+  });
+
+  it("a list readmitted on its last look stays joined when another user's access moves during a post-join reread", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const other = (role: string) => desk.role(role, board.cy);
+    steps = [
+      other("Moderate"),
+      other("Read"),
+      desk.joins(board.p1),
+      undefined,
+      desk.titled("One"),
+      other("Moderate"),
+    ];
+    expect(await list(page)).toMatchObject({
+      ok: true,
+      items: [expect.objectContaining({ id: board.t1, title: "One" })],
+    });
+    expect(steps).toEqual([]);
+    expect(page.rooms()).toHaveLength(1);
+  });
 });
 
 describe("a subscribe to a topic answers with what holds when it answers", () => {
@@ -810,6 +877,25 @@ describe("a subscribe to a stream answers with what holds when it answers", () =
     desk.app.server.stream(deskContract, "feed").push(label, "after");
     await settle(page);
     expect(page.heard).toContainEqual(["qd:stream", ["deskService", "feed", label, "after"]]);
+  });
+
+  it("a feed that its last look finds back, and that is lost again before it joins", async () => {
+    const desk = await serve();
+    const page = await openPage(desk);
+    await h.prisma.projectMember.deleteMany({
+      where: { projectId: board.p1, userId: board.bo },
+    });
+    const other = (role: string) => desk.role(role, board.cy);
+    steps = [
+      other("Moderate"),
+      other("Read"),
+      desk.joins(board.p1),
+      undefined,
+      desk.leaves(board.p1),
+    ];
+    expect(await feed(page)).toMatchObject({ ok: false, e: { code: "FORBIDDEN" } });
+    expect(steps).toEqual([]);
+    expect(page.rooms()).toEqual([]);
   });
 
   it("a feed whose first look is refused stays refused when another user's access moves", async () => {
