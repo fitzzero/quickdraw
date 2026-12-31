@@ -7,12 +7,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostMessage } from "../../protocol/envelope";
 import { MAX_SCOPE_LENGTH } from "../../protocol/version";
+import { tick } from "../../server/__tests__/fixtures";
 import { registerLocalHost } from "../host/links";
 import { createLocalLink } from "../host/local";
 import { controlOf, type LinkControl } from "../peer/core";
 import { CACHES } from "./__tests__/caches";
 import { fakeConnection } from "./__tests__/fakeSocket";
-import { feedKey, HOST_RETRY_MS, type StreamTarget } from "./streams";
+import { feedKey, HOST_RETRY_MS, type StreamStore, type StreamTarget } from "./streams";
 
 const ROOM = "world:1";
 
@@ -28,9 +29,27 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/**
+ * Calls `refresh` `times` times from inside a listener, at the next change of
+ * the feed only; returns how many of them have resolved.
+ */
+function refreshOnce(streams: StreamStore, key: string, times = 1): () => number {
+  let resolved = 0;
+  const count = (): void => {
+    resolved += 1;
+  };
+  const stop = streams.listen(key, () => {
+    stop();
+    for (let asked = 0; asked < times; asked += 1) {
+      void streams.refresh(key).then(count);
+    }
+  });
+  return () => resolved;
+}
+
 describe.each(CACHES)("over $name", (kind) => {
-  /** A connection whose socket hosts `ROOM`, over its in-process link: what its host hears, and how it answers. */
-  function hosted() {
+  /** A connection whose socket hosts `ROOM`, over its in-process link: what its host hears, and how it answers (`answer`: at once, before the subscribe returns). */
+  function hosted(answer?: (message: HostMessage) => HostMessage | undefined) {
     const fake = fakeConnection();
     (fake.connection.socket as { id?: string }).id = "socket-ada";
     const live = kind.make().open(fake.connection);
@@ -43,6 +62,10 @@ describe.each(CACHES)("over $name", (kind) => {
         host = controlOf(link);
         host?.on((message) => {
           heard.push(message);
+          const reply = answer?.(message);
+          if (reply !== undefined) {
+            host?.send("rel", reply);
+          }
         });
       },
       { createLink: createLocalLink, controlOf },
@@ -146,6 +169,254 @@ describe.each(CACHES)("over $name", (kind) => {
       vi.advanceTimersByTime(5_000);
       expect(heard).toHaveLength(3);
       release();
+    });
+
+    it("refresh() asks for a new seed, which nothing sent before it follows", async () => {
+      const { live, heard, send } = hosted();
+      const release = live.streams.hold(target, "w1", 10);
+      const key = feedKey("gameService", "world", "w1");
+      const ticks = (): unknown => live.streams.state(key).items;
+      send([6, "gameService", "world", "w1", [{ tick: 1 }], true]);
+      let refreshed = 0;
+      const refresh = (): void => {
+        void live.streams.refresh(key).then(() => {
+          refreshed += 1;
+        });
+      };
+      refresh();
+      expect(heard.slice(1)).toEqual([
+        [5, "gameService", "world", "w1"],
+        [4, "gameService", "world", "w1"],
+      ]);
+      // Sent before the host heard of it: shown until the seed, which has it already.
+      send([7, "gameService", "world", "w1", { tick: 2 }]);
+      expect(ticks()).toEqual([{ tick: 1 }, { tick: 2 }]);
+      // Asked for while the first is unanswered: once more after it.
+      refresh();
+      expect(heard).toHaveLength(3);
+      send([6, "gameService", "world", "w1", [{ tick: 1 }], false]);
+      send([6, "gameService", "world", "w1", [{ tick: 2 }], true]);
+      await tick();
+      expect(ticks()).toEqual([{ tick: 1 }, { tick: 2 }]);
+      expect([heard.length, refreshed]).toEqual([5, 1]);
+      send([8, "gameService", "world", "w1", { code: "FORBIDDEN", message: "No" }]);
+      await tick();
+      expect(live.streams.state(key)).toMatchObject({ items: [], error: { code: "FORBIDDEN" } });
+      expect([heard.length, refreshed]).toEqual([5, 2]);
+      release();
+    });
+
+    it.each([
+      ["a seed", [6, "gameService", "world", "w1", [{ tick: 1 }], true]],
+      ["a final refusal", [8, "gameService", "world", "w1", { code: "FORBIDDEN", message: "No" }]],
+      ["a refusal to retry", [8, "gameService", "world", "w1", { code: "INTERNAL", message: "" }]],
+    ] as [string, HostMessage][])(
+      "refresh() from a listener that hears %s waits for its own seed",
+      async (_name, first) => {
+        vi.useFakeTimers();
+        const { live, heard, send } = hosted();
+        const key = feedKey("gameService", "world", "w1");
+        live.streams.hold(target, "w1", 10);
+        const refreshed = refreshOnce(live.streams, key);
+        send(first);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect([heard.length, refreshed()]).toEqual([3, 0]);
+        send([6, "gameService", "world", "w1", [{ tick: 2 }], true]);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect([heard.length, refreshed()]).toEqual([3, 1]);
+        expect(live.streams.state(key)).toMatchObject({ items: [{ tick: 2 }], error: null });
+      },
+    );
+
+    describe("seeded before its subscribe returns", () => {
+      const key = feedKey("gameService", "world", "w1");
+      const seedAtOnce = (message: HostMessage): HostMessage | undefined =>
+        message[0] === 4 ? [6, "gameService", "world", "w1", [{ tick: 1 }], true] : undefined;
+
+      it("unsubscribes when let go of, also after a listener's refresh() at that seed", async () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const refreshed = refreshOnce(live.streams, key);
+        const release = live.streams.hold(target, "w1", 10);
+        await tick();
+        expect(refreshed()).toBe(1);
+        expect(live.streams.state(key)).toMatchObject({ items: [{ tick: 1 }], isLoading: false });
+        expect(heard).toEqual([
+          [4, "gameService", "world", "w1"],
+          [4, "gameService", "world", "w1"],
+        ]);
+        release();
+        await tick();
+        expect(heard.slice(2)).toEqual([[5, "gameService", "world", "w1"]]);
+      });
+
+      it("unsubscribes when a listener lets go of its last holder at that seed", async () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const release = live.streams.hold(target, "w1", 10);
+        const stop = live.streams.listen(key, () => {
+          stop();
+          release();
+        });
+        void live.streams.refresh(key);
+        await tick();
+        expect(heard.at(-1)).toEqual([5, "gameService", "world", "w1"]);
+      });
+
+      it("unsubscribes when a listener stops the streams at that seed", () => {
+        const { live, heard } = hosted(seedAtOnce);
+        const stop = live.streams.listen(key, () => {
+          stop();
+          live.streams.stop();
+        });
+        live.streams.hold(target, "w1", 10);
+        expect(heard).toEqual([
+          [4, "gameService", "world", "w1"],
+          [5, "gameService", "world", "w1"],
+        ]);
+      });
+    });
+  });
+
+  describe("refresh() of a server-served feed", () => {
+    const ticker: StreamTarget = { service: "chatService", stream: "ticker", scoped: true };
+    const key = feedKey("chatService", "ticker", "lobby");
+    const frame = { s: "chatService", stream: "ticker", scope: "lobby" };
+
+    /** A feed with the seed `[1]`, and `refresh`, which returns whether it has resolved. */
+    function held() {
+      const fake = fakeConnection();
+      const live = kind.make().open(fake.connection);
+      const release = live.streams.hold(ticker, "lobby", 10);
+      fake.answer("qd:stream:sub", 0, { ok: true, seed: [1] });
+      return {
+        fake,
+        live,
+        release,
+        items: () => live.streams.state(key).items,
+        push: (item: number) => {
+          fake.deliver("qd:stream", ["chatService", "ticker", "lobby", item]);
+        },
+        refresh: (): (() => boolean) => {
+          let resolved = false;
+          void live.streams.refresh(key).then(() => {
+            resolved = true;
+          });
+          return () => resolved;
+        },
+      };
+    }
+
+    it("shows every item once: those sent before the seed are in it, those sent after follow it", async () => {
+      const { fake, items, push, refresh } = held();
+      const refreshed = refresh();
+      expect(fake.emitted.slice(1).map((sent) => [sent.event, sent.frame])).toEqual([
+        ["qd:stream:unsub", frame],
+        ["qd:stream:sub", frame],
+      ]);
+      push(2);
+      expect(items()).toEqual([1, 2]);
+      fake.answer("qd:stream:unsub", 0, { ok: true });
+      push(3);
+      await tick();
+      expect([items(), refreshed()]).toEqual([[1, 2], false]);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [1, 2] });
+      await tick();
+      expect([items(), refreshed()]).toEqual([[1, 2, 3], true]);
+      push(4);
+      expect(items()).toEqual([1, 2, 3, 4]);
+    });
+
+    it("sends nothing while a subscribe is unanswered, and one more after it for everyone who asked", async () => {
+      const { fake, items, refresh } = held();
+      const first = refresh();
+      const others = [refresh(), refresh()];
+      expect(fake.sent("qd:stream:sub")).toHaveLength(2);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      await tick();
+      expect([first(), ...others.map((other) => other())]).toEqual([true, false, false]);
+      expect(fake.sent("qd:stream:sub")).toHaveLength(3);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [3] });
+      await tick();
+      expect([items(), ...others.map((other) => other())]).toEqual([[3], true, true]);
+      expect(fake.sent("qd:stream:sub")).toHaveLength(3);
+    });
+
+    it("resolves when the feed is let go of, or its access revoked, and asks no more", async () => {
+      const gone = held();
+      const letGo = [gone.refresh(), gone.refresh()];
+      gone.release();
+      await tick();
+      await tick();
+      expect(letGo.map((each) => each())).toEqual([true, true]);
+      gone.fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      expect(gone.fake.sent("qd:stream:sub")).toHaveLength(2);
+
+      const revoked = held();
+      const refreshed = revoked.refresh();
+      revoked.live.streams.revoked("chatService", "ticker", "lobby");
+      await tick();
+      expect(refreshed()).toBe(true);
+      revoked.fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      expect(revoked.live.streams.state(key)).toMatchObject({
+        items: [],
+        error: { code: "FORBIDDEN" },
+      });
+    });
+
+    it("asks at once after a refusal that waits to be tried again, which it takes the place of", async () => {
+      vi.useFakeTimers();
+      const { fake, items, refresh } = held();
+      void refresh();
+      const busy = { ok: false, e: { code: "INTERNAL", message: "Busy" } };
+      fake.answer("qd:stream:sub", 1, busy);
+      expect(vi.getTimerCount()).toBe(1);
+      const refreshed = refresh();
+      expect([fake.sent("qd:stream:sub").length, vi.getTimerCount()]).toEqual([3, 0]);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [5] });
+      await vi.advanceTimersByTimeAsync(0);
+      expect([items(), refreshed()]).toEqual([[5], true]);
+    });
+
+    it.each([
+      ["a seed", { ok: true, seed: [2] }],
+      ["a final refusal", { ok: false, e: { code: "FORBIDDEN", message: "No" } }],
+      ["a refusal to retry", { ok: false, e: { code: "INTERNAL", message: "Busy" } }],
+    ])("asked by a listener that hears %s, waits for its own seed", async (_name, first) => {
+      vi.useFakeTimers();
+      const { fake, live, items, refresh } = held();
+      const before = refresh();
+      const refreshed = refreshOnce(live.streams, key);
+      fake.answer("qd:stream:sub", 1, first);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([before(), refreshed(), fake.sent("qd:stream:sub").length]).toEqual([true, 0, 3]);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [3] });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect([items(), refreshed(), fake.sent("qd:stream:sub").length]).toEqual([[3], 1, 3]);
+    });
+
+    it("asked by a listener that hears of a revocation, waits for its own seed", async () => {
+      const { fake, live, items } = held();
+      const refreshed = refreshOnce(live.streams, key);
+      live.streams.revoked("chatService", "ticker", "lobby");
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([2, 0]);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      await tick();
+      expect([items(), refreshed()]).toEqual([[2], 1]);
+    });
+
+    it("asked twice by one listener, sends one subscribe now and one after its answer", async () => {
+      const { fake, live } = held();
+      void live.streams.refresh(key);
+      const refreshed = refreshOnce(live.streams, key, 2);
+      fake.answer("qd:stream:sub", 1, { ok: true, seed: [2] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([3, 0]);
+      fake.answer("qd:stream:sub", 2, { ok: true, seed: [3] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([4, 1]);
+      fake.answer("qd:stream:sub", 3, { ok: true, seed: [4] });
+      await tick();
+      expect([fake.sent("qd:stream:sub").length, refreshed()]).toEqual([4, 2]);
     });
   });
 

@@ -20,6 +20,7 @@ import { mockSession } from "../src/upgrade/notes/mock-session";
 import { mockSignInPath } from "../src/upgrade/notes/mock-sign-in-path";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { pageAsksAKit } from "../src/upgrade/notes/page-asks-a-kit";
+import { pageLiveData } from "../src/upgrade/notes/page-live-data";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
@@ -1643,6 +1644,46 @@ const { input: own } = task.methods.rename;
 task.methods.update.kind;
 router.methods.update();
 form.input;
+`,
+      "apps/web/src/names.ts": `import { task } from "@project/shared";
+const { update, rename, create: made, ...others } = task.methods;
+update.input; // here: reads a schema of \`update\`
+made.output; // here: reads a schema of \`create\`
+rename.input;
+update.kind;
+others.list.input; // here: reads a schema of \`list\`
+const { update: { input: patch } } = task.methods; // here: reads a schema of \`update\`
+const { rename: { input: own } } = task.methods;
+const methods = task.methods;
+methods.update.input; // here: reads a schema of \`update\`
+methods[name].output; // here: the code doesn't show which one
+methods.rename.input;
+const { get } = methods;
+(get as Method).input; // here: reads a schema of \`get\`
+const { methods: all } = task;
+all.update.input; // here: reads a schema of \`update\`
+all.rename.input;
+`,
+      "apps/web/src/lists.ts": `import { task } from "@project/shared";
+Object.values(task.methods).map((method) => method.input); // here: the code doesn't show which one
+Object.values(task.methods).map((method) => method.kind);
+Object.values(task.methods).forEach(({ output }) => output); // here
+Object.entries(task.methods).map(([name, method]) => [name, method.input]); // here
+Object.entries(task.methods).map(([name, { input }]) => [name, input]); // here
+Object.entries(task.methods).map((entry) => entry[1].input); // here
+Object.entries(task.methods).map((entry) => entry[0].input);
+Object.keys(task.methods).map((name) => name.input);
+Object.values(task.methods)
+  .filter((method) => method.kind === "query")
+  .map((method) => method.input); // here
+const list = Object.values(task.methods);
+for (const method of list) {
+  method.input; // here
+}
+for (const [name, method] of Object.entries(task.methods)) {
+  method.output; // here
+}
+Object.values(task.collections).map((one) => one.input);
 `,
       // What only a server or a test runs has the whole contract
       "apps/web/src/server.ts": `import { createServer } from "@fitzzero/quickdraw-core/server";
@@ -4066,6 +4107,22 @@ export const store: EntityStore = { size: 1 };
 export const row: UseEntityResult = { data };
 `,
       "apps/web/src/own.ts": "export interface UseEntityResult { data: unknown }\n",
+    });
+  });
+});
+
+describe("page-live-data", () => {
+  it("finds the statuses and live data that are written out without a new field", () => {
+    expectPlaces(pageLiveData, {
+      "apps/web/test/status.ts": `import { liveDataOf, useQuickdraw, type LiveData, type QuickdrawStatus, type StreamStore } from "@fitzzero/quickdraw-core/client";
+export const away: QuickdrawStatus = { connection, status: "connecting", userId: null }; // here: a \`QuickdrawStatus\` without \`live\`
+export const back: QuickdrawStatus = { connection, live: liveDataOf(connection, queryClient), status: "connected" };
+export const signedIn: QuickdrawStatus = { ...back, userId: "ada" };
+export const own = (): QuickdrawStatus => ({ ...useQuickdraw(), userId: "ada" });
+export const data = { entities, collections, streams, events, presence } as LiveData; // here: a \`LiveData\` without \`connection\`
+export const spied: LiveData = { ...liveDataOf(connection, queryClient), events };
+export const feeds = { hold, state, listen } as StreamStore; // here: a \`StreamStore\` without \`refresh\`
+`,
     });
   });
 });

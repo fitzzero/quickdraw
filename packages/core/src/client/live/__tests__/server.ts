@@ -22,7 +22,7 @@ import {
   type TaskServiceOptions,
 } from "../../../server/collections/__tests__/fixture";
 import { projectService, recordingStorage } from "../../../server/emit/__tests__/live";
-import type { LimitsOptions, Principal, ServerAuth } from "../../../server/index";
+import type { AnyService, LimitsOptions, Principal, ServerAuth } from "../../../server/index";
 import { createTestApp, type TestApp } from "../../../testing/index";
 import { createQuickdrawConnection, type QuickdrawConnection } from "../../connection";
 import { whenStatus } from "../../__tests__/fixtures";
@@ -33,6 +33,8 @@ export { as } from "../../../server/access/__tests__/board";
 /** Options of a live-data server. */
 export interface ServerOptions extends TaskServiceOptions {
   readonly limits?: LimitsOptions;
+  /** Services beside the board's. */
+  readonly services?: readonly AnyService[];
   /** The server's `authenticate`; default: the test app's, which trusts the handshake's `principal`. */
   readonly authenticate?: NonNullable<ServerAuth["authenticate"]>;
 }
@@ -88,8 +90,10 @@ export function liveDataHarness() {
     /** Starts a server with the project, label and task services; `reads` are the reads it made. */
     async start(options: ServerOptions = {}) {
       const { storage, reads } = recordingStorage(harness().storage);
+      // Typed as none, so `app.as` keeps the board's services apart.
+      const extra = (options.services ?? []) as readonly [];
       const app = await createTestApp({
-        services: [projectService, labelService, defineTaskService(options)],
+        services: [projectService, labelService, defineTaskService(options), ...extra],
         db: harness().db,
         storage,
         ...(options.limits === undefined ? {} : { limits: options.limits }),

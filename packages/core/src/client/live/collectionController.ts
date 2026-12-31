@@ -131,7 +131,7 @@ export interface CollectionController {
   forget(): void;
   /** The connection closed: stops every timer and wait. The next connect loads the scope again. */
   stop(): void;
-  /** Ends the subscription: `qd:col:unsub`, every request in flight is dropped, and no timer is left. */
+  /** Ends the subscription (`SubscriptionLane.leave`): every request in flight is dropped, and no timer is left. */
   dispose(): void;
 }
 
@@ -545,14 +545,11 @@ function dispose(p: Pipeline): void {
   ) {
     writeEntry(p.host, p.key, Object.freeze({ ...current, error: null }));
   }
-  const { socket } = p.host.connection;
-  if (socket.connected) {
-    socket.emit(CLIENT_EVENTS.collectionUnsub, {
-      s: p.target.service,
-      c: p.target.collection,
-      scope: p.scope,
-    });
-  }
+  p.host.connection.subscriptionLane.leave(CLIENT_EVENTS.collectionUnsub, {
+    s: p.target.service,
+    c: p.target.collection,
+    scope: p.scope,
+  });
 }
 
 /** The state of a new scope's pipeline, before its first load. */

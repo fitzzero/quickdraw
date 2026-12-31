@@ -56,12 +56,20 @@ query no `watch`. The kits' lists have none.
 | ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                                             |
 | show a change before the server answers                    | `useMutation`                               | `mutationOf`                                            |
 | let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                                               |
+| get a stream's latest items anew                           | let go of it and hold it again              | `refresh()` of `holdStream`                             |
 | stay in a room over every new connection                   | `useJoin`                                   | `holdJoin`                                              |
 | send on a channel                                          | `useChannel`                                | `channelOf`                                             |
 | hear an event                                              | `useEvent`                                  | `onEvent`                                               |
 | see who is in a room                                       | `usePresence`                               | `holdPresence`                                          |
 | search while somebody types                                | `useSearch`                                 | `holdQuery` of the search kit's method, per text        |
 | see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdQuery` and `callMethod` of the admin kit's methods |
+
+Code that is no hook in a React page, such as a game loop, takes the page's live
+data instead of a live store: `const { live } = useQuickdraw()`. `channelOf`,
+`onEvent`, `holdStream`, `holdJoin` and `holdPresence` work over it, on the
+page's own connection, and share each subscription with the hooks. Rows, lists,
+queries and mutations stay the hooks' there. A page has no live store of its
+own: `liveStoreOf` throws for a provider's connection.
 
 The last two have no function of their own there yet: the app waits for a
 pause in the typing itself, and asks each service's `adminMeta` what it may
@@ -230,18 +238,25 @@ the schemas of zod and the options that only a server reads. In a page
 `describe`, `access` and `requires`, a channel's or an event's `payload` and a
 stream's `item` are `undefined`, and `fields` is empty, though their types say
 otherwise. (A channel or a stream that a player hosts keeps its `requires` or
-`access`.) Numbers such as `limit` and `ratePerSecond` stay, and so do
+`access`, also when a copy in the same file adds `serve: "host"`. The plugin
+reads one file at a time, so write such a copy beside its contract.) Numbers such as `limit` and `ratePerSecond` stay, and so do
 functions, constants and whatever the plugin doesn't know. A module elsewhere that makes a contract stays
 whole, and the build names it. So does one that takes quickdraw-core with
 `import * as`. What Vite builds for a server keeps the whole contract, and so
 does a test in Vitest.
+
+A `.tsx` or `.jsx` file in the folder is cut when it makes a contract, and stays
+whole when it makes none, such as a form. With esbuild a file that has both a
+contract and JSX stays whole, and the build names it.
 
 In that build no schema of the folder works in a page. Whoever asks one gets an
 error, and the console has the same sentence, also when somebody catches the
 error: "Contract schemas are not sent to the browser; check browser values with
 a plain guard instead." Some questions still get a wrong answer, such as
 `task.shape[key] !== undefined`, which is true for every key. (With `in`
-it throws.)
+it throws.) A schema is a function there, so a form that takes a function for a
+check of its own (`typeof rule === "function" ? rule(value) : …`) finds every
+value valid. The server still checks it.
 
 - A form writes a plain check, or takes its schema from a file outside the
   folder.

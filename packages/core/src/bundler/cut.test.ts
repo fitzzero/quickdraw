@@ -5,6 +5,7 @@ import { parse } from "acorn";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as page from "../page";
 import * as root from "../index.browser";
+import { channelRoomOf, streamRoomOf } from "../client/host/rooms";
 import type { AnyContract } from "../contract/defineContract";
 import { FACTS } from "../contract/facts";
 import { COLLECTION_KEYS, DEFINITION_KEYS, METHOD_KEYS } from "../contract/validateContract";
@@ -144,6 +145,48 @@ export const game = defineContract("gameService", {
     expect(short(code)).toContain(
       `channels: { move: { } }, streams: { world: { scope: "worldId", } }`,
     );
+  });
+
+  it("takes them too from what stands beside a channel that a peer hosts", () => {
+    const code = `${IMPORTS}
+export const game = defineContract("gameService", {
+  methods: { ...crud.contract({ entity: z.object({}), get: true }) },
+  channels: {
+    move: { payload: z.string(), serve: "host", requires: { room: (move) => move } },
+    chat: { payload: z.string(), requires: { room: "chat" } },
+    ping: { payload: z.string(), serve: "server", requires: { room: "ping" } },
+  },
+});`;
+    expect(short(code)).toContain(
+      `move: { serve: "host", requires: { room: (move) => move } }, chat: { }, ping: { serve: "server", }`,
+    );
+  });
+
+  it.each([
+    [
+      "a copy of the contract",
+      `{ ...game, channels: { move: { ...game.channels.move, serve: "host" } }, streams: { world: { ...game.streams.world, serve: "host" } } }`,
+    ],
+    [
+      "Object.assign",
+      `(({ channels, streams }) => ({ channels: { move: Object.assign({}, channels.move, HOSTED) }, streams: { world: Object.assign({}, streams.world, HOSTED) } }))(game)`,
+    ],
+    [
+      "names in brackets",
+      `{ channels: { move: { ...game["channels"].move, ...HOSTED } }, streams: { world: { ...game["streams"].world, ...HOSTED } } }`,
+    ],
+  ])("a channel and a stream that a peer hosts through %s keep their room", async (_what, made) => {
+    const code = `${IMPORTS}
+const HOSTED = { serve: "host" };
+export const game = defineContract("gameService", {
+  channels: { move: { payload: z.string(), requires: { room: (move) => "room:" + move } } },
+  streams: { world: { item: z.string(), scope: "worldId", access: { room: (scope) => "world:" + scope } } },
+});
+export const hosted = ${made};`;
+    const { hosted } = await run(code);
+    const { channels, streams } = hosted as AnyContract;
+    expect(channelRoomOf(channels.move as never, "a", [])).toBe("room:a");
+    expect(streamRoomOf(streams.world as never, "a")).toBe("world:a");
   });
 
   it("a method, an event and a list with the name of an option", () => {
@@ -315,6 +358,65 @@ export const parseLevel = (value) => (LEVELS.includes(value) ? value : "a");`;
     expect(made).toContain(
       `export const parseLevel = (value) => (LEVELS.includes(value) ? value : "a");`,
     );
+  });
+
+  it.each([
+    ["its own function around a contract", `add(defineContract("a", { methods: {} }))`],
+    ["its own function in a contract", `defineContract("a", { methods: add({}) })`],
+    ["a class of its own", `new Listed(query({}))`],
+    ["a template", "listed`${query({})}`"],
+    ["a function that is called at once", `(() => query({}))()`],
+    ["a member that is set", `(all.first = query({}))`],
+    ["a loop over ours", `Object.values(crud.contract({})).map(add)`],
+  ])("doesn't tell a bundler to drop what may do more: %s", (_what, made) => {
+    const code = `${IMPORTS}
+const all = [];
+const add = (one) => { all.push(one); return one; };
+export const made = ${made};`;
+    expect(cut(code)).not.toMatch(/export const made = \/\* @__PURE__/u);
+  });
+
+  it("keeps a list that fills itself", async () => {
+    const code = `${IMPORTS}
+export const all = [];
+const add = (one) => { all.push(one); return one; };
+export const task = add(defineContract("taskService", { describe: "Tasks.", methods: {} }));`;
+    const { all, task } = await run(code);
+    expect(all).toEqual([task]);
+    expect(cut(code)).not.toContain("Tasks.");
+  });
+
+  it.each([
+    ["a contract", `defineContract("a", { methods: { get: query({ output: "entity" }) } })`],
+    ["a kit's methods", `crud.contract({ get: true })`],
+    ["a frozen one", `Object.freeze(defineContract("a", {}))`],
+    ["a function in one, that isn't called yet", `query({ watch: { scope: (one) => add(one) } })`],
+    [
+      "one whose own functions only make what is taken out",
+      `query({ input: z.object({ id: add("id") }), describe: words("a") })`,
+    ],
+  ])("tells a bundler of %s", (_what, made) => {
+    expect(cut(`${IMPORTS}export const made = ${made};`)).toContain(
+      "export const made = /* @__PURE__ */ (() => (",
+    );
+  });
+
+  it("a brand gives the same schema back", async () => {
+    const code = `${IMPORTS}
+export const task = z.object({ owner: z.object({}) });
+export const branded = task.brand("Task");
+export const twice = (task).brand("Task").brand();
+export const owner = task.shape.owner;
+export const brandedOwner = task.shape.owner.brand("Owner");
+export const other = task.partial().brand("Other");
+export const fresh = z.string().brand("Fresh");`;
+    const made = await run(code);
+    expect(made.branded).toBe(made.task);
+    expect(made.twice).toBe(made.task);
+    expect(made.brandedOwner).toBe(made.owner);
+    expect(made.owner).not.toBe(made.task);
+    expect(made.other).not.toBe(made.task);
+    expect(short(code)).toContain(`other = z(); export const fresh = z();`);
   });
 
   it("tells a bundler only of values that use ours, not of a member with the same name", () => {

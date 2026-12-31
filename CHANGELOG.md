@@ -4,6 +4,78 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`forPages` cuts a contract in a `.tsx` or `.jsx` file of its folder, too.** Such a
+  file went to the page whole, and the build said that it was outside of the folder. Now
+  asking one of its schemas in a page throws, as for every other file there. A file
+  that makes no contract, such as a form, stays whole. With esbuild so does a contract
+  beside JSX, and the build says why. The build also names a contract outside of the
+  folder when its `defineContract` comes from a file of the app's own. (note: none, the
+  build has named each such `.tsx` file until now)
+- **`query({ ...kit.adminList, describe })` is a plain query in a page, too,** as it is
+  on the server and in a test. A page alone kept the mark of the admin or the search
+  kit. `{ ...kit.adminList, describe }` without `query` stays the kit's method
+  everywhere. (note: none, the server has taken the copy for a plain query all along)
+- **`useQuickdraw()` returns `live`, too:** the live data that the page's hooks read, for
+  code that is no hook (below). `LiveData` has the `connection` that it follows, and a
+  `StreamStore` has `refresh`. An object that an app writes out as a `QuickdrawStatus`, a
+  test's stand-in for the hook for example, doesn't compile without the field, and a test
+  that compares everything the hook returns fails until it allows it. (note:
+  page-live-data)
+
+### Added
+
+- **A game loop in a React page sends and hears without a hook.** `channelOf`, `onEvent`,
+  `holdStream`, `holdJoin` and `holdPresence` take the page's live data now:
+  `const { live } = useQuickdraw()`. So no 40 Hz stream has to go through React state, and
+  nobody writes the protocol's frames by hand. A stream that a hook and `holdStream` both
+  hold is subscribed once, until the last of them lets go. `live` stays the same object for
+  as long as the page has its connection. Rows, collections, queries and mutations stay the
+  hooks': `holdEntity` and the others still take a live store of a script only, and say so.
+- **`holdStream(...).refresh()` asks for a new seed,** from the server or from the room's
+  host. It replaces the items, for the hooks that show the stream, too. The items stay until
+  then, and none shows twice. An app that let go of a stream for some milliseconds to get a
+  new seed no longer has to.
+- **An app's checks on GitHub come with the package.** An app calls
+  `.github/workflows/app-ci.yml` of this repository from a `ci.yml` of twelve lines and
+  gets the template's whole CI: a scan for secrets, the dependency audit, migrations,
+  lint, types, build, Docker images, the Cloudflare Worker, tests and browser tests. It
+  finds out by itself which of them the app has a use for. `app-advisories.yml` looks for
+  security advisories every day and keeps one issue with what is open. Nothing happens in
+  an app that doesn't call them. The `quickdraw-upgrade` skill says how, and which names
+  the checks get.
+- **`quickdraw-audit` in `@fitzzero/quickdraw-lint`** fails on the open advisories of an
+  app's dependencies, or with `--new-since <ref>` on those that a change adds. An app
+  ignores one under `auditIgnore` in its root `package.json`, where every entry says
+  which copy it means, why it doesn't reach the app and when it comes out.
+
+### Fixed
+
+- **`testDatabase` on a real PostgreSQL waits an hour for an answer,** no longer 20
+  seconds. A test that moved a fake clock on by more than that while a query was under
+  way got `TIMEOUT` for it. `openDatabase` keeps its limits.
+- **A page that lets go of something it has only just asked for leaves no
+  subscription behind.** With more subscriptions than the server takes at once, or
+  while it backs off after `RATE_LIMITED`, the client keeps the others waiting. When
+  the page let go of a waiting row, scope, topic or stream, its unsubscribe passed
+  the subscribe, and the server went on sending what nobody showed until the socket
+  closed. Now the client never sends that subscribe. It still sends the unsubscribe
+  at once for anything it has subscribed on the current socket.
+- **Rare contracts in a page say what the whole contract says.** Each of these was wrong
+  only in a page. With `forPages`: a list that an app's own function fills with its
+  contracts could be empty (`export const task = add(defineContract(…))`). A channel or
+  a stream lost its room when a copy in the same file added `serve: "host"`.
+  `task.brand()` and `task.shape.owner` gave another schema each time, so found items
+  didn't change live. A minified file with a web address before its contract ended the
+  build. In every app: a definition whose options are getters of a class lost them, and
+  `Object.freeze` on one missing schema broke the error that the others give.
+- **The upgrade note `page-asks-a-kit` finds more places:**
+  `const { update } = task.methods`, `const methods = task.methods`, and loops over
+  `Object.values(task.methods)` and `Object.entries(task.methods)`.
+
 ## [5.7.1] - 2026-12-31
 
 ### Fixed

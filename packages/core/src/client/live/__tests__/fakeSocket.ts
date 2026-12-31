@@ -10,7 +10,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import type { HelloFrame } from "../../../protocol/version";
 import type { ConnectionState, QuickdrawConnection } from "../../connection";
-import { createSubscriptionLane, type LaneCallback } from "../../lane";
+import { createSubscriptionLane } from "../../lane";
 import type { TopicWatch } from "../../watch";
 
 /** The hello a fake connection holds for `userId`: a new object each time, as each connect brings one. */
@@ -26,11 +26,14 @@ export function fakeHello(userId: string | null = "u1"): HelloFrame {
   };
 }
 
+/** An acknowledgement, as Socket.IO calls it back. */
+type Ack = (error: Error | null, reply: unknown) => void;
+
 /** One frame the client emitted, and its acknowledgement when it asked for one. */
 export interface Emitted {
   readonly event: string;
   readonly frame: Readonly<Record<string, unknown>>;
-  readonly ack: LaneCallback | undefined;
+  readonly ack: Ack | undefined;
   /** True once its acknowledgement was answered (or failed with the socket). */
   answered: boolean;
 }
@@ -56,13 +59,13 @@ export function fakeConnection() {
       listeners.set(event, set);
       return socket;
     },
-    emit(event: string, frame: Readonly<Record<string, unknown>>) {
-      emitted.push({ event, frame, ack: undefined, answered: true });
+    emit(event: string, frame: Readonly<Record<string, unknown>>, ack?: Ack) {
+      emitted.push({ event, frame, ack, answered: ack === undefined });
       return socket;
     },
     timeout() {
       return {
-        emit(event: string, frame: Readonly<Record<string, unknown>>, ack: LaneCallback) {
+        emit(event: string, frame: Readonly<Record<string, unknown>>, ack: Ack) {
           emitted.push({ event, frame, ack, answered: false });
         },
       };
@@ -148,13 +151,13 @@ export function fakeConnection() {
     }
     fire("disconnect");
   };
-  const waiting = (event: string, index: number): Emitted & { readonly ack: LaneCallback } => {
+  const waiting = (event: string, index: number): Emitted & { readonly ack: Ack } => {
     const entry = emitted.filter((candidate) => candidate.event === event)[index];
     if (entry?.ack === undefined || entry.answered) {
       throw new Error(`no ${event} #${index} waits for an answer`);
     }
     entry.answered = true;
-    return entry as Emitted & { readonly ack: LaneCallback };
+    return entry as Emitted & { readonly ack: Ack };
   };
 
   return {

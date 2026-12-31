@@ -17,7 +17,12 @@
 //   leaves no timer behind.
 //
 // Unsubscribe events (`qd:unsub`, `qd:col:unsub`, `qd:unwatch`,
-// `qd:stream:unsub`) are not in the server's lane, and are sent directly.
+// `qd:stream:unsub`) are not in the server's lane, and never wait here
+// (`leave`): sent past a subscribe that still waits, one would reach the
+// server first, and the subscribe would then join a room nobody leaves. So
+// what is let go of is taken out of the events that wait, and the unsubscribe
+// is sent at once when a subscribe for it went out on this socket, and not at
+// all otherwise.
 //
 // React-free: the connection owns one; the change topics (`watch.ts`) and the
 // live data (`live/`) send through it.
@@ -40,12 +45,21 @@ export type SubscriptionEvent =
   | typeof CLIENT_EVENTS.watch
   | typeof CLIENT_EVENTS.streamSub;
 
+/** The events that end subscriptions. They pass the lane (`SubscriptionLane.leave`). */
+export type UnsubscribeEvent =
+  | typeof CLIENT_EVENTS.unsub
+  | typeof CLIENT_EVENTS.collectionUnsub
+  | typeof CLIENT_EVENTS.unwatch
+  | typeof CLIENT_EVENTS.streamUnsub;
+
 /**
  * Receives what came back for one subscription event: an error (no answer
- * in time, the socket dropped, or it was down when the event's turn came) or
- * the server's reply.
+ * in time, the socket dropped, it was down when the event's turn came, or
+ * the event was let go of while it waited: `isLetGo`) or the server's reply.
+ * `frame` is the frame as it was sent: a `qd:sub` whose ids were partly let go
+ * of while it waited names only the others, and the reply answers those.
  */
-export type LaneCallback = (error: Error | null, reply: unknown) => void;
+export type LaneCallback = (error: Error | null, reply: unknown, frame: object) => void;
 
 /** What a lane needs of its connection. */
 export interface LaneHost {
@@ -65,6 +79,16 @@ export interface SubscriptionLane {
    * from `send` unless the socket is down.
    */
   send(event: SubscriptionEvent, frame: object, done: LaneCallback): void;
+  /**
+   * Ends the subscriptions `frame` names. Those still waiting for a slot are
+   * never sent: a waiting `qd:sub` loses the ids, and an event that names
+   * nothing else is answered with an error `isLetGo` knows. `event` is sent at
+   * once for those the server may know of, which a subscribe was sent for on
+   * the current socket, and not at all when there are none. Returns whether
+   * it was sent: `left` is then called with the server's answer, which comes
+   * after everything the server sent for them.
+   */
+  leave(event: UnsubscribeEvent, frame: object, left?: () => void): boolean;
   /** Events sent and not answered yet. */
   inFlight(): number;
   /** Events waiting for a slot. */
@@ -102,13 +126,53 @@ export function subscriptionLimits(hello: HelloFrame | null): SubscriptionLimits
 
 interface Pending {
   readonly event: SubscriptionEvent;
-  readonly frame: object;
+  /** Replaced, with its keys, when some of its ids are let go of while it waits. */
+  frame: object;
+  /** What the frame is about (`keysOf`). */
+  keys: readonly string[];
   readonly done: LaneCallback;
 }
 
-/** The untyped face of a socket's `timeout(ms)`: the lane sends four event types through one call. */
-interface TimedEmitter {
-  emit(event: string, frame: object, ack: LaneCallback): void;
+/** The untyped face of a socket: the lane sends every subscription event through one call. */
+interface Emitter {
+  emit(event: string, frame: object, ack?: (error: Error | null, reply: unknown) => void): void;
+}
+
+/** The fields that say what a frame of the lane is about, whatever its event. */
+interface TargetFrame {
+  readonly s: string;
+  readonly ids?: readonly string[];
+  readonly revs?: readonly unknown[];
+  readonly c?: string;
+  readonly topic?: string;
+  readonly stream?: string;
+  readonly scope?: string;
+}
+
+/**
+ * One key for each subscription a frame is about, the same in the subscribe
+ * and in the unsubscribe that ends it: a key per id for rows, and one for a
+ * scope (`qd:col:items` names ids too, of items in its scope), topic or feed.
+ */
+function keysOf(frame: object): string[] {
+  const { s, c, topic, stream, scope, ids } = frame as TargetFrame;
+  return (c === undefined && ids ? ids : [""]).map((id) =>
+    JSON.stringify([s, c, topic, stream, scope, id]),
+  );
+}
+
+/** A frame of rows with the ids at the positions `keep` accepts, each with its revision. */
+function withIds(frame: object, keep: (_: unknown, position: number) => boolean): object {
+  const { ids, revs } = frame as TargetFrame;
+  return { ...frame, ids: ids?.filter(keep), ...(revs && { revs: revs.filter(keep) }) };
+}
+
+/** The error of an event that was let go of (`leave`) while it waited for a slot. */
+const LET_GO = new Error("Let go of before it was sent");
+
+/** True for the error of an event that was let go of before it was sent: nobody wants its answer. */
+export function isLetGo(error: Error | null): boolean {
+  return error === LET_GO;
 }
 
 /** The error a sender gets for an event the lane did not send because the socket was down. */
@@ -121,16 +185,31 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
   const queue: Pending[] = [];
   let inFlight = 0;
   let backoffTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The keys a subscribe was sent for on socket `sentOn`, and that were not left since. */
+  const sent = new Set<string>();
+  let sentOn: string | undefined;
+
+  /** Forgets what was sent on an earlier socket: the server forgot it too. */
+  function checkSocket(): void {
+    if (host.socket.id !== sentOn) {
+      sentOn = host.socket.id;
+      sent.clear();
+    }
+  }
 
   const answer = (pending: Pending, error: Error | null, reply: unknown): void => {
     notifyEach([pending.done], (done) => {
-      done(error, reply);
+      done(error, reply, pending.frame);
     });
   };
 
   function sendOne(pending: Pending): void {
     inFlight += 1;
-    const emitter = host.socket.timeout(host.timeoutMs()) as unknown as TimedEmitter;
+    checkSocket();
+    for (const key of pending.keys) {
+      sent.add(key);
+    }
+    const emitter = host.socket.timeout(host.timeoutMs()) as unknown as Emitter;
     emitter.emit(pending.event, pending.frame, (error, reply) => {
       inFlight -= 1;
       answer(pending, error, reply);
@@ -148,6 +227,27 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
   function dropAll(): void {
     for (const dropped of queue.splice(0)) {
       answer(dropped, notConnected(), undefined);
+    }
+  }
+
+  /** Takes the keys `left` out of the events that wait; answers those that are about nothing else. */
+  function dropWaiting(left: ReadonlySet<string>): void {
+    for (const pending of queue.splice(0)) {
+      const { frame, keys } = pending;
+      const stays = keys.filter((key) => !left.has(key));
+      if (stays.length === 0) {
+        answer(pending, LET_GO, undefined);
+        continue;
+      }
+      if (stays.length < keys.length) {
+        pending.frame = withIds(frame, (_, position) => !left.has(keys[position] as string));
+        pending.keys = stays;
+      }
+      queue.push(pending);
+    }
+    if (queue.length === 0) {
+      clearTimeout(backoffTimer);
+      backoffTimer = undefined;
     }
   }
 
@@ -169,8 +269,26 @@ export function createSubscriptionLane(host: LaneHost): SubscriptionLane {
 
   return Object.freeze({
     send(event: SubscriptionEvent, frame: object, done: LaneCallback): void {
-      queue.push({ event, frame, done });
+      queue.push({ event, frame, keys: keysOf(frame), done });
       pump();
+    },
+    leave(event: UnsubscribeEvent, frame: object, left?: () => void): boolean {
+      checkSocket();
+      const keys = keysOf(frame);
+      const known = keys.map((key) => sent.delete(key));
+      dropWaiting(new Set(keys));
+      const sends = known.includes(true) && host.socket.connected;
+      if (sends) {
+        const rest = known.includes(false)
+          ? withIds(frame, (_, position) => known[position] === true)
+          : frame;
+        (host.socket as unknown as Emitter).emit(
+          event,
+          rest,
+          ...(left === undefined ? [] : [left]),
+        );
+      }
+      return sends;
     },
     inFlight: () => inFlight,
     waiting: () => queue.length,

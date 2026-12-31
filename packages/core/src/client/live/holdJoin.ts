@@ -1,4 +1,4 @@
-// `holdJoin(store, { contract, method, input }, listener)` (RFC 0003 sections
+// `holdJoin(live, { contract, method, input }, listener)` (RFC 0003 sections
 // 11.5 and 12.5): stays in an app room without React. It runs the joining
 // call, a method whose handler puts the calling socket in the room
 // (`ctx.rooms.join`), on every connection, as `useJoin` does and by the same
@@ -17,8 +17,8 @@ import { targetOf, type MethodInput } from "../callMethod";
 import { shownJoin, startJoins, type JoinSnapshot, type JoinState } from "../joins";
 import { copyOf, hashKey } from "../keys";
 import { holdingOf, type Holding } from "./holding";
-import type { LiveStore } from "./liveStore";
 import { unlessSame } from "./same";
+import type { LiveData } from "./stores";
 
 /** What `holdJoin` holds: the room a contract's method joins the socket to. */
 export type HoldJoinTarget<C extends AnyContract, M extends MethodName<C>> = {
@@ -50,7 +50,7 @@ export interface JoinHolding<Output> extends Holding<JoinSnapshot<Output>> {
 }
 
 /**
- * Runs `target.method` with `target.input` on every connection of `store`,
+ * Runs `target.method` with `target.input` on every connection of `live`,
  * now included, and calls `listener` with how the join stands: `status`,
  * `isJoined`, `data` (what the method returned) and `error`. For another
  * input, hold another join. Throws a `TypeError` for a method the contract
@@ -62,12 +62,12 @@ export interface JoinHolding<Output> extends Holding<JoinSnapshot<Output>> {
  * });
  */
 export function holdJoin<C extends AnyContract, M extends MethodName<C>>(
-  store: LiveStore,
+  live: LiveData,
   target: HoldJoinTarget<C, M>,
   listener: (snapshot: JoinSnapshot<OutputOf<C, M>>) => void,
 ): JoinHolding<OutputOf<C, M>> {
   type Output = OutputOf<C, M>;
-  const { connection } = store;
+  const { connection } = live;
   const { onJoined } = target;
   // Every later connection joins with it, whatever the app does with its object meanwhile.
   const input = copyOf(target.input);

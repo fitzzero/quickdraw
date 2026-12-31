@@ -428,6 +428,69 @@ jobs:
 shipped source changed on `dev` since the last one, unless a person started it. A try
 takes some minutes and up to 7 GB of memory.
 
+### An app's own checks
+
+What an app checks on a pull request comes from here too, so that a fix to it reaches
+every app and none keeps a copy.
+[`.github/workflows/app-ci.yml`](../.github/workflows/app-ci.yml) does what the
+template's CI does: a scan for secrets, the dependency audit, migrations, lint, types,
+build, Docker images, the Cloudflare Worker, tests and browser tests. The caller,
+`.github/workflows/ci.yml` in the app:
+
+```yaml
+name: CI
+on:
+  push: { branches: [main, dev] }
+  pull_request:
+  workflow_dispatch:
+jobs:
+  ci:
+    permissions: { contents: read }
+    uses: fitzzero/quickdraw/.github/workflows/app-ci.yml@main
+    with:
+      base: dev
+      release-branch: main
+```
+
+[`.github/workflows/app-advisories.yml`](../.github/workflows/app-advisories.yml) audits
+the dependencies of `base` every day and keeps one issue with what is open. Its caller,
+`.github/workflows/advisories.yml`:
+
+```yaml
+name: Advisories
+on:
+  schedule: [{ cron: "17 6 * * *" }]
+  workflow_dispatch:
+jobs:
+  audit:
+    permissions: { contents: read, issues: write }
+    uses: fitzzero/quickdraw/.github/workflows/app-advisories.yml@main
+    with:
+      base: dev
+```
+
+The [`quickdraw-upgrade` skill](../packages/skills/skills/quickdraw-upgrade/SKILL.md)
+goes through the installation and lists all inputs. An app takes these up when it wants
+to, and a job that only it has stays in its own file, beside `ci`. What to keep in mind
+here:
+
+- **Apps call them at `@main`, the template at `@dev`.** So a change to them is tried on
+  the template before a release brings it to the apps. Both read their scripts from the
+  same commit as the file (`job.workflow_sha`).
+- **A job is there when the app has a use for it.** `scripts/app-ci.mjs discover` looks
+  for files and scripts of the template's layout, and a fork that took a part out passes
+  without a setting. An app can also say `true` or `false`.
+- **The names of the jobs are an interface.** An app's branch protection names them, with
+  the caller's job in front: `ci / build`, `ci / browser-tests`. A renamed job blocks
+  every pull request of an app that requires it.
+- **Every job of `app-ci.yml` only reads, and `app-advisories.yml`, which writes issues,
+  installs nothing.** Neither gets a secret. `packages/skills/test/app-ci.test.mjs` holds
+  the files to that.
+
+The audit is the `quickdraw-audit` command of `@fitzzero/quickdraw-lint`. The workflows
+run it from their checkout of this repository, without an install, and an app runs the
+same one with `bun run audit`.
+
 ## Bringing the release back to `dev`
 
 The workflow's `carry` job then merges that commit into `dev`, with

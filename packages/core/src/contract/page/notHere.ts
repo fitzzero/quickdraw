@@ -41,13 +41,30 @@ const isUnknown = (name: string | symbol, is: StandsFor): boolean =>
   typeof name === "string" &&
   (is === "fields" || isAsked(name) || tells(name, is) || (is === "schema" && name === "shape"));
 
+/**
+ * A function of its own behind each stand-in. A proxy may only say of a function what's true of it, so with one behind
+ * all of them, whatever is done to one stand-in could change what the others may answer.
+ */
+const behind = (): (() => never) => () => fail();
+
 function standIn(is: StandsFor): unknown {
-  return new Proxy(fail, {
+  /** The same field each time, as zod gives it: which schema an item is, is a fact. */
+  const members = new Map<string, unknown>();
+  const member = (name: string, of: StandsFor): unknown => {
+    if (!members.has(name)) {
+      members.set(name, standIn(of));
+    }
+    return members.get(name);
+  };
+  const self: unknown = new Proxy(behind(), {
     has: (_, name) => (isUnknown(name, is) ? fail() : name === "~standard"),
     // Undefined for all else: also for `name` and `length`, which the function behind this has
     getOwnPropertyDescriptor: (_, name) => (isUnknown(name, is) ? fail() : undefined),
     // Nobody would get it back. A library that gives zod's classes a method of its own goes on
     set: () => is === "zod" || fail(),
+    // As with `set`: a library can give zod's classes a method this way, too
+    defineProperty: () => is === "zod" || fail(),
+    preventExtensions: fail,
     ownKeys: fail,
     apply: () => standIn("schema"),
     get: (_, name): unknown => {
@@ -63,13 +80,17 @@ function standIn(is: StandsFor): unknown {
         return undefined;
       }
       if (is === "fields") {
-        return name === "hasOwnProperty" ? fail : standIn("schema");
+        return name === "hasOwnProperty" ? fail : member(name, "schema");
       }
       if (tells(name, is)) {
         return fail();
       }
       if (is === "schema" && name === "shape") {
-        return standIn("fields");
+        return member(name, "fields");
+      }
+      if (is === "schema" && name === "brand") {
+        // Zod gives the same schema back: only its type is another one
+        return () => self;
       }
       if (name === "meta") {
         return (...given: unknown[]) => (given.length === 0 ? fail() : standIn("schema"));
@@ -77,6 +98,7 @@ function standIn(is: StandsFor): unknown {
       return isAsked(name) ? fail : standIn(is);
     },
   });
+  return self;
 }
 
 /** Takes the place of zod, or of something that zod exports. Called, it's a schema. */
@@ -86,6 +108,8 @@ export const notHere: unknown = /* @__PURE__ */ standIn("zod");
 export const noSchema: unknown = /* @__PURE__ */ standIn("schema");
 
 /** Takes the place of what zod exports to ask a schema, such as `parse` of `zod/mini`. */
-export const refuse: unknown = /* @__PURE__ */ new Proxy(fail, {
+export const refuse: unknown = /* @__PURE__ */ new Proxy(/* @__PURE__ */ behind(), {
+  defineProperty: fail,
+  preventExtensions: fail,
   get: (_, name) => (isNothing(name) || LOOKS.test(name) ? undefined : fail()),
 });

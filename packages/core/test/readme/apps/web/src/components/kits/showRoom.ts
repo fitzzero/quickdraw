@@ -1,5 +1,6 @@
 // The README's example of a room without React: `TaskRoom` (TaskRoom.tsx),
-// for a page that draws it itself.
+// for a page that draws it itself, with a live store or a React page's live data
+// (RoomLine.tsx).
 
 import { task } from "../../../../../packages/shared/src/kits/realtime";
 
@@ -9,11 +10,11 @@ import {
   holdJoin,
   holdPresence,
   onEvent,
-  type LiveStore,
+  type LiveData,
 } from "@fitzzero/quickdraw-core/client/core";
 
 /** Shows in `line` who is on a project's board, and where a cursor is. */
-export function showRoom(live: LiveStore, projectId: string, line: HTMLElement) {
+export function showRoom(live: LiveData, projectId: string, line: HTMLElement) {
   const seen = { here: 0, lastX: 0 };
   const draw = (): void => {
     line.textContent = `${String(seen.here)} here; a cursor at ${String(seen.lastX)}`;

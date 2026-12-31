@@ -133,6 +133,12 @@ Add what is missing: `refresh: () => Promise.resolve()` to a result or a store, 
 
 - [ ] `apps/web/test/message.test.tsx:6` a `UseEntityResult` without `refresh`
 
+### `useQuickdraw()` returns `live`, `LiveData` has its `connection`, and `StreamStore` has `refresh` (`page-live-data`, 5.1.6)
+
+Add what is missing, or it doesn't compile. A test does best without such an object: render inside `mock.$Provider`, where the real `useQuickdraw()` has all of it. Else add `live: liveDataOf(connection, queryClient)` to a status, `connection` to live data, and `refresh: () => Promise.resolve()` to a stream store. A mock's `mockReturnValue({ status, ... })` doesn't name the type, so it isn't listed here.
+
+- [ ] `apps/web/test/status.ts:4` a `QuickdrawStatus` without `live`
+
 ### A hook that returns a Prisma query runs it (`hook-returns-query`, 5.1.6)
 
 If the call is a Prisma query, it did nothing before, and now it runs for each call or read. If that is what the hook is for, there is nothing to do. If not, don't return the query.

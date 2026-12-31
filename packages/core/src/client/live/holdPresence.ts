@@ -1,4 +1,4 @@
-// `holdPresence(store, { room }, listener)` (RFC 0003 sections 11.5 and
+// `holdPresence(live, { room }, listener)` (RFC 0003 sections 11.5 and
 // 12.5): who is in an app room the connection's socket is in, without React,
 // from the presence `usePresence` reads too (`presence.ts`). A method joins
 // the socket to the room (`ctx.rooms.join`; `holdJoin` does it on every
@@ -9,8 +9,8 @@
 
 import { awaitingHelloOf } from "../cacheSession";
 import { holdingOf, type Holding } from "./holding";
-import { liveCacheOf, type LiveStore } from "./liveStore";
 import { NOBODY } from "./presence";
+import { cacheOwnerOf, type LiveData } from "./stores";
 
 /** What `holdPresence` shows: the users of one app room. */
 export interface HoldPresenceTarget {
@@ -29,16 +29,16 @@ export interface HoldPresenceTarget {
  * });
  */
 export function holdPresence(
-  store: LiveStore,
+  live: LiveData,
   target: HoldPresenceTarget,
   listener: (userIds: readonly string[]) => void,
 ): Holding<readonly string[]> {
-  const { connection, presence } = store;
+  const { connection, presence } = live;
   const room: unknown = target.room;
   if (typeof room !== "string" || room === "") {
     throw new TypeError("holdPresence: room must be a non-empty string");
   }
-  const cache = liveCacheOf(store);
+  const cache = cacheOwnerOf(live);
   return holdingOf(
     {
       connection,

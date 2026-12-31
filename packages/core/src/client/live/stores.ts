@@ -36,6 +36,8 @@ import { createStreamStore, type StreamStore } from "./streams";
  * and the presence of the app rooms its socket is in.
  */
 export interface LiveData {
+  /** The connection it follows. */
+  readonly connection: QuickdrawConnection;
   readonly entities: EntityStore;
   readonly collections: CollectionHub;
   readonly streams: StreamStore;
@@ -43,15 +45,38 @@ export interface LiveData {
   readonly presence: PresenceStore;
 }
 
-/** The stores of `host`; `presence` for the presence of app rooms, else a store of their own. */
-export function createStores(host: LiveHost, presence?: PresenceStore): LiveData {
-  return Object.freeze({
+/** What the cache session of each live data names its cache by (`../cacheSession.ts`). */
+const cacheOwners = new WeakMap<LiveData, object>();
+
+/**
+ * What names the cache of `live` in its cache session (`awaitingHelloOf`): the
+ * `QueryClient`, or a script's own cache. Not on `./client/core`.
+ */
+export function cacheOwnerOf(live: LiveData): object {
+  const owner = cacheOwners.get(live);
+  if (owner === undefined) {
+    throw new TypeError(
+      "not live data: pass useQuickdraw().live, or what liveDataOf or liveStoreOf returns",
+    );
+  }
+  return owner;
+}
+
+/**
+ * The stores of `host`, whose cache session names its cache by `owner`;
+ * `presence` for the presence of app rooms, else a store of their own.
+ */
+export function createStores(host: LiveHost, owner: object, presence?: PresenceStore): LiveData {
+  const live: LiveData = Object.freeze({
+    connection: host.connection,
     entities: createEntityStore(host),
     collections: createCollectionHub(host),
     streams: createStreamStore(host),
     events: createEventBus(),
     presence: presence ?? createPresenceStore(),
   });
+  cacheOwners.set(live, owner);
+  return live;
 }
 
 /**

@@ -241,6 +241,36 @@ code oxlint reports it under:
 A version 1 file (counts per file, from an earlier 5.0 prerelease) is
 refused with a message saying to write it again with the command.
 
+## The dependency audit
+
+`quickdraw-audit` runs `bun audit` over the app's `bun.lock` and fails on every open
+advisory that the app doesn't ignore. It needs no install, and quickdraw's workflows for
+apps run it on pull requests and once a day (`docs/releasing.md`, "An app's own checks").
+
+```jsonc
+// package.json
+{
+  "scripts": { "audit": "quickdraw-audit" },
+  "auditIgnore": [
+    {
+      "id": "GHSA-g7r4-m6w7-qqqr",
+      "package": "esbuild",
+      "copy": "which copy it is, and which parent brings it",
+      "reason": "why the advisory doesn't reach the app",
+      "until": "when the entry comes out",
+    },
+  ],
+}
+```
+
+- `--new-since <ref>` fails only on what the checkout adds to that commit.
+- `--markdown` prints the report for an issue, and nothing without findings.
+- `--dir <app>` audits another folder than the one it's started in.
+
+An entry covers every copy of its package. One that lacks a field stops the audit, and
+one that matches nothing any more fails it. Exit codes: 0 nothing to do, 1 findings, 2
+the audit could not run.
+
 ## From the 4.1 rules
 
 The 4.1 rules were moved here unchanged before 5.0; 5.0 replaces them. A

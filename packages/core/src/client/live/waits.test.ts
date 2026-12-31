@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineContract } from "../../contract/defineContract";
 import { fakeConnection } from "./__tests__/fakeSocket";
-import { REFRESHED } from "./__tests__/holdings";
+import { HELD } from "./__tests__/holdings";
 import { holdEntity } from "./holdEntity";
 import { liveStoreOf } from "./liveStore";
 
@@ -61,7 +61,7 @@ describe("a row's refresh()", () => {
   });
 });
 
-describe.each(REFRESHED)("refresh() of $name", ({ hold, event, answer, shown }) => {
+describe.each(HELD)("refresh() of $name", ({ hold, event, answer, shown }) => {
   beforeEach(() => {
     vi.useFakeTimers();
   });

@@ -21,22 +21,22 @@ const pagesDir = join(packageDir, "node_modules/.cache/page-size");
 
 /** What a page uses, and the most bytes that it may load. */
 const PAGES = {
-  row: [["holdEntity"], 37_000],
+  row: [["holdEntity"], 37_500],
   people: [["holdEntities"], 37_500],
-  list: [["holdCollection", "callData"], 39_500],
+  list: [["holdCollection", "callData"], 40_000],
   feed: [["holdStream", "callData"], 38_000],
-  writes: [["holdCollection", "mutationOf"], 43_500],
-  form: [["holdEntity", "editsOf"], 50_000],
-  asks: [["holdQuery"], 41_000],
-  room: [["holdJoin", "channelOf", "onEvent", "holdPresence"], 39_500],
-  host: [["defineHost", "hostOf", "onHostChange", "createPeerLink"], 46_000],
+  writes: [["holdCollection", "mutationOf"], 44_500],
+  form: [["holdEntity", "editsOf"], 50_500],
+  asks: [["holdQuery"], 41_500],
+  room: [["holdJoin", "channelOf", "onEvent", "holdPresence"], 40_000],
+  host: [["defineHost", "hostOf", "onHostChange", "createPeerLink"], 46_500],
   door: [["signInUrl", "authProviders", "signOut"], 36_000],
 };
 const REACT = [["createQuickdrawClient", "QuickdrawProvider"], 50_000];
 /** The contracts of the README's app, and the most bytes that all of them may add to a page with a client. */
 const CONTRACTS = "test/readme/packages/shared/src";
-const CUT = 2_250;
-const WHOLE = 3_500;
+const CUT = 2_450;
+const WHOLE = 3_600;
 /** Words that only stand in the code of some functions, and the pages that use those: no other page may load it. */
 const ONLY = {
   patchEntity: ["writes", "form"],
