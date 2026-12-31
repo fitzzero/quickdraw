@@ -158,8 +158,8 @@ async function disconnect(client: object): Promise<void> {
 /**
  * A database for an app's tests: one for each worker, migrated once for each
  * run. With `TEST_DATABASE_URL` it is a real PostgreSQL, on the same line as
- * the server's (`openDatabase`). Without it, it is PGlite, in memory, and
- * nothing has to be installed on the computer.
+ * the server's (`openDatabase`), but with an hour for an answer. Without it, it
+ * is PGlite, in memory, and nothing has to be installed on the computer.
  *
  * `make` is the function that `openDatabase` takes. Nothing opens before
  * `open`, which `eachTest` calls, and the clients throw until then.

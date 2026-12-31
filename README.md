@@ -5650,7 +5650,8 @@ eachTest({ beforeAll, beforeEach, afterAll });
 
 - It needs `@prisma/client` 7.8, as `openDatabase` does.
 - With `TEST_DATABASE_URL` it is a real PostgreSQL, on the same line as the
-  server's. Its databases begin with `test_` and `name`: one that is migrated,
+  server's, but with an hour for an answer: a test may move its clock on with
+  fake timers. Its databases begin with `test_` and `name`: one that is migrated,
   and a copy for each worker. Say `workers` when `maxWorkers` is more than the
   computer has processors.
 - Without it, it is PGlite: PostgreSQL in memory, with nothing to install. Each
