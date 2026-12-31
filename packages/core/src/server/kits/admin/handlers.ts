@@ -34,6 +34,8 @@
 // or writes it, whatever `access` says. The write goes through the tracked
 // client, so with `auth.serviceAccessSource` naming that column the user's
 // open sockets get the new grants on every node, as for any grant change.
+// `adminSetGrants` (`admin.contract({ grants: true })`, which needs it here
+// too) changes single rights instead of the whole set (`setGrants.ts`).
 // Only the server knows that column, so the fields are worked out once per
 // column (`fieldsFor`), first without one here, so a bad option still fails
 // in `admin.handlers`; `createDispatcher` checks the server's column
@@ -50,7 +52,8 @@
 // there (`rows.ts`). `prepare` and `onWrite` run `checked`, as a handler's
 // statements are. `transaction` sets that transaction's time limits
 // (`timeoutMs`, `maxWaitMs`), for a large cascade `prepare` writes; it is
-// refused without a hook, which opens no transaction.
+// refused without a hook, which opens no transaction, unless the kit has
+// `adminSetGrants`, which always writes in one.
 
 import type { AnyContract } from "../../../contract/defineContract";
 import { admin as contractHalf, adminSpecOf, type AdminSpec } from "../../../contract/kits/admin";
@@ -151,11 +154,13 @@ function checkOptions(options: unknown): UnknownRecord {
 
 /**
  * `transaction`'s time limits, checked: positive numbers of milliseconds a
- * timer honors, given with a hook (without one the kit opens no transaction).
+ * timer honors, given with a hook or `adminSetGrants` (without either the kit opens no
+ * transaction).
  */
 function checkTransaction(
   transaction: unknown,
   hooks: Readonly<Record<string, unknown>>,
+  setsGrants: boolean,
 ): AdminTransactionOptions | undefined {
   if (transaction === undefined) {
     return undefined;
@@ -176,7 +181,7 @@ function checkTransaction(
       fail(`transaction.${key} must be a positive number of milliseconds, at most ${MAX_TIMER_MS}`);
     }
   }
-  if (Object.values(hooks).every((hook) => hook === undefined)) {
+  if (!setsGrants && Object.values(hooks).every((hook) => hook === undefined)) {
     fail(
       "transaction sets the time limits of the transaction the kit writes in with prepare, onWrite or onCommitted; give one of them, or leave transaction out",
     );
@@ -273,11 +278,12 @@ function fieldsByColumn(
 /**
  * Why a server cannot serve the kit (`checkWhenServed`): an option that
  * clashes with its grants column on the service's model, or `grants: true`
- * on an entity with no grants field.
+ * on an entity with no grants field, or with two of which the server names
+ * neither, where `adminSetGrants` writes one.
  */
 function servedProblemOf(
   fieldsFor: (grantsColumn: string | undefined) => AdminFields,
-  grants: boolean,
+  { grants, setsGrants }: { readonly grants: boolean; readonly setsGrants: boolean },
   { service, grantsSource }: ServedContext,
 ): string | undefined {
   const column = grantsColumnFor(service.model, grantsSource);
@@ -293,6 +299,13 @@ function servedProblemOf(
         ? `auth.serviceAccessSource names no column of model "${service.model ?? ""}"`
         : `the entity has no field "${column}", the column auth.serviceAccessSource names`;
     return `grants: true needs a grants field: the entity has no serviceAccess or service_access field, and ${named}`;
+  }
+  if (
+    setsGrants &&
+    fields.grants.size > 1 &&
+    (column === undefined || !fields.grants.has(column))
+  ) {
+    return `adminSetGrants writes one grants field, and the entity has ${[...fields.grants].join(" and ")}: name the one that counts as auth.serviceAccessSource`;
   }
   return undefined;
 }
@@ -333,6 +346,10 @@ function handlers<C extends AnyContract, const A extends AdminAccess<C> = Empty,
   const fieldsFor = fieldsByColumn(contract, kit, checked);
   // Without a grants column now, so an option that names no field still fails here.
   const fields = fieldsFor(undefined);
+  if (checked.grants !== true && kit.some(([, spec]) => spec.grants)) {
+    fail("admin.contract({ grants: true }) needs grants: true here too");
+  }
+  const setsGrants = kit.some(([, spec]) => spec.method === "adminSetGrants");
   const { prepare, onWrite, onCommitted } = checked;
   if (prepare !== undefined && typeof prepare !== "function") {
     fail("prepare must be a function of (call, ctx, db)");
@@ -348,14 +365,14 @@ function handlers<C extends AnyContract, const A extends AdminAccess<C> = Empty,
     onWrite: onWrite as AdminOnWrite | undefined,
     onCommitted: onCommitted as AdminOnCommitted | undefined,
   };
-  const transaction = checkTransaction(checked.transaction, hooks);
+  const transaction = checkTransaction(checked.transaction, hooks, setsGrants);
   const entries: Record<string, object> = {};
   for (const [name, spec] of kit) {
     const form = (access[name] as AccessForm | undefined) ?? ADMIN_DEFAULT_ACCESS;
     const handler = handlerOf({ spec, fieldsFor, form, transaction, ...hooks });
     checkWhenDefined(handler, (service) => serviceProblem(service, contract, fields));
     checkWhenServed(handler, (served) =>
-      servedProblemOf(fieldsFor, checked.grants === true, served),
+      servedProblemOf(fieldsFor, { grants: checked.grants === true, setsGrants }, served),
     );
     if (checked.grants === true) {
       // `createServer` warns when no `auth.serviceAccessSource` says where these grants live.

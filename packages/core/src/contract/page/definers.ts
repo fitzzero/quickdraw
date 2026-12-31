@@ -95,8 +95,10 @@ export const sharing = {
 };
 
 export const admin = {
-  contract: ({ expose = ADMIN_METHODS }: Options): Methods =>
-    methodsOf(expose as readonly string[], (name) => ({ "~admin": name })),
+  contract: ({
+    grants,
+    expose = grants === true ? [...ADMIN_METHODS, "adminSetGrants"] : ADMIN_METHODS,
+  }: Options): Methods => methodsOf(expose as readonly string[], (name) => ({ "~admin": name })),
 };
 
 export const search = {

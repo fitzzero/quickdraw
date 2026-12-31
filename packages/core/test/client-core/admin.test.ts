@@ -194,6 +194,12 @@ describe("adminScreenOf", () => {
       "adminSubscribers",
       "adminUpdate",
     ]);
+    const user = z.object({ id: z.string(), serviceAccess: z.json() });
+    const users = defineContract("userService", {
+      entity: user,
+      methods: admin.contract({ entity: user, editable: [], grants: true }),
+    });
+    expect(core.adminScreenOf(live, { contract: users })).toHaveProperty("adminSetGrants");
     const entity = z.object({ id: z.string() });
     const partial = defineContract("partialService", {
       entity,

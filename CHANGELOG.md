@@ -22,6 +22,24 @@ places of that change in an app, or makes the edit.
   above 2^31 - 1, or `retries` that aren't a whole number of 0 or more. Before, a wrong time
   ended each attempt at once, as if the server were down, and `retries: Infinity` asked for
   good. (note: none, the numbers that it refuses never did what they say)
+- **`ADMIN_EMAILS` keeps a right for a service that the server doesn't have.** Before, giving
+  somebody Admin in every service replaced all that was stored on their row. Now a right
+  under another name stays there, and is among the grants that they get. (note: none, no
+  service of the app reads a right under a name that isn't its own)
+- **Lint's `prefer-kit` reports a hand-written `adminSetGrants`,** as it does the admin kit's
+  other methods. (note: none, lint names the place itself)
+
+### Added
+
+- **An admin changes single rights, not the whole set.** `admin.contract({ grants: true })`
+  adds `adminSetGrants({ id, changes: { taskService: "Moderate", chatService: null } })`: a
+  level sets a right, `null` takes it away, and every right it doesn't name stays. With
+  `adminUpdate`, which replaces the set, a save that waited for a lost connection could bring
+  back a right that another admin had taken away, and of two saves at once the later undid
+  the earlier. `admin.handlers` needs `grants: true` too, only a service-wide Admin may call
+  it, and it works when `editable` leaves the grants out. `prepare`, `onWrite` and
+  `onCommitted` hear it as an `adminUpdate`; the first two can run again when another write
+  was in the way. A contract without `grants: true` has the methods it had.
 
 ### Fixed
 

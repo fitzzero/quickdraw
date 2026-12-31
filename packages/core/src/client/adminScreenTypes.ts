@@ -7,7 +7,11 @@
 import type { SortDirection } from "../contract/collections";
 import type { AnyContract } from "../contract/defineContract";
 import type { AdminMethodsOf, AdminServiceMeta } from "../contract/kits/admin";
-import type { AdminPage, AdminSubscribers } from "../contract/kits/adminSchemas";
+import type {
+  AdminPage,
+  AdminSetGrantsInput,
+  AdminSubscribers,
+} from "../contract/kits/adminSchemas";
 import type { FilterValue } from "../contract/kits/crudList";
 import type { MutationCallOptions, QueryCallOptions } from "./callMethod";
 import type { QueryHolding, QuerySnapshot } from "./live/holding";
@@ -64,6 +68,8 @@ export interface LiveAdminScreen {
   readonly adminDelete?: LiveAdminMutation<{ readonly id: string }, null>;
   readonly adminSubscribers?: LiveAdminQuery<{ readonly id: string }, AdminSubscribers>;
   readonly adminReemit?: LiveAdminMutation<{ readonly id: string }, AdminSubscribers>;
+  /** Only with `admin.contract({ grants: true })`. */
+  readonly adminSetGrants?: LiveAdminMutation<AdminSetGrantsInput, AdminRow>;
 }
 
 /** What `adminScreenOf` shows: a contract with the admin kit. */

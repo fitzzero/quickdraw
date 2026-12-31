@@ -4054,6 +4054,24 @@ export function AdminTasks() {
   `fieldOverrides: { serviceAccess: { showInForm: false } }` keeps it out
   of a generic create or edit form (a form shows the fields whose
   `showInForm` is not `false`); the kit still reads and writes it.
+- Single rights: `adminUpdate` replaces a user's whole set of grants, so a save
+  that waited for a lost connection can bring back a right that another admin
+  took away. `admin.contract({ entity: userSchema, editable: ["name"], grants: true })`
+  adds a ninth method, `adminSetGrants({ id, changes })`, with
+  `changes: { taskService: "Moderate", chatService: null }`: a level sets the
+  right for that service, `null` takes it away, and every right it doesn't name
+  stays as it is stored, one for a service the app no longer has too. It returns
+  the row. `admin.handlers` needs `grants: true` as well, and `expose` can name
+  the method only with it. Leave the grants field out of `editable`, as here:
+  `adminUpdate` then refuses it, and `adminSetGrants` still writes it
+  (`adminMeta` says `editable: false` for the field). Whatever `access` says,
+  the caller's own service-wide grant must be `Admin` (`FORBIDDEN`). The change
+  runs in a transaction that begins again, up to three tries, when another write
+  was in the way, and is `CONFLICT` after that. `prepare`, `onWrite` and
+  `onCommitted` hear it as an `adminUpdate`, its `data` the whole new set;
+  `prepare` and `onWrite` run again with each try, so write with their `db` only
+  and send nothing from them. A typed screen calls
+  `qd.user.admin.adminSetGrants`, and `adminOf` and `adminScreenOf` have it too.
 - `admin.handlers(contract, { onWrite })` runs `onWrite({ method, id,
 before?, after }, ctx, db)` after each `adminCreate`, `adminUpdate` and
   `adminDelete`, in one transaction with the write (`db` is the
@@ -4108,7 +4126,7 @@ before?, after }, ctx, db)` after each `adminCreate`, `adminUpdate` and
   HTTP and MCP callers only: a socket client waits `limits.callTimeoutMs`
   plus 2 s, or its connection's `timeoutMs`. The limits are
   positive numbers of milliseconds, and `transaction` is refused without a
-  hook, which opens no transaction:
+  hook, which opens no transaction, unless the kit has `adminSetGrants`:
 
 <!-- example: apps/api/src/services/kits/admin.ts#prepare -->
 

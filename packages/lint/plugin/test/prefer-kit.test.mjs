@@ -453,5 +453,11 @@ run("prefer-kit", {
       code: service(`adminUpdate: ${CREATE}`),
       errors: [{ messageId: "preferKit" }],
     },
+    {
+      name: "adminSetGrants",
+      filename: SERVICE,
+      code: service(`adminSetGrants: ${CREATE}`),
+      errors: [{ messageId: "preferKit" }],
+    },
   ],
 });

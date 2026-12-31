@@ -142,6 +142,15 @@ describe("ADMIN_EMAILS", () => {
     expect(update).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a right for a service that this server doesn't have", async () => {
+    vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
+    const stored = { retiredService: "Moderate", broken: "Owner" };
+    const boss = await userWith("boss@example.com", stored, true);
+    const expected = { ...EVERYTHING, retiredService: "Moderate" };
+    expect(await grantsOf(boss)).toEqual(expected);
+    expect(await storedOf(boss)).toEqual(expected);
+  });
+
   it("takes nothing back when an address leaves it", async () => {
     vi.stubEnv("ADMIN_EMAILS", "boss@example.com");
     const boss = await userWith("boss@example.com", undefined, true);
