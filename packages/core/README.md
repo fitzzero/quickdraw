@@ -3090,10 +3090,12 @@ export function showSearch(
 An admin's pages take two functions. `holdAdminServices(live, contracts,
 listener, { requires })` lists the services that the user may see, as
 `useAdminServices` does: it asks only those the user's grants allow, and one
-that refused only when the user's grant on it changes. `adminScreenOf(live, {
-contract })` has the admin kit's methods of one service, typed by field name as
-`adminOf`'s are. Its queries have `hold(input, listener)` and `call(input)`, and
-its writes `call(input)`. Whoever holds rows anew has them read again.
+that refused only when the user's grant on it changes. When an `adminMeta` fails
+otherwise, with `TIMEOUT` for example, the snapshot has its `error`, and the
+holding's `refresh()` asks again. `adminScreenOf(live, { contract })` has the
+admin kit's methods of one service, typed by field name as `adminOf`'s are. Its
+queries have `hold(input, listener)` and `call(input)`, and its writes
+`call(input)`. Whoever holds rows anew has them read again.
 
 <!-- example: apps/web/src/components/kits/showAdmin.ts#admin -->
 
@@ -4168,7 +4170,9 @@ export const taskAdmin = admin.handlers(task, {
   `useAdminServices(qd, { requires: "Moderate" })` for an `adminMeta` given
   another form, `requires: null` for every service. A service that refused
   is not asked again until the user's grant on it changes, reconnects
-  included, or another user signs in.
+  included, or another user signs in. When an `adminMeta` fails otherwise,
+  with `TIMEOUT` for example, the result's `error` says why, and `refresh()`
+  asks again.
 - The kit's rows are not live: `adminList` and `adminGet` are queries that
   watch nothing, so after its own write a screen reads the page again and
   puts the row the write returned in `adminGet`'s cache with `setData` (the

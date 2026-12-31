@@ -34,6 +34,7 @@ import {
   mutationOf,
   onEvent,
   type AdminRow,
+  type AdminServicesHolding,
   type AdminServicesSnapshot,
   type CollectionHolding,
   type CollectionSnapshot,
@@ -225,7 +226,8 @@ describe("a search and an admin's pages", () => {
     const held = holdAdminServices(live, { office, lobby }, (shown) => {
       expectTypeOf(shown).toEqualTypeOf<AdminServicesSnapshot<"office">>();
     });
-    expectTypeOf(held).toEqualTypeOf<Holding<AdminServicesSnapshot<"office">>>();
+    expectTypeOf(held).toEqualTypeOf<AdminServicesHolding<"office">>();
+    expectTypeOf(held.current().error).toEqualTypeOf<QuickdrawError | null>();
     holdAdminServices(live, { office }, nothing, { requires: "Moderate" });
     // @ts-expect-error not an access level
     holdAdminServices(live, { office }, nothing, { requires: "Owner" });

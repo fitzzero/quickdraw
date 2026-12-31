@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { NOTES, type UpgradeNote } from "../src/upgrade/notes";
 import { adminEditable } from "../src/upgrade/notes/admin-editable";
+import { adminServicesFields } from "../src/upgrade/notes/admin-services-fields";
 import { callRecordStages } from "../src/upgrade/notes/call-record-stages";
 import { channelRequires } from "../src/upgrade/notes/channel-requires";
 import { codespacesOrigin } from "../src/upgrade/notes/codespaces-origin";
@@ -4185,6 +4186,24 @@ export const quiet: QueryHolding<number> = { ...holdQuery(live, target, listener
 `,
       "apps/web/test/own.ts": `import type { QueryHolding } from "./types";
 export const count: QueryHolding = { current, refresh, release };
+`,
+    });
+  });
+});
+
+describe("admin-services-fields", () => {
+  it("finds the lists of services that are written out without them", () => {
+    expectPlaces(adminServicesFields, {
+      "apps/web/test/services.ts": `import { useAdminServices, type AdminServicesSnapshot, type UseAdminServicesResult } from "@fitzzero/quickdraw-core/client";
+export const none: AdminServicesSnapshot = { services: [], isLoading: false }; // here: an \`AdminServicesSnapshot\` without \`error\`
+export const whole: AdminServicesSnapshot = { services: [], isLoading: false, error: null };
+export const later: AdminServicesSnapshot = { ...held.current(), isLoading: true };
+export const listed: UseAdminServicesResult = { services: [], isLoading: false }; // here: a \`UseAdminServicesResult\` without \`error\` and \`refresh\`
+export const failed: UseAdminServicesResult = { services: [], isLoading: false, error }; // here: a \`UseAdminServicesResult\` without \`refresh\`
+export const loading = (): UseAdminServicesResult => ({ ...useAdminServices(qd), isLoading: true });
+`,
+      "apps/web/test/own.ts": `import type { AdminServicesSnapshot } from "./types";
+export const none: AdminServicesSnapshot = { services: [], isLoading: false };
 `,
     });
   });

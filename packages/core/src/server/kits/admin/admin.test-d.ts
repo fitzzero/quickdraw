@@ -28,6 +28,7 @@ import {
   type InputOf,
   type OutputOf,
   type ParsedInputOf,
+  type QuickdrawError,
 } from "../../../index";
 import { createMockClient } from "../../../testing/client";
 import {
@@ -457,10 +458,12 @@ describe("the client", () => {
   });
 
   test("useAdminServices lists the keys of the services with the kit", () => {
-    const { services, isLoading } = useAdminServices(client);
+    const { services, isLoading, error, refresh } = useAdminServices(client);
     expectTypeOf(services[0]?.key).toEqualTypeOf<"taskService" | undefined>();
     expectTypeOf(services[0]?.displayName).toEqualTypeOf<string | undefined>();
     expectTypeOf(isLoading).toBeBoolean();
+    expectTypeOf(error).toEqualTypeOf<QuickdrawError | null>();
+    expectTypeOf(refresh).toEqualTypeOf<() => Promise<void>>();
   });
 
   test("useAdminServices takes the grant a service's adminMeta needs, or null for none", () => {
