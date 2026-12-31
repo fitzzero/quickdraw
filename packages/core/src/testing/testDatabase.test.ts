@@ -26,6 +26,13 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+/** Waits by the real clock, also while the timers are fake. */
+const { setTimeout: realSetTimeout } = globalThis;
+const realTime = (ms: number) =>
+  new Promise<void>((done) => {
+    realSetTimeout(done, ms);
+  });
+
 const modes = [["PGlite", undefined] as const, ["PostgreSQL (QD_PG_URL)", server] as const];
 
 describe.each(modes)("testDatabase on %s", (mode, address) => {
@@ -89,6 +96,36 @@ describe.each(modes)("testDatabase on %s", (mode, address) => {
       expect(await test.prisma.user.findMany({ select: { name: true } })).toEqual([
         { name: "Ada" },
       ]);
+    },
+    60_000,
+  );
+
+  it.skipIf(isAway)(
+    "keeps waiting for an answer when a test moves its clock on",
+    async () => {
+      await test.open();
+      // Also opens the connection, so that the clock moves during the query alone
+      await test.reset();
+      await test.prisma.user.create({ data: ada });
+      vi.useFakeTimers();
+      try {
+        const { prisma } = test;
+        // PGlite answers without a line, and can't sleep
+        const asked =
+          address === undefined
+            ? prisma.user.count()
+            : prisma.$queryRaw<{ n: number }[]>`SELECT 1 AS n FROM pg_sleep(0.5)`.then(
+                (rows) => rows.length,
+              );
+        // It may fail while the clock still moves
+        const answer = Promise.allSettled([asked]);
+        // A query is on its way after some turns of the real event loop
+        await realTime(100);
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(await answer).toEqual([{ status: "fulfilled", value: 1 }]);
+      } finally {
+        vi.useRealTimers();
+      }
     },
     60_000,
   );

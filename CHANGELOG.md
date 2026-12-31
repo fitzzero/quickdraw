@@ -54,6 +54,9 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **`testDatabase` on a real PostgreSQL waits an hour for an answer,** no longer 20
+  seconds. A test that moved a fake clock on by more than that while a query was under
+  way got `TIMEOUT` for it. `openDatabase` keeps its limits.
 - **A page that lets go of something it has only just asked for leaves no
   subscription behind.** With more subscriptions than the server takes at once, or
   while it backs off after `RATE_LIMITED`, the client keeps the others waiting. When
