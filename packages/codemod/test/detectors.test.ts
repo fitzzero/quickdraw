@@ -21,6 +21,7 @@ import { mockSignInPath } from "../src/upgrade/notes/mock-sign-in-path";
 import { ownMcpRoute } from "../src/upgrade/notes/own-mcp-route";
 import { pageAsksAKit } from "../src/upgrade/notes/page-asks-a-kit";
 import { pageLiveData } from "../src/upgrade/notes/page-live-data";
+import { queryHoldingSetData } from "../src/upgrade/notes/query-holding-set-data";
 import { redisKeyPrefix } from "../src/upgrade/notes/redis-key-prefix";
 import { resolverReads } from "../src/upgrade/notes/resolver-reads";
 import { rowlessMethods } from "../src/upgrade/notes/rowless-methods";
@@ -4122,6 +4123,21 @@ export const own = (): QuickdrawStatus => ({ ...useQuickdraw(), userId: "ada" })
 export const data = { entities, collections, streams, events, presence } as LiveData; // here: a \`LiveData\` without \`connection\`
 export const spied: LiveData = { ...liveDataOf(connection, queryClient), events };
 export const feeds = { hold, state, listen } as StreamStore; // here: a \`StreamStore\` without \`refresh\`
+`,
+    });
+  });
+});
+
+describe("query-holding-set-data", () => {
+  it("finds the held queries that are written out without it", () => {
+    expectPlaces(queryHoldingSetData, {
+      "apps/web/test/held.ts": `import { holdQuery, type QueryHolding } from "@fitzzero/quickdraw-core/client/core";
+export const count: QueryHolding<number> = { current, refresh, release }; // here: a \`QueryHolding\` without \`setData\`
+export const whole: QueryHolding<number> = { current, refresh, release, setData: () => undefined };
+export const quiet: QueryHolding<number> = { ...holdQuery(live, target, listener), release };
+`,
+      "apps/web/test/own.ts": `import type { QueryHolding } from "./types";
+export const count: QueryHolding = { current, refresh, release };
 `,
     });
   });

@@ -53,12 +53,14 @@ const ADMIN_ROW_READS: readonly AdminMethodName[] = ["adminList", "adminGet", "a
 
 const ROW_READ_DEFAULTS: QueryDefaults = Object.freeze({ staleTime: 0 });
 
+/** True for the kit's reads of rows: they are not live, so whoever shows them anew asks again. */
+export function readsAdminRows(kind: AdminMethodName | undefined): boolean {
+  return kind !== undefined && ADMIN_ROW_READS.includes(kind);
+}
+
 /** `definition`'s `queryDefaults`, found by what the admin kit made it for, never by its name. */
 function queryDefaultsOf(definition: MethodFacts): Pick<MethodTarget, "queryDefaults"> {
-  const kind = adminKindOf(definition);
-  return kind !== undefined && ADMIN_ROW_READS.includes(kind)
-    ? { queryDefaults: ROW_READ_DEFAULTS }
-    : {};
+  return readsAdminRows(adminKindOf(definition)) ? { queryDefaults: ROW_READ_DEFAULTS } : {};
 }
 
 function isContract(value: unknown): value is ContractFacts {

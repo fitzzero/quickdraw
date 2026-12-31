@@ -28,6 +28,7 @@ import type {
   ViewName,
 } from "../contract/infer";
 import type { QuickdrawError } from "../protocol/errors";
+import type { MutationCallOptions, QueryCallOptions } from "./callMethod";
 import type { MethodMutationOptions, MethodQueryOptions } from "./hooks";
 import type { MethodQueryKey } from "./keys";
 import type {
@@ -43,22 +44,7 @@ import type { MutationVariables, OptimisticCacheOf } from "./mutationTypes";
 
 export type { MutationVariables, OptimisticCacheOf } from "./mutationTypes";
 
-/** Options of a query member's `call`. */
-export interface QueryCallOptions {
-  /** Aborting it sends `qd:cancel`; the call rejects with `CANCELLED`. */
-  readonly signal?: AbortSignal;
-  /** How long to wait for the answer. Default: the connection's `timeoutMs`. */
-  readonly timeoutMs?: number;
-}
-
-/**
- * Options of a mutation member's `call`. There is no signal: the server
- * finishes a mutation it started whatever the caller does (RFC 0003 section 9).
- */
-export interface MutationCallOptions {
-  /** How long to wait for the answer. Default: the connection's `timeoutMs`. */
-  readonly timeoutMs?: number;
-}
+export type { MutationCallOptions, QueryCallOptions } from "./callMethod";
 
 /** A member's arguments: the input, which may be left out when the method accepts `undefined`, then `Rest`. */
 type InputArgs<C extends AnyContract, M extends MethodName<C>, Rest extends unknown[]> =

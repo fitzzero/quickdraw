@@ -6,21 +6,35 @@
 
 import { describe, expectTypeOf, test } from "vitest";
 import { z } from "zod";
-import { defineContract, listOf, mutation, query, type EntityOf, type ItemOf } from "../../index";
+import {
+  admin,
+  defineContract,
+  listOf,
+  mutation,
+  query,
+  search,
+  type EntityOf,
+  type ItemOf,
+} from "../../index";
 import type { QuickdrawError } from "../../protocol/errors";
 import { taskContract } from "../../server/collections/__tests__/fixture";
 import {
+  adminScreenOf,
   channelOf,
+  holdAdminServices,
   holdCollection,
   holdEntities,
   holdEntity,
   holdJoin,
   holdPresence,
   holdQuery,
+  holdSearch,
   holdStream,
   editsOf,
   mutationOf,
   onEvent,
+  type AdminRow,
+  type AdminServicesSnapshot,
   type CollectionHolding,
   type CollectionSnapshot,
   type EntitiesHolding,
@@ -36,6 +50,8 @@ import {
   type QueryHolding,
   type QuerySnapshot,
   type Releasable,
+  type SearchHolding,
+  type SearchSnapshot,
   type StreamHolding,
   type StreamSnapshot,
 } from "../core";
@@ -149,6 +165,10 @@ describe("a script's holdings", () => {
     });
     expectTypeOf(guests).toEqualTypeOf<QueryHolding<string[]>>();
     expectTypeOf(guests.refresh).toEqualTypeOf<() => Promise<void>>();
+    expectTypeOf(guests.setData(["Ada"])).toEqualTypeOf<string[] | undefined>();
+    guests.setData((last) => last?.slice(1));
+    // @ts-expect-error the guests are names
+    guests.setData([1]);
     // An input that may be undefined may be left out.
     holdQuery(live, { contract: lobby, method: "open" }, ({ data }) => {
       expectTypeOf(data).toEqualTypeOf<boolean | undefined>();
@@ -166,6 +186,56 @@ describe("a script's holdings", () => {
     holdQuery(live, { contract: lobby, method: "guests" }, nothing);
     // @ts-expect-error not a method of the contract
     holdQuery(live, { contract: lobby, method: "nope" }, nothing);
+  });
+});
+
+describe("a search and an admin's pages", () => {
+  const entity = z.object({ id: z.string(), title: z.string(), projectId: z.string() });
+  const card = entity.pick({ id: true, title: true });
+  const office = defineContract("officeService", {
+    entity,
+    projections: { card },
+    methods: {
+      ...admin.contract({ entity }),
+      ...search.contract({ entity, item: card, fields: ["title"], scope: "board" }),
+      everywhere: search.contract({ entity, fields: ["title"] }).search,
+    },
+    collections: { board: { scope: "projectId", item: "card", order: [["id", "asc"]] } },
+  });
+
+  test("holdSearch is typed by the search's item, and takes a scope only where there is one", () => {
+    const target = { contract: office, method: "search", scope: "p1", limit: 5 } as const;
+    const found = holdSearch(live, target, (shown) => {
+      expectTypeOf(shown).toEqualTypeOf<SearchSnapshot<{ id: string; title: string }>>();
+    });
+    expectTypeOf(found).toEqualTypeOf<SearchHolding<{ id: string; title: string }>>();
+    expectTypeOf(found.type).toEqualTypeOf<(text: string) => void>();
+    holdSearch(live, { contract: office, method: "everywhere" }, ({ items }) => {
+      expectTypeOf(items).toEqualTypeOf<readonly z.infer<typeof entity>[]>();
+    });
+    // @ts-expect-error this search keeps to no scope
+    holdSearch(live, { contract: office, method: "everywhere", scope: "p1" }, nothing);
+    // @ts-expect-error not a method the search kit made
+    holdSearch(live, { contract: office, method: "adminList" }, nothing);
+    // @ts-expect-error a contract without a search
+    holdSearch(live, { contract: lobby, method: "guests" }, nothing);
+  });
+
+  test("holdAdminServices names the contracts with the admin kit, and adminScreenOf takes only those", () => {
+    const held = holdAdminServices(live, { office, lobby }, (shown) => {
+      expectTypeOf(shown).toEqualTypeOf<AdminServicesSnapshot<"office">>();
+    });
+    expectTypeOf(held).toEqualTypeOf<Holding<AdminServicesSnapshot<"office">>>();
+    holdAdminServices(live, { office }, nothing, { requires: "Moderate" });
+    // @ts-expect-error not an access level
+    holdAdminServices(live, { office }, nothing, { requires: "Owner" });
+    const screen = adminScreenOf(live, { contract: office });
+    const row = screen.adminGet?.hold({ id: "t1" }, ({ data }) => {
+      expectTypeOf(data).toEqualTypeOf<AdminRow | undefined>();
+    });
+    expectTypeOf(row).toEqualTypeOf<QueryHolding<AdminRow> | undefined>();
+    // @ts-expect-error a contract without the admin kit
+    adminScreenOf(live, { contract: lobby });
   });
 });
 

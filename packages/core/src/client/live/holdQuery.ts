@@ -12,11 +12,9 @@
 import type { AnyContract } from "../../contract/defineContract";
 import type { KindOf, MethodName, OutputOf } from "../../contract/infer";
 import { targetOf, type MethodInput } from "../callMethod";
-import { seenSource } from "./entryHolding";
-import { refreshingOf, type QueryHolding, type QuerySnapshot } from "./holding";
+import { holdMethod } from "./holdMethod";
+import type { QueryHolding, QuerySnapshot } from "./holding";
 import type { LiveStore } from "./liveStore";
-import { queriesOf } from "./queries";
-import { UNREAD, shownQuery, type QueryEntry } from "./queryEntry";
 
 /** The names of a contract's queries. */
 export type QueryName<C extends AnyContract> = {
@@ -34,8 +32,8 @@ export type HoldQueryTarget<C extends AnyContract, M extends QueryName<C>> = {
  * `store`, and calls `listener` with what it shows as that changes. For
  * another input, hold another query. While something holds this one already,
  * the new holding shows the last answer, however old, and asks nothing: call
- * its `refresh()` when the contract gives the query no `watch`. Throws a
- * `TypeError` for a method the contract does not declare, and for a mutation.
+ * its `refresh()` when the contract gives the query no `watch`. `setData`
+ * shows an answer that came some other way. Throws a `TypeError` for a method the contract does not declare, and for a mutation.
  *
  * @example
  * const stats = holdQuery(live, { contract: task, method: "stats", input: { projectId } }, ({ data, error }) => {
@@ -52,16 +50,5 @@ export function holdQuery<C extends AnyContract, M extends QueryName<C>>(
   if (method.kind !== "query") {
     throw new TypeError(`holdQuery: ${method.service}.${method.method} is a mutation`);
   }
-  const { entry: query, release } = queriesOf(store).hold(method, target.input);
-  const source = seenSource<QueryEntry, QuerySnapshot<unknown>>(
-    store,
-    method.service,
-    query,
-    ({ entry = UNREAD, overlays }) => shownQuery(entry, method.output, overlays),
-  );
-  return refreshingOf(
-    { ...source, letGo: release },
-    query.refresh,
-    listener as (snapshot: QuerySnapshot<unknown>) => void,
-  ) as QueryHolding<OutputOf<C, M>>;
+  return holdMethod(store, method, target.input, listener);
 }

@@ -20,6 +20,23 @@ export type MethodInput<C extends AnyContract, M extends MethodName<C>> =
     ? { readonly input?: InputOf<C, M> }
     : { readonly input: InputOf<C, M> };
 
+/** Options of a query's `call`: a member's of the typed client, and of an admin screen's. */
+export interface QueryCallOptions {
+  /** Aborting it sends `qd:cancel`; the call rejects with `CANCELLED`. */
+  readonly signal?: AbortSignal;
+  /** How long to wait for the answer. Default: the connection's `timeoutMs`. */
+  readonly timeoutMs?: number;
+}
+
+/**
+ * Options of a mutation's `call`. There is no signal: the server finishes a
+ * mutation it started whatever the caller does (RFC 0003 section 9).
+ */
+export interface MutationCallOptions {
+  /** How long to wait for the answer. Default: the connection's `timeoutMs`. */
+  readonly timeoutMs?: number;
+}
+
 /** One call of a contract's method, as {@link callMethod} takes it. */
 export type MethodRequest<C extends AnyContract, M extends MethodName<C>> = {
   readonly contract: C;

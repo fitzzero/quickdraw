@@ -4,6 +4,42 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **What `holdQuery` returns has `setData`** (below). An object that an app writes out as a
+  `QueryHolding`, a test's stand-in for example, doesn't compile without it. (note:
+  query-holding-set-data)
+
+### Added
+
+- **A page without React searches while somebody types.**
+  `holdSearch(live, { contract, method, scope }, listener)` on `./client/core` shows what
+  `useSearch` returns. The page calls `type(field.value)` with every letter. The search
+  waits for a pause, cancels what a newer text replaced, and keeps the last results until
+  the next ones are there. While `holdCollection` holds the same scope, the results change
+  with it.
+- **An admin's pages without React.** `holdAdminServices(live, { task, project }, listener)`
+  lists the services that the user may see, by the names people know, and asks no service
+  that the user's grants rule out. `adminScreenOf(live, { contract })` has the admin kit's
+  methods of one service, typed by field name as `adminOf`'s are:
+  `admin.adminList.hold({ page }, listener)`, `admin.adminUpdate?.call({ id, data })`.
+- **`setData` for a held query.** What `holdQuery` returns shows an answer that came some
+  other way, such as the row that a write returned or the state that an event carries, as
+  `qd.<service>.<method>.setData` does with React. A question on its way is followed by one
+  more.
+
+### Fixed
+
+- **`useAdminServices` no longer says `isLoading` for good.** A service refused the user,
+  they left the page for longer than TanStack keeps a query (5 minutes by default), and
+  came back: the refusal still stood, so nothing was asked, and the list waited for an
+  answer that never came. The same happened when somebody else signed in with the same
+  grant as the user who was refused. Now the refusal stays with its error, and only for
+  that user.
+- **A React page without `useAdminServices` no longer loads its code.**
+
 ## [5.8.0] - 2026-12-31
 
 ### Behavior changes

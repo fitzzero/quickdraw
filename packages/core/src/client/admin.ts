@@ -23,10 +23,20 @@
 // hooks.
 
 import { useMemo } from "react";
-import { ACCESS_LEVELS, type AccessLevel } from "../contract/access";
+import type { AccessLevel } from "../contract/access";
 import type { ContractFacts } from "../contract/facts";
-import type { AdminMethodName, AdminServiceMeta } from "../contract/kits/admin";
-import { adminKindOf } from "../contract/kits/marks";
+import type { AdminMethodName } from "../contract/kits/admin";
+import { useClientAdminGrants, useClientAdminMeta } from "./adminMeta";
+import {
+  adminMethodsIn,
+  allowed,
+  summarize,
+  type AdminMetaState,
+  type AdminServicesOptions,
+  type AdminServicesSnapshot,
+} from "./adminServices";
+
+export type { AdminMetaState, AdminServiceInfo } from "./adminServices";
 
 /** One service's `adminMeta` query, as `useAdminServices` runs it. */
 export interface AdminMetaQuery {
@@ -38,12 +48,6 @@ export interface AdminMetaQuery {
   readonly method: string;
   /** Its member: a mock client answers from the member's stub. */
   readonly member: { call(): Promise<unknown> };
-}
-
-/** What one `adminMeta` query shows. */
-export interface AdminMetaState {
-  readonly data: AdminServiceMeta | undefined;
-  readonly error: unknown;
 }
 
 /**
@@ -66,11 +70,13 @@ export interface AdminHooks {
 }
 
 /** What `useAdminServices` and `adminOf` read of one service's `admin` namespace. */
-export interface AdminNamespace extends AdminHooks {
+export interface AdminNamespace {
   readonly serviceName: string;
   readonly meta: { readonly method: string; readonly member: AdminMetaQuery["member"] } | undefined;
   /** The namespace's members by what the kit made them for, whatever the contract named them. */
   readonly byKind: Readonly<Partial<Record<AdminMethodName, object>>>;
+  /** A mock client's hooks; `undefined` for the typed client, whose are in `adminMeta.ts`. */
+  readonly hooks: AdminHooks | undefined;
 }
 
 const NAMESPACES = new WeakMap<object, AdminNamespace>();
@@ -79,18 +85,18 @@ const NAMESPACES = new WeakMap<object, AdminNamespace>();
  * The `admin` member of a contract's service on a client: the members of
  * the admin kit's methods, by their names in the contract; nothing for a
  * contract without the kit. `methods` are the service's method members;
- * `hooks` are how the client runs `adminMeta` and reads the user's grants
- * for `useAdminServices`.
+ * `hooks` are how a mock client runs `adminMeta` and reads the user's grants
+ * for `useAdminServices`. The typed client gives none: `useAdminServices`
+ * has its own, so a page without that hook doesn't load them.
  */
 export function adminNamespace(
   contract: ContractFacts,
   methods: Readonly<Record<string, object>>,
-  hooks: AdminHooks,
+  hooks?: AdminHooks,
 ): Readonly<Record<string, object>> {
-  const kit = Object.entries(contract.methods).flatMap(([name, definition]) => {
-    const kind = adminKindOf(definition);
+  const kit = adminMethodsIn(contract).flatMap(({ name, kind }) => {
     const member = Object.hasOwn(methods, name) ? methods[name] : undefined;
-    return kind === undefined || member === undefined ? [] : [{ name, kind, member }];
+    return member === undefined ? [] : [{ name, kind, member }];
   });
   if (kit.length === 0) {
     return {};
@@ -106,8 +112,7 @@ export function adminNamespace(
         ? undefined
         : { method: meta.name, member: meta.member as AdminMetaQuery["member"] },
     byKind: Object.freeze(Object.fromEntries(kit.map(({ kind, member }) => [kind, member]))),
-    useMeta: hooks.useMeta,
-    useGrants: hooks.useGrants,
+    hooks,
   });
   return { admin: namespace };
 }
@@ -124,40 +129,20 @@ export type AdminKeysOf<Client> = {
   [Key in keyof Client & string]: Client[Key] extends { readonly admin: object } ? Key : never;
 }[keyof Client & string];
 
-/** One service `useAdminServices` lists. */
-export interface AdminServiceInfo<Key extends string = string> {
-  /** The service's key on the client: `qd[key].admin` holds its admin methods. */
-  readonly key: Key;
-  /** The service's name on the wire: `"taskService"`. */
-  readonly serviceName: string;
-  /** The service's name for people, as its `adminMeta` gives it: `"Tasks"`. */
-  readonly displayName: string;
-}
-
 /** Options of `useAdminServices`. */
-export interface UseAdminServicesOptions {
+export interface UseAdminServicesOptions extends AdminServicesOptions {
   /** `false` asks nothing and lists nothing. Default `true`. */
   readonly enabled?: boolean;
-  /**
-   * The service-wide grant a service's `adminMeta` needs, as the server's
-   * hello names the user's grants: a service whose grant is below it is
-   * left out without a call. Default `"Admin"`, what the admin kit's
-   * methods require unless `admin.handlers(contract, { access })` gives
-   * another; `null` asks every service (an `adminMeta` open to others).
-   */
-  readonly requires?: AccessLevel | null;
 }
 
 /** What `useAdminServices` returns. */
-export interface UseAdminServicesResult<Key extends string = string> {
-  /** The services whose `adminMeta` answered the user, in the client's order. */
-  readonly services: readonly AdminServiceInfo<Key>[];
-  /** True while some service's `adminMeta` has not answered. */
-  readonly isLoading: boolean;
-}
+export interface UseAdminServicesResult<
+  Key extends string = string,
+> extends AdminServicesSnapshot<Key> {}
 
 /** A client's `adminMeta` queries, and how the client runs them. */
-interface AdminQueries extends AdminHooks {
+interface AdminQueries {
+  readonly hooks: AdminHooks;
   readonly queries: readonly AdminMetaQuery[];
 }
 
@@ -167,8 +152,7 @@ const NO_GRANTS: Readonly<Record<string, AccessLevel>> = Object.freeze({});
 
 const NO_QUERIES: AdminQueries = Object.freeze({
   queries: Object.freeze([]),
-  useMeta: () => NOTHING,
-  useGrants: () => NO_GRANTS,
+  hooks: { useMeta: () => NOTHING, useGrants: () => NO_GRANTS },
 });
 
 const QUERIES = new WeakMap<object, AdminQueries>();
@@ -203,8 +187,10 @@ function queriesOf(client: object): AdminQueries {
               }),
             ),
           ),
-          useMeta: first.namespace.useMeta,
-          useGrants: first.namespace.useGrants,
+          hooks: first.namespace.hooks ?? {
+            useMeta: useClientAdminMeta,
+            useGrants: useClientAdminGrants,
+          },
         });
   QUERIES.set(client, queries);
   return queries;
@@ -214,63 +200,6 @@ const NONE: UseAdminServicesResult = Object.freeze({
   services: Object.freeze([]),
   isLoading: false,
 });
-
-const LOADING: UseAdminServicesResult = Object.freeze({
-  services: Object.freeze([]),
-  isLoading: true,
-});
-
-/** True when `level` is at least `required`; no grant meets nothing. */
-function meets(level: AccessLevel | undefined, required: AccessLevel): boolean {
-  return level !== undefined && ACCESS_LEVELS.indexOf(level) >= ACCESS_LEVELS.indexOf(required);
-}
-
-/** The queries the user's grants allow: none before the hello, every one without a requirement. */
-function allowed(
-  queries: readonly AdminMetaQuery[],
-  grants: Readonly<Record<string, AccessLevel>> | null,
-  requires: AccessLevel | null,
-): readonly AdminMetaQuery[] {
-  if (grants === null) {
-    return NOTHING_ASKED;
-  }
-  return requires === null
-    ? queries
-    : queries.filter((query) =>
-        meets(
-          Object.hasOwn(grants, query.serviceName) ? grants[query.serviceName] : undefined,
-          requires,
-        ),
-      );
-}
-
-const NOTHING_ASKED: readonly AdminMetaQuery[] = Object.freeze([]);
-
-function summarize(
-  queries: readonly AdminMetaQuery[],
-  states: readonly AdminMetaState[],
-  enabled: boolean,
-  known: boolean,
-): UseAdminServicesResult {
-  if (!enabled) {
-    return NONE;
-  }
-  if (!known) {
-    return LOADING;
-  }
-  const services = queries.flatMap((query, index) => {
-    const meta = states[index]?.data;
-    return meta === undefined
-      ? []
-      : [{ key: query.key, serviceName: query.serviceName, displayName: meta.displayName }];
-  });
-  // A query without a state yet (the render that adds it) has not answered either.
-  const isLoading = queries.some((_query, index) => {
-    const state = states[index];
-    return state === undefined || (state.data === undefined && state.error === null);
-  });
-  return { services, isLoading };
-}
 
 /**
  * The services of `client` an admin screen can show: those whose contract
@@ -294,13 +223,14 @@ export function useAdminServices<Client extends object>(
     throw new TypeError("useAdminServices: pass the client createQuickdrawClient made");
   }
   const enabled = options.enabled !== false;
-  const requires = options.requires === undefined ? "Admin" : options.requires;
-  const { queries, useMeta, useGrants } = queriesOf(client);
+  const { requires } = options;
+  const { queries, hooks } = queriesOf(client);
+  const { useMeta, useGrants } = hooks;
   const grants = useGrants();
   const asked = useMemo(() => allowed(queries, grants, requires), [queries, grants, requires]);
   const states = useMeta(asked, enabled && grants !== null);
   return useMemo(
-    () => summarize(asked, states, enabled, grants !== null),
+    () => (enabled ? summarize(asked, states, grants !== null) : NONE),
     [asked, states, enabled, grants],
   ) as UseAdminServicesResult<AdminKeysOf<Client>>;
 }

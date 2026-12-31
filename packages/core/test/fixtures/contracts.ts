@@ -91,6 +91,34 @@ export const taskContract = defineContract("taskService", {
   },
 });
 
+/** The same tasks for a back office: the admin kit, and a search that keeps to a project's board (`test/client-core/office.ts`). */
+export const officeContract = defineContract("officeService", {
+  entity,
+  projections: { card },
+  fields: { notes: "Admin" },
+  methods: {
+    ...admin.contract({
+      entity,
+      filter: ["status"],
+      sort: ["title", "ordinal"],
+      editable: ["title", "notes"],
+    }),
+    ...search.contract({ entity, item: card, fields: ["title"], scope: "board" }),
+  },
+  collections: {
+    board: {
+      scope: "projectId",
+      item: "card",
+      order: [
+        ["ordinal", "asc"],
+        ["id", "asc"],
+      ],
+      index: ["ordinal"],
+      limit: 1,
+    },
+  },
+});
+
 const projectRow = z.object({ id: z.string(), name: z.string() });
 
 /** The projects of `src/server/emit/__tests__/live.ts`. */

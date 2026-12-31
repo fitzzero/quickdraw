@@ -1,11 +1,13 @@
-// What `useSearch` sends and shows (RFC 0003 section 12.2), free of React.
+// What `useSearch` and `holdSearch` send and show (RFC 0003 section 12.2):
+// the rules of both, free of React.
 //
-// A method the search kit made gets `useSearch` on its member (`members.ts`)
+// What is typed is sent once it has stayed the same for a while
+// (`whenPaused`). A method the search kit made gets `useSearch` on its member (`members.ts`)
 // with what the contract says about it: how long a query must be, and the
 // collection its results are items of, when it keeps to a collection's
 // scopes and its item is that collection's item. A page the server marks
 // with `rev` holds exactly the items that collection's subscribers receive:
-// while a hook holds that scope (`useCollection`), the results are kept in
+// while somebody holds that scope (`useCollection`, `holdCollection`), the results are kept in
 // its state (`CollectionHub.keep`) and shown as that state holds them, so the
 // scope's deltas keep them current, and a result the state has removed since
 // is left out. Otherwise a result shows as the page has it. Overlays of
@@ -15,9 +17,16 @@
 import type { ContractFacts, MethodFacts } from "../../contract/facts";
 import { searchMarkOf, type SearchMark } from "../../contract/kits/marks";
 import type { SearchPage } from "../../contract/kits/searchSchemas";
+import type { QuickdrawError } from "../../protocol/errors";
 import type { MethodTarget } from "../members";
 import type { OverlayView } from "../optimistic";
+import type { CollectionEntry } from "./collectionLoads";
+import type { CollectionHub } from "./collections";
 import type { CollectionState } from "./collectionState";
+import type { SearchSnapshot } from "./searchTypes";
+
+/** How long typing must pause before a search is sent, by default. */
+export const SEARCH_DEBOUNCE_MS = 200;
 
 /** A method the search kit made, as `useSearch` runs it. */
 export interface SearchTarget extends MethodTarget {
@@ -74,6 +83,70 @@ export function searchCall(q: string, scope: string, limit: number | undefined):
     q,
     ...(scope === "" ? {} : { scope }),
     ...(limit === undefined ? {} : { limit }),
+  };
+}
+
+/** `value` when it is text, else none: what an app hands over as a scope or as what was typed. */
+export function textOf(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+/**
+ * Calls `settle` with `typed` once `delayMs` have passed, unless that is what
+ * settled last, or the function it returns is called first: more was typed.
+ */
+export function whenPaused(
+  typed: string,
+  settled: string,
+  delayMs: number | undefined,
+  settle: (text: string) => void,
+): (() => void) | undefined {
+  if (typed === settled) {
+    return undefined;
+  }
+  const timer = setTimeout(settle, delayMs ?? SEARCH_DEBOUNCE_MS, typed);
+  return () => {
+    clearTimeout(timer);
+  };
+}
+
+/** The state of the scope the results are items of, `entry`'s, while somebody holds the scope; `null` otherwise. */
+export function heldScope(
+  collections: CollectionHub,
+  { service, collection }: SearchTarget,
+  scope: string,
+  entry: CollectionEntry | null | undefined,
+): CollectionState | null {
+  return collection !== undefined && scope !== "" && collections.holds(service, collection, scope)
+    ? (entry?.state ?? null)
+    : null;
+}
+
+/** Keeps the items of `page`, a search's answer, in the held scope they are items of, whose deltas then keep them current. */
+export function keepResults(
+  collections: CollectionHub,
+  { service, collection }: SearchTarget,
+  scope: string,
+  page: SearchPage<unknown> | undefined,
+): void {
+  if (page?.rev !== undefined && collection !== undefined) {
+    collections.keep(service, collection, scope, page.items, page.rev);
+  }
+}
+
+/** What is shown of a search: `items` of `page`, the last one to show. */
+export function shownSearch<Item>(
+  items: readonly Item[],
+  page: SearchPage<unknown> | undefined,
+  isSearching: boolean,
+  error: QuickdrawError | null,
+): SearchSnapshot<Item> {
+  return {
+    items,
+    hasMore: (page?.nextCursor ?? null) !== null,
+    isSearching,
+    isLoading: isSearching && page === undefined,
+    error,
   };
 }
 

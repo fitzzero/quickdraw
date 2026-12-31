@@ -54,12 +54,20 @@ export interface QuerySource {
 export interface HeldQuery {
   readonly service: string;
   get(): QueryEntry;
-  /** Calls `changed` whenever `get` may return something else; returns the unsubscribe function. */
+  /** True while a read of it is in flight. */
+  isReading(): boolean;
+  /** Calls `changed` whenever `get` or `isReading` may return something else; returns the unsubscribe function. */
   listen(changed: () => void): () => void;
   /** Reads it by its pace, or once queries may run. */
   ask(): void;
   /** Asks for it; resolves once a read sent after the call is answered, or none will be (`answeredOrGone`). */
   refresh(): Promise<void>;
+  /**
+   * Makes `updater`, or what it makes of the last answer when it is a
+   * function, the answer (`undefined` writes nothing), and returns the one it
+   * then has. A read in flight may have been taken before: one more follows it.
+   */
+  write(updater: unknown): unknown;
   /** Asks for it if it is due: queries may run again. */
   resume(): void;
   /** The connection is back: asks for it within 2 s, unless it is read by then. */
@@ -149,9 +157,7 @@ function startRead(state: State): boolean {
   state.reading = read;
   state.turn += 1;
   const { turn } = state;
-  if (!state.entry.answered) {
-    show(state, UNREAD);
-  }
+  show(state, state.entry.answered ? state.entry : UNREAD);
   const settle = (entryOf: () => QueryEntry): void => {
     if (state.reading === read) {
       state.reading = undefined;
@@ -190,6 +196,19 @@ function ask(state: State): void {
   } else {
     state.pace.changed();
   }
+}
+
+function write(state: State, updater: unknown): unknown {
+  const held = state.entry.data;
+  const written =
+    typeof updater === "function" ? (updater as (last: unknown) => unknown)(held) : updater;
+  if (written !== undefined) {
+    show(state, { answered: true, data: shareAnswer(held, written), error: null });
+    if (state.reading !== undefined) {
+      state.pace.changed();
+    }
+  }
+  return state.entry.data;
 }
 
 function suspend(state: State): void {
@@ -234,6 +253,7 @@ export function openQuery(source: QuerySource): HeldQuery {
   return Object.freeze({
     service,
     get: () => state.entry,
+    isReading: () => state.reading !== undefined,
     listen(changed: () => void): () => void {
       state.listeners.add(changed);
       return () => {
@@ -246,6 +266,7 @@ export function openQuery(source: QuerySource): HeldQuery {
         state.waits.after(state.turn, done);
         askNow();
       }),
+    write: (updater: unknown) => write(state, updater),
     resume(): void {
       if (state.due) {
         askNow();

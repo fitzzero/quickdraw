@@ -13,7 +13,7 @@
 // `qd.<service>.admin`, its admin methods' members together (`../admin.ts`).
 
 import type { ContractFacts, MethodFacts } from "../../contract/facts";
-import { clientAdminNamespace } from "../adminMeta";
+import { adminNamespace } from "../admin";
 import type { MethodTarget } from "../members";
 import type { CollectionTarget } from "./collectionLoads";
 import { realtimeMembers } from "./realtimeMembers";
@@ -59,7 +59,7 @@ export function liveMembers(
     });
     return [collection, member] as [string, object];
   });
-  const admin = Object.entries(clientAdminNamespace(contract, methods));
+  const admin = Object.entries(adminNamespace(contract, methods));
   return Object.freeze(
     Object.fromEntries([...entities, ...collections, ...realtimeMembers(contract), ...admin]),
   );

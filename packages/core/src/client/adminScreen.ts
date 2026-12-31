@@ -6,7 +6,9 @@
 // keys, `qd[key].admin` is a union of members typed per entity, whose sort
 // fields and data cannot be given names read from `adminMeta`, so such a
 // screen needed a cast (finding F3.7). `adminOf(qd, key)` gives one shape
-// for every service instead: the same members, typed by field name.
+// for every service instead: the same members, typed by field name. Without
+// React, `adminScreenOf` (`adminScreenOf.ts`) gives that shape over a live
+// store.
 
 import type {
   QueryClient,
@@ -14,33 +16,15 @@ import type {
   UseMutationResult,
   UseQueryResult,
 } from "@tanstack/react-query";
-import type { SortDirection } from "../contract/collections";
-import type { AdminMethodName, AdminServiceMeta } from "../contract/kits/admin";
+import type { AdminServiceMeta } from "../contract/kits/admin";
 import type { AdminPage, AdminSubscribers } from "../contract/kits/adminSchemas";
-import type { FilterValue } from "../contract/kits/crudList";
 import type { QuickdrawError } from "../protocol/errors";
 import { adminNamespaceOf, type AdminKeysOf } from "./admin";
-import type { MutationCallOptions, QueryCallOptions } from "./clientTypes";
+import type { AdminListRequest, AdminRow, AdminWriteData } from "./adminScreenTypes";
+import { checkScreen } from "./adminServices";
+import type { MutationCallOptions, QueryCallOptions } from "./callMethod";
 import type { MethodMutationOptions, MethodQueryOptions } from "./hooks";
 import type { MethodQueryKey } from "./keys";
-
-/** A row as a metadata-driven admin screen handles it: its fields by name. */
-export type AdminRow = Readonly<Record<string, unknown>> & { readonly id: string };
-
-/** What a metadata-driven screen passes `adminList`: field names read from `adminMeta`. */
-export interface AdminListRequest {
-  /** The page, from 1. Default 1. */
-  readonly page?: number;
-  /** The rows per page: default 20, at most 100. */
-  readonly pageSize?: number;
-  /** Equality per field `adminMeta` marks `filterable`. */
-  readonly filter?: Readonly<Record<string, FilterValue>>;
-  /** One field `adminMeta` marks `sortable`; the kit's default order without it. */
-  readonly sort?: { readonly field: string; readonly direction?: SortDirection };
-}
-
-/** The values an admin write sets, by field name. */
-export type AdminWriteData = Readonly<Record<string, unknown>>;
 
 /** A query member of an admin screen: the typed client's, typed by field name. */
 export interface AdminQueryMember<Input, Output> {
@@ -120,14 +104,7 @@ export function adminOf<Client extends object>(
   if (known !== undefined) {
     return known;
   }
-  const missing = (["adminMeta", "adminList"] as const).filter(
-    (kind: AdminMethodName) => namespace.byKind[kind] === undefined,
-  );
-  if (missing.length > 0) {
-    throw new TypeError(
-      `adminOf: "${key}" exposes no ${missing.join(" or ")}, which an admin screen reads`,
-    );
-  }
+  checkScreen("adminOf", key, namespace.byKind);
   const screen = Object.freeze({ ...namespace.byKind }) as unknown as AdminScreen;
   SCREENS.set(namespace, screen);
   return screen;

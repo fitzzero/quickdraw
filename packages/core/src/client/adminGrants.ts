@@ -1,60 +1,65 @@
-"use client";
+// Whom a service's `adminMeta` refused, and under which grant (RFC 0003
+// section 12.4), for `useAdminServices` (`adminMeta.ts`) and
+// `holdAdminServices` (`live/holdAdminServices.ts`) alike: a refusal stands
+// until the user's service-wide grant on that service, which the server's
+// hello and `qd:access` give, is another one (finding F3.6), or another user
+// acts on the connection. The error is kept with it: the refused query may be
+// gone from the cache by the time somebody asks again, and without either the
+// service would count as one that has not answered yet.
+//
+// React-free, and TanStack-free.
 
-// The user's grants as the admin kit's client half reads them
-// (`adminMeta.ts`): the service-wide grants the server's hello and
-// `qd:access` give, and the grant each service's `adminMeta` was refused
-// under, so a refusal stands until that grant changes (finding F3.6).
-
-import type { QueryClient } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
-import type { AccessLevel } from "../contract/access";
 import { QuickdrawError } from "../protocol/errors";
+import { userOf } from "./cacheSession";
 import type { QuickdrawConnection } from "./connection";
-import { serverStateOf, useQuickdrawContext } from "./context";
 
-/** No grant at all: what a service the user holds no grant on is refused under. */
-const NO_GRANT = "none";
+/** A refused `adminMeta`. */
+export interface AdminRefusal {
+  /** The grant it was asked under (`grantOn`). */
+  readonly grant: string;
+  readonly error: unknown;
+}
 
-/**
- * The grant each service's `adminMeta` was refused under, per cache: asked
- * again only once the user's grant on the service differs.
- */
-const refusals = new WeakMap<QueryClient, Map<string, AccessLevel | typeof NO_GRANT>>();
+/** The refusals by service, per cache: a `QueryClient`, or a live store. */
+const refusals = new WeakMap<object, Map<string, AdminRefusal>>();
 
-export function refusalsOf(queryClient: QueryClient): Map<string, AccessLevel | typeof NO_GRANT> {
-  let held = refusals.get(queryClient);
-  if (held === undefined) {
-    held = new Map();
-    refusals.set(queryClient, held);
-  }
+export function refusalsOf(owner: object): Map<string, AdminRefusal> {
+  const held = refusals.get(owner) ?? new Map<string, AdminRefusal>();
+  refusals.set(owner, held);
   return held;
 }
 
-/** The user's grant on `service` now, as the connection's state holds it. */
-export function grantOn(
+/** The user's grant on `service` now, as the connection's state holds it, and whose it is. */
+export function grantOn(connection: QuickdrawConnection, service: string): string {
+  const { serviceAccess, hello } = connection.getState();
+  const level =
+    serviceAccess !== null && Object.hasOwn(serviceAccess, service) && serviceAccess[service];
+  return `${String(level)} ${String(userOf(hello))}`;
+}
+
+/** The refusal of `service` that still stands: the user holds the grant it was refused under. */
+export function standingRefusal(
+  owner: object,
   connection: QuickdrawConnection,
   service: string,
-): AccessLevel | typeof NO_GRANT {
-  const grants = connection.getState().serviceAccess;
-  return grants !== null && Object.hasOwn(grants, service)
-    ? (grants[service] ?? NO_GRANT)
-    : NO_GRANT;
+): AdminRefusal | undefined {
+  const refusal = refusalsOf(owner).get(service);
+  return refusal?.grant === grantOn(connection, service) ? refusal : undefined;
 }
 
-/** True for a refusal that stands until the user's grant changes. */
-export function isRefusal(error: unknown): boolean {
-  return (
+/** `service` answered a question asked under `grant`: with its fields (`null`), or with `error`. */
+export function rememberAnswer(
+  owner: object,
+  service: string,
+  grant: string,
+  error: unknown,
+): void {
+  if (error === null) {
+    refusalsOf(owner).delete(service);
+  } else if (
     error instanceof QuickdrawError &&
     (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")
-  );
-}
-
-/** The user's service-wide grants under the provider, `null` before the hello; none on a server. */
-export function useClientAdminGrants(): Readonly<Record<string, AccessLevel>> | null {
-  const { connection } = useQuickdrawContext("useAdminServices");
-  return useSyncExternalStore(
-    connection.subscribe,
-    () => connection.getState().serviceAccess,
-    () => serverStateOf(connection).serviceAccess,
-  );
+  ) {
+    refusalsOf(owner).set(service, { grant, error });
+  }
 }
