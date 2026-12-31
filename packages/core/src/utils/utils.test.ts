@@ -59,6 +59,7 @@ describe("./utils", () => {
         "methodKeyPrefix",
         "parseJWTPayload",
         "routeRequiresAuth",
+        "safeImageUrl",
         "serviceKeyPrefix",
         "truncate",
       ].sort(),

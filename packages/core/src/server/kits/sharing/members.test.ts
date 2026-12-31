@@ -19,6 +19,7 @@ import {
   subscribeMine,
   subscribeProjects,
 } from "./__tests__/fixture";
+import { letNamesRepeat } from "./__tests__/repeatedNames";
 
 const kit = sharingApp();
 
@@ -148,6 +149,7 @@ describe("invite, remove and leave", () => {
     const { app } = await kit.start();
     const board = kit.board();
     const { prisma } = kit.harness();
+    await letNamesRepeat(prisma);
     const mallory = await prisma.user.create({
       data: { name: "Ivy Chen", email: `${randomUUID()}@example.com` },
     });

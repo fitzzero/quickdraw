@@ -142,6 +142,147 @@ describe("defineApp", () => {
   });
 });
 
+describe("a sign-in that the app leaves to quickdraw", () => {
+  type Client = generated.PrismaClient;
+  type AppTypes = { db: Tracked<Client> };
+  const make = (options: ConstructorParameters<typeof generated.PrismaClient>[0]) =>
+    new generated.PrismaClient(options);
+  /** As `import * as database from "@project/db"` has it. */
+  const tables = { ...generated, ...openDatabase(make) };
+  const over = initQuickdraw<AppTypes>();
+  const base = { name: "acme", database: tables, services: [] };
+  const { sessions, onLogin, grants } = parts;
+
+  it("takes the ways to sign in, and no more", () => {
+    const made = defineApp(over, { ...base, signIn: { with: ["google", "demo"] } });
+    expectTypeOf(made).toEqualTypeOf<
+      App<readonly [], Pick<typeof tables, "db" | "prisma" | "close">>
+    >();
+    defineApp(over, {
+      ...base,
+      signIn: ({ prisma }) => {
+        expectTypeOf(prisma).toEqualTypeOf<Client>();
+        return { with: ["google"], devCredentials: false };
+      },
+    });
+  });
+
+  it("knows the types in what is written inside it", () => {
+    defineApp(over, {
+      ...base,
+      signIn: {
+        with: ["google"],
+        allow: ({ email, raw }, provider) => {
+          expectTypeOf(email).toEqualTypeOf<string | null>();
+          expectTypeOf(raw).toEqualTypeOf<unknown>();
+          expectTypeOf(provider).toEqualTypeOf<string>();
+          return email !== null;
+        },
+        onNewUser: ({ id }, tx) => {
+          expectTypeOf(id).toEqualTypeOf<string>();
+          expectTypeOf(tx).toEqualTypeOf<Tracked<Client>>();
+          return tx.project.create({ data: { name: "First", ownerId: id } });
+        },
+        onRevoke: (userId, sessionId) => {
+          expectTypeOf(userId).toEqualTypeOf<string>();
+          expectTypeOf(sessionId).toEqualTypeOf<string | null>();
+        },
+      },
+    });
+    // @ts-expect-error -- it has to say yes or no
+    defineApp(over, { ...base, signIn: { with: ["google"], allow: () => "yes" } });
+    // @ts-expect-error -- a typing mistake lets everybody in
+    defineApp(over, { ...base, signIn: { with: ["google"], alow: () => false } });
+  });
+
+  it("can have any of its parts from the app", () => {
+    defineApp(over, { ...base, signIn: { with: ["google"], sessions } });
+    defineApp(over, { ...base, signIn: { with: ["google"], onLogin, allow: () => true } });
+    const grantsIn = { model: "member", column: "rights" };
+    defineApp(over, { ...base, signIn: { with: ["google"], grants, grantsIn } });
+    // @ts-expect-error -- no grants of the app's own are there
+    defineApp(over, { ...base, signIn: { with: ["google"], grantsIn } });
+    // @ts-expect-error -- nobody is one by an id alone there, unless the app says so
+    defineApp(over, { ...base, signIn: { with: ["google"], onLogin, devCredentials: false } });
+    // @ts-expect-error -- the app's own `onLogin` knows who is new
+    defineApp(over, { ...base, signIn: { with: ["google"], onLogin, onNewUser: () => null } });
+  });
+
+  it("can stand in a file of its own", () => {
+    const own: SignIn<AppTypes, typeof tables> = { with: ["google"] };
+    defineApp(over, { ...base, signIn: own });
+    const later = ({ prisma }: typeof tables): SignIn<AppTypes, typeof tables> => ({
+      with: ["google"],
+      devCredentials: (userId) =>
+        prisma.user
+          .findUnique({ where: { id: userId } })
+          .then((user) => user && { userId, kind: "user" }),
+    });
+    defineApp(over, { ...base, signIn: later });
+    // One that doesn't say whose database it's for says all of it, as ever
+    const all: SignIn<AppTypes> = { with: ["google"], sessions, onLogin, grants };
+    defineApp(over, { ...base, signIn: all });
+    // @ts-expect-error -- `sessions`, `onLogin` and `grants`
+    const some: SignIn<AppTypes> = { with: ["google"] };
+    void some;
+  });
+
+  it("is refused to a database that lacks a table or a column for a part of it", () => {
+    /** `tables`, with another client. */
+    type Over<C> = { readonly db: Tracked<Client>; readonly prisma: C; close(): Promise<void> };
+    type Lacking<Name extends string> = Omit<Client["user"], "fields"> & {
+      readonly fields: Omit<Client["user"]["fields"], Name>;
+    };
+    const withoutSession = tables as unknown as Over<Omit<Client, "session">>;
+    const lacksSessions = { ...base, database: withoutSession };
+    // @ts-expect-error -- `sessions`
+    defineApp(over, { ...lacksSessions, signIn: { with: ["google"] } });
+    defineApp(over, { ...lacksSessions, signIn: { with: ["google"], sessions } });
+
+    const unverified = tables as unknown as Over<
+      Omit<Client, "user"> & { readonly user: Lacking<"emailVerified"> }
+    >;
+    const lacksVerified = { ...base, database: unverified };
+    // @ts-expect-error -- `grants`: nobody could tell an administrator from who typed in their address
+    defineApp(over, { ...lacksVerified, signIn: { with: ["google"] } });
+    defineApp(over, { ...lacksVerified, signIn: { with: ["google"], grants } });
+
+    // `name String`: Prisma's `create` takes no null for it
+    type Named = Omit<Client["user"], "create"> & {
+      create<Args extends { data: { email: string; name: string } }>(
+        args: Args,
+      ): Promise<{ id: string }>;
+    };
+    const named = tables as unknown as Omit<Over<Client>, "db"> & {
+      readonly db: Omit<Tracked<Client>, "user"> & { readonly user: Named };
+    };
+    const nameful = initQuickdraw<{ db: typeof named.db }>();
+    const lacksNull = { name: "acme", database: named, services: [] };
+    // @ts-expect-error -- `onLogin`: whom nobody knows a name of couldn't be stored
+    defineApp(nameful, { ...lacksNull, signIn: { with: ["google"] } });
+    defineApp(nameful, { ...lacksNull, signIn: { with: ["google"], onLogin } });
+
+    const plain = { db: tables.db, close: tables.close };
+    // @ts-expect-error -- `sessions` and `grants`: they are written past the tracked client
+    defineApp(over, { ...base, database: plain, signIn: { with: ["google"] } });
+    defineApp(over, { ...base, database: plain, signIn: { with: ["google"], sessions, grants } });
+  });
+
+  it("is refused to an app whose tracked client has no tables for it", () => {
+    type Accountless = Omit<Tracked<Client>, "account">;
+    const less = initQuickdraw<{ db: Accountless }>();
+    const accountless = tables as unknown as {
+      readonly db: Accountless;
+      readonly prisma: Client;
+      close(): Promise<void>;
+    };
+    const lacksAccounts = { ...base, database: accountless };
+    // @ts-expect-error -- `onLogin`
+    defineApp(less, { ...lacksAccounts, signIn: { with: ["google"] } });
+    defineApp(less, { ...lacksAccounts, signIn: { with: ["google"], onLogin } });
+  });
+});
+
 describe("startMcp", () => {
   it("takes the module that has the app", () => {
     void startMcp(() => Promise.resolve({ app: defineApp(qd, app) }));

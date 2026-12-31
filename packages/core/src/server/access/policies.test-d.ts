@@ -37,7 +37,15 @@ const membership = {
 describe("the app's models", () => {
   test("are read from the client's model delegates", () => {
     expectTypeOf<ModelName<PrismaClient>>().toEqualTypeOf<
-      "user" | "project" | "projectMember" | "task" | "label" | "taskLabel" | "verificationToken"
+      | "user"
+      | "account"
+      | "session"
+      | "project"
+      | "projectMember"
+      | "task"
+      | "label"
+      | "taskLabel"
+      | "verificationToken"
     >();
     expectTypeOf<ModelColumn<PrismaClient, "project">>().toEqualTypeOf<
       "id" | "name" | "ownerId" | "acl" | "archived"

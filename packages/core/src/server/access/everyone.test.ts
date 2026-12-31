@@ -11,7 +11,7 @@ import { createTestApp, emitWithAck, type TestApp } from "../../testing/index";
 import { anyOf, everyone, inherit, owner } from "../index";
 import { as, qd, seedBoard, type Board } from "./__tests__/board";
 
-const profile = z.object({ id: z.string(), name: z.string() });
+const profile = z.object({ id: z.string(), name: z.string().nullable() });
 
 const profileContract = defineContract("profileService", {
   entity: profile,

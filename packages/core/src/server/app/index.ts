@@ -14,11 +14,9 @@ export { createServerLogger } from "./logger";
 export { rawBodyOf } from "./express";
 export { validateRequest } from "./validateRequest";
 
+// For a profile that somebody fills in by themselves
+export { safeImageUrl } from "../../utils/safeImageUrl";
+
 // The settings, for whoever reads one of them outside its server
-export {
-  allowedOriginsFromEnv,
-  apiUrl,
-  defaultServiceAccess,
-  isDevelopmentEnv,
-  jwtSecretFromEnv,
-} from "./settings";
+export { allowedOriginsFromEnv, apiUrl, isDevelopmentEnv, jwtSecretFromEnv } from "./settings";
+export { defaultServiceAccess } from "../auth/grants";

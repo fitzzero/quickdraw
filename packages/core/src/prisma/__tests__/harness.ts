@@ -104,8 +104,8 @@ export interface Harness {
   readonly logger: CapturingLogger;
   /** Runs `fn` in a unit of work of the tracked client and flushes it. */
   inUnit<T>(fn: () => T | PromiseLike<T>): Promise<UnitResult<T>>;
-  /** A user and a project owned by them, written untracked. */
-  seed(): Promise<{ readonly userId: string; readonly projectId: string }>;
+  /** A user called `name` ("Ada") and a project owned by them, written untracked. */
+  seed(name?: string): Promise<{ readonly userId: string; readonly projectId: string }>;
   close(): Promise<void>;
 }
 
@@ -131,9 +131,9 @@ export async function createHarness(options: { readonly line?: LossyLine } = {})
       await unit.flush();
       return { value, writes: sink.writes() };
     },
-    async seed() {
+    async seed(name = "Ada") {
       const user = await database.prisma.user.create({
-        data: { email: `${crypto.randomUUID()}@example.com`, name: "Ada" },
+        data: { email: `${crypto.randomUUID()}@example.com`, name },
       });
       const project = await database.prisma.project.create({
         data: { name: "Board", ownerId: user.id },

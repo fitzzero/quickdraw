@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Added
+
+- **Signing in comes with the package.** An app whose Prisma schema has the tables `User`,
+  `Account` and `Session` writes `signIn: { with: ["google", "github", "demo"] }` in
+  `defineApp`, and no more. Where sessions are, who somebody is, what they may do, whom the
+  demo shows and `ADMIN_EMAILS` are done over those tables. The template had some 430 lines
+  for it, and every app copied them. TypeScript asks for `sessions`, `onLogin` or `grants`
+  when the schema lacks a table or a column for it, and the server names whatever else is
+  missing as it starts. An app that says these parts itself sees no change, and may leave
+  out any one of them. `Ada@Example.com` at one provider and `ada@example.com` at another
+  are one person. The README's "Who signs in" lists the columns and the rules.
+- **Who may sign in, and what somebody new starts with.** In `signIn`,
+  `allow: ({ email }) => email?.endsWith("@example.com") ?? false` is asked before anything
+  of somebody is stored, and gets only an address that their provider has verified, in
+  small letters.
+  `onNewUser: ({ id }, tx) => tx.list.create(…)` runs in the transaction that makes them.
+  `onRevoke(userId, sessionId)` hears of a sign-out once its pages are closed.
+- **The same for a server that is put together by hand,** on `./server/auth`:
+  `upsertOAuthUser`, `prismaSessions`, `deleteExpiredSessions`, `createGrantsLoader`,
+  `listDemoUsers`, `prismaDevCredentials`, and `withFreeName` for a guest whose name
+  somebody has already.
+- **`safeImageUrl(url)`** on `./utils`: the address of a picture, or `null` unless it is an
+  `https:` one.
+
+### Fixed
+
+- **A server that refuses to start closes its database first** when it had opened it, and so
+  does `startMcp`. PostgreSQL's log then has no connection that broke off. They give that a
+  second at the most.
+
 ## [5.9.0] - 2026-12-31
 
 ### Behavior changes

@@ -1,16 +1,13 @@
 // The migration guide's examples for moving a 4.x app's hand-built sign-in
 // onto the auth routes kit (MIGRATION.md, "Hand-built auth to the auth routes
-// kit"). Sessions live in the README app's in-memory store here; an app
-// passes `prismaSessions(db.session)` (`./sessions.ts`).
+// kit").
 
 import type { AuthProfile } from "@fitzzero/quickdraw-core/server/auth";
-import { db } from "@project/db";
+import { db, prisma } from "@project/db";
 import express, { type Express } from "express";
-import { sessions } from "../auth";
 import { qd, type AppPrincipal } from "../quickdraw";
 import { projectService } from "../services/project";
 import { taskService } from "../services/task";
-import { listSeededUsers, loadGrants, upsertUser } from "./users";
 
 const env = {
   CLIENT_URL: process.env.CLIENT_URL ?? "http://localhost:3000",
@@ -31,24 +28,24 @@ declare function activityProfile(code: string): Promise<AuthProfile>;
 // #region wiring
 import {
   createAuthRoutes,
+  createGrantsLoader,
   discord,
   google,
+  listDemoUsers,
   mock,
+  prismaDevCredentials,
+  prismaSessions,
   requireSession,
   sessionOf,
   socketAuth,
+  upsertOAuthUser,
   type SessionKeys,
 } from "@fitzzero/quickdraw-core/server/auth";
 
-// `sessions`: a SessionStore over the Session table, `prismaSessions(db.session)`
-const keys: SessionKeys = { sessions, jwtSecret: env.JWT_SECRET };
+const services = [projectService, taskService];
+const keys: SessionKeys = { sessions: prismaSessions(prisma), jwtSecret: env.JWT_SECRET };
 const allowedOrigins = [env.CLIENT_URL];
-
-/** A development handshake's user (`auth: { userId }`): the Godot editor, load-test bots. */
-async function devUser(userId: string): Promise<AppPrincipal | null> {
-  const user = await db.user.findUnique({ where: { id: userId }, select: { id: true } });
-  return user === null ? null : { userId: user.id, kind: "user" };
-}
+const loadPrincipal = (userId: string): AppPrincipal => ({ userId, kind: "user" });
 
 export const app: Express = express();
 // behind a proxy, so the rate limits see the client's IP; with none, a client would pick its own
@@ -63,10 +60,10 @@ app.use(
         clientId: env.DISCORD_CLIENT_ID,
         clientSecret: env.DISCORD_CLIENT_SECRET,
       }),
-      mock({ listUsers: () => listSeededUsers(db) }),
+      mock({ listUsers: () => listDemoUsers(prisma) }),
     ],
-    // 4.x's callback tail: find or create the user (and its account row); null refuses
-    onLogin: (profile) => upsertUser(db, profile),
+    // 4.x's callback tail: find or create the user and its account row; null refuses
+    onLogin: (profile, provider) => qd.run(() => upsertOAuthUser(db, profile, provider)),
     allowedOrigins,
     publicUrl: env.API_URL,
     // the web app's pages: /auth/callback signed in, /auth/login?error=state|denied|failed
@@ -86,17 +83,24 @@ app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, re
 
 export const server = qd.createServer({
   app,
-  services: [projectService, taskService],
+  services,
   db,
   auth: {
     authenticate: socketAuth({
       ...keys,
       allowedOrigins,
-      loadPrincipal: (userId): AppPrincipal => ({ userId, kind: "user" }),
+      loadPrincipal,
+      // a handshake with a user's id (`auth: { userId }`): the Godot editor, load-test bots;
       // only when NODE_ENV is development or test: socketAuth refuses it otherwise
-      devCredentials: env.ENABLE_DEV_CREDENTIALS === "true" ? devUser : undefined,
+      devCredentials:
+        env.ENABLE_DEV_CREDENTIALS === "true"
+          ? prismaDevCredentials(prisma, loadPrincipal)
+          : undefined,
     }),
-    loadServiceAccess: (userId) => loadGrants(db, userId),
+    loadServiceAccess: createGrantsLoader({
+      prisma,
+      serviceNames: () => services.map(({ name }) => name),
+    }),
     serviceAccessSource: { model: "user", column: "serviceAccess" },
   },
 });
@@ -115,7 +119,9 @@ app.post("/auth/discord/activity", express.json(), (req, res) => {
       res.status(422).json({ error: "VALIDATION", message: "Send the Activity's code" });
       return;
     }
-    const userId = await upsertUser(db, await activityProfile(code));
+    const profile = await activityProfile(code);
+    // "discord", as at the provider's own sign-in: the same person has the same account there
+    const userId = await qd.run(() => upsertOAuthUser(db, profile, "discord"));
     if (userId === null) {
       res.status(401).json({ error: "UNAUTHENTICATED", message: "Sign-in refused" });
       return;

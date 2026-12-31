@@ -10,7 +10,6 @@ import {
   apiUrl,
   apiUrlProblem,
   defaultAccessProblem,
-  defaultServiceAccess,
   devAuthFlagProblems,
   encryptionKeyProblem,
   isDevelopmentEnv,
@@ -333,16 +332,7 @@ describe("devAuthFlagProblems", () => {
   });
 });
 
-describe("defaultServiceAccess and defaultAccessProblem", () => {
-  it("reads each service's level, and passes over what is none", () => {
-    expect(
-      defaultServiceAccess({
-        SERVICE_DEFAULT_ACCESS: "userService:Read, chatService:Moderate,:Read,docService:read,x",
-      }),
-    ).toEqual({ userService: "Read", chatService: "Moderate" });
-    expect(defaultServiceAccess({})).toEqual({});
-  });
-
+describe("defaultAccessProblem", () => {
   it("takes Public and Read defaults, or none, in every NODE_ENV", () => {
     for (const NODE_ENV of [undefined, "staging", "production", "development"]) {
       expect(defaultAccessProblem({ NODE_ENV })).toBeNull();

@@ -5,20 +5,9 @@
 import { errorText } from "../../contract/logger";
 import type { AnyDefined } from "./app";
 import { settingsProblems } from "./settings";
-import { signInProblems, type SignIn } from "./signIn";
+import { signInProblems, type GivenSignIn } from "./signIn";
 
-/**
- * Why an app can't start, a sentence for each reason, when that is all there
- * is to say: the log needs no stack beside it.
- */
-export class Refusal extends Error {
-  public readonly reasons: readonly string[];
-
-  public constructor(reasons: readonly string[], options?: ErrorOptions) {
-    super(reasons.join("\n"), options);
-    this.reasons = reasons;
-  }
-}
+export { Refusal } from "./refusal";
 
 /** What `check` says is wrong. One that throws has said it by that, and hides none of the others. */
 function ask(check: () => readonly (string | null)[]): readonly (string | null)[] {
@@ -36,7 +25,7 @@ function ask(check: () => readonly (string | null)[]): readonly (string | null)[
  */
 export function appProblems(
   { database, problems = [] }: AnyDefined["definition"],
-  signIn: () => SignIn,
+  signIn: () => GivenSignIn,
   more: readonly string[],
 ): string[] {
   return [

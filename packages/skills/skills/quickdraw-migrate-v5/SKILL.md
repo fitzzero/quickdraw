@@ -116,7 +116,11 @@ guide's sections as the report sends you to them.
    `optionalSession(keys)` a route anonymous callers may call too, and
    `tokenPrecedence: "bearer-first"` on either serves a client that sends
    its own bearer token from a browser that may hold the session cookie,
-   all from `@fitzzero/quickdraw-core/server/auth`. Until then the server's
+   all from `@fitzzero/quickdraw-core/server/auth`. What the old callback did
+   (find or make the user, link by a verified address, encrypt the tokens)
+   and where sessions are come from there as well, `upsertOAuthUser` and
+   `prismaSessions`, over the columns that the README lists under "Who signs
+   in": give the tables those instead of writing it again. Until then the server's
    interim `authenticate` checks the app's session store on every handshake
    and call, and the session cookie's `Origin` (`cookieOriginAllowed`);
    never `verifyJWT` alone, which a signed-out session still passes. It
