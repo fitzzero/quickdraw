@@ -125,7 +125,7 @@ export type {
   SearchSnapshot,
 } from "./live/searchTypes";
 // The admin kit's client half (RFC 0003 section 12.4): the services an admin may see, and their pages.
-export { holdAdminServices } from "./live/holdAdminServices";
+export { holdAdminServices, type AdminServicesHolding } from "./live/holdAdminServices";
 export type {
   AdminContractKeysOf,
   AdminServiceInfo,

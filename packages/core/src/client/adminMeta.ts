@@ -10,9 +10,10 @@
 // reconnect) until the user's grant on that service changes: its access is
 // the service grant, which the hello and `qd:access` carry (`adminGrants.ts`).
 
-import { useQueries, type UseQueryResult } from "@tanstack/react-query";
+import { useQueries, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
+import { useCallback } from "react";
 import type { AdminServiceMeta } from "../contract/kits/admin";
-import type { AdminMetaQuery, AdminMetaState, UseAdminGrants } from "./admin";
+import type { AdminMetaQuery, AdminMetaState, UseAdminGrants, UseAdminRefresh } from "./admin";
 import { grantOn, rememberAnswer, standingRefusal } from "./adminGrants";
 import { shouldRetry } from "./call";
 import {
@@ -28,6 +29,37 @@ import { fetchMethodQuery } from "./query";
 /** The user's service-wide grants under the provider (`useServiceAccess`). */
 export const useClientAdminGrants: UseAdminGrants = () =>
   useServiceAccess(useQuickdrawContext("useAdminServices").connection);
+
+/** Reads the `adminMeta` of `queries` again in `queryClient`; never rejects. */
+export async function refetchMeta(
+  queryClient: QueryClient,
+  queries: readonly AdminMetaQuery[],
+): Promise<void> {
+  await Promise.all(
+    queries.map(({ serviceName, method }) =>
+      queryClient.refetchQueries({
+        queryKey: methodKey(serviceName, method, undefined),
+        exact: true,
+      }),
+    ),
+  );
+}
+
+/** Asks the typed client's `adminMeta` again, but for a service whose refusal stands. */
+export const useClientAdminRefresh: UseAdminRefresh = (queries, enabled) => {
+  const { connection, queryClient } = useQuickdrawContext("useAdminServices");
+  const live = useQueriesHello(connection) !== null;
+  return useCallback(async () => {
+    if (enabled && live) {
+      await refetchMeta(
+        queryClient,
+        queries.filter(
+          ({ serviceName }) => standingRefusal(queryClient, connection, serviceName) === undefined,
+        ),
+      );
+    }
+  }, [connection, queryClient, queries, enabled, live]);
+};
 
 /** The typed client's `adminMeta` queries, under the provider it renders in. */
 export function useClientAdminMeta(

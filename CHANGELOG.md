@@ -8,6 +8,13 @@ places of that change in an app, or makes the edit.
 
 ### Behavior changes
 
+- **`useAdminServices` and `holdAdminServices` say why a service is missing.** What they show
+  has `error`: a service's `adminMeta` that failed, with `TIMEOUT` or `INTERNAL` for example,
+  was left out without a word before. A service that refuses the user is still left out, and
+  is no error. `refresh()`, on the hook's result and on the holding, asks again, but not a
+  service that refused. An object that an app writes out as an `AdminServicesSnapshot` or a
+  `UseAdminServicesResult` doesn't compile without the new fields. (note:
+  admin-services-fields)
 - **`editsOf` keeps what somebody typed when their session ends.** Before, all that wasn't
   saved was gone. Now it stays in the fields, they can type on, and what they were done with
   says `"waiting"`. It goes once the same user has signed in again, also when they looked at

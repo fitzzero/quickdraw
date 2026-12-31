@@ -26,10 +26,22 @@ import {
 } from "../adminServices";
 import { targetOf } from "../callMethod";
 import type { MethodTarget } from "../members";
-import { holdingOf, type Holding } from "./holding";
+import { refreshingOf, type Holding, type Refreshable } from "./holding";
 import type { LiveStore } from "./liveStore";
 import { queriesOf } from "./queries";
 import { unlessSame } from "./same";
+
+/** The services an admin may see, as a script holds them. */
+export interface AdminServicesHolding<Key extends string = string>
+  extends Holding<AdminServicesSnapshot<Key>>, Refreshable {
+  /**
+   * Asks the `adminMeta` of each service again that the user's grants allow,
+   * after an `error` for example. One that refused the user is not asked
+   * until their grant on it changes. Resolves once each is answered, or none
+   * will be. It never rejects: the snapshot says how that went.
+   */
+  refresh(): Promise<void>;
+}
 
 /** The `adminMeta` of one contract. */
 interface MetaQuery {
@@ -56,6 +68,7 @@ function metaQueriesOf(contracts: ContractMap): MetaQuery[] {
 /** An `adminMeta` that is held. */
 interface HeldMeta {
   state(): AdminMetaState;
+  refresh(): Promise<void>;
   letGo(): void;
 }
 
@@ -80,6 +93,7 @@ function holdMeta(
   });
   return {
     state: () => query.get() as AdminMetaState,
+    refresh: () => query.refresh(),
     letGo() {
       stop();
       release();
@@ -93,7 +107,8 @@ function holdMeta(
  * answers the user, with the display name it gives. Calls `listener` with
  * them as they change. It asks only the services the user's grants allow
  * (`requires`, `Admin` by default), and one that refused the user again only
- * when the user's grant on it changes.
+ * when the user's grant on it changes. When an `adminMeta` fails otherwise,
+ * the snapshot has its `error`, and `refresh()` asks again.
  *
  * @example
  * const admin = holdAdminServices(live, { task, project }, ({ services, isLoading }) => {
@@ -105,7 +120,7 @@ export function holdAdminServices<const Contracts extends ContractMap>(
   contracts: Contracts,
   listener: (snapshot: AdminServicesSnapshot<AdminContractKeysOf<Contracts>>) => void,
   options: AdminServicesOptions = {},
-): Holding<AdminServicesSnapshot<AdminContractKeysOf<Contracts>>> {
+): AdminServicesHolding<AdminContractKeysOf<Contracts>> {
   const { connection } = store;
   const queries = metaQueriesOf(contracts);
   const asked = (): readonly MetaQuery[] =>
@@ -149,7 +164,7 @@ export function holdAdminServices<const Contracts extends ContractMap>(
   });
 
   let shown: AdminServicesSnapshot | undefined;
-  return holdingOf<AdminServicesSnapshot>(
+  return refreshingOf<AdminServicesSnapshot>(
     {
       connection,
       read() {
@@ -172,11 +187,13 @@ export function holdAdminServices<const Contracts extends ContractMap>(
       },
       letGo() {
         released = true;
-        for (const key of [...held.keys()]) {
-          drop(key);
-        }
+        [...held.keys()].forEach(drop);
       },
     },
+    async () => {
+      take();
+      await Promise.all([...held.values()].map((meta) => meta.refresh()));
+    },
     listener as (snapshot: AdminServicesSnapshot) => void,
-  ) as Holding<AdminServicesSnapshot<AdminContractKeysOf<Contracts>>>;
+  ) as AdminServicesHolding<AdminContractKeysOf<Contracts>>;
 }

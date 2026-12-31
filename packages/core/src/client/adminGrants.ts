@@ -47,6 +47,14 @@ export function standingRefusal(
   return refusal?.grant === grantOn(connection, service) ? refusal : undefined;
 }
 
+/** True for a refusal: the user may not see the service. Any other error is a failure, which may pass. */
+export function isAdminRefusal(error: unknown): error is QuickdrawError {
+  return (
+    error instanceof QuickdrawError &&
+    (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")
+  );
+}
+
 /** `service` answered a question asked under `grant`: with its fields (`null`), or with `error`. */
 export function rememberAnswer(
   owner: object,
@@ -56,10 +64,7 @@ export function rememberAnswer(
 ): void {
   if (error === null) {
     refusalsOf(owner).delete(service);
-  } else if (
-    error instanceof QuickdrawError &&
-    (error.code === "FORBIDDEN" || error.code === "UNAUTHENTICATED")
-  ) {
+  } else if (isAdminRefusal(error)) {
     refusalsOf(owner).set(service, { grant, error });
   }
 }

@@ -7,14 +7,17 @@
 // services with `adminMeta.mockResolvedValue(meta)`.
 
 import { useQueries, type QueryClient, type UseQueryResult } from "@tanstack/react-query";
-import { useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import {
   adminNamespace,
   type AdminMetaQuery,
   type AdminMetaState,
   type UseAdminGrants,
   type UseAdminMeta,
+  type UseAdminRefresh,
 } from "../client/admin";
+import { isAdminRefusal } from "../client/adminGrants";
+import { refetchMeta } from "../client/adminMeta";
 import { methodKey } from "../client/keys";
 import type { ContractFacts } from "../contract/facts";
 import type { MockStore } from "./mockLive";
@@ -56,5 +59,21 @@ export function mockAdminNamespace(
     };
     return useSyncExternalStore(store.subscribe, grants, grants);
   };
-  return adminNamespace(contract, methods, { useMeta: useMockAdminMeta, useGrants: useMockGrants });
+  const useMockRefresh: UseAdminRefresh = (queries, enabled) =>
+    useCallback(async () => {
+      if (enabled) {
+        const errorOf = ({ serviceName, method }: AdminMetaQuery): unknown =>
+          queryClient.getQueryState(methodKey(serviceName, method, undefined))?.error;
+        // As on the typed client, one that refused is not asked again.
+        await refetchMeta(
+          queryClient,
+          queries.filter((query) => !isAdminRefusal(errorOf(query))),
+        );
+      }
+    }, [queries, enabled]);
+  return adminNamespace(contract, methods, {
+    useMeta: useMockAdminMeta,
+    useGrants: useMockGrants,
+    useRefresh: useMockRefresh,
+  });
 }

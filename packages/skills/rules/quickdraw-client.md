@@ -273,7 +273,8 @@ loss })` lags the link's own messages both ways on its real path (`rel`
   admin kit members; `useAdminServices(qd)` lists the services whose
   `adminMeta` answers the user, asking only those the hello's grants allow
   (`Admin`; `{ requires: "Moderate" }` or `null` when the service opened
-  `adminMeta` wider). A screen served from metadata for every service takes
+  `adminMeta` wider). Its `error` is a failure, never a refusal: show it with
+  a button that calls the result's `refresh()`. A screen served from metadata for every service takes
   `adminOf(qd, key)`, one shape typed by field name: never cast
   `qd[key].admin`. The kit's rows are not live: after the screen's own
   write, read the page again (`qd.invalidate(qd.task.admin.adminList)`)
@@ -388,7 +389,8 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   another one.
 - React-free admin pages:
   `holdAdminServices(live, { task, project }, listener, { requires })` lists
-  the services the user may see, and `adminScreenOf(live, { contract })` has
+  the services the user may see (a failed `adminMeta` is the snapshot's
+  `error`, and the holding's `refresh()` asks again), and `adminScreenOf(live, { contract })` has
   one's methods, typed by field name: `admin.adminList.hold(input, listener)`,
   `admin.adminUpdate?.call({ id, data })`. Never ask each `adminMeta`
   yourself. The rows are not live: after a write, `refresh()` the list and put
