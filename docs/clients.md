@@ -46,23 +46,23 @@ the last answer, however old, and asks nothing; `useQuery` asks again once
 that is stale. Call the second one's `refresh()` when the contract gives the
 query no `watch`. The kits' lists have none.
 
-| To                                                         | With React                                  | Without React                                           |
-| ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------- |
-| call a method once                                         | `qd.<service>.<method>.call`                | `callMethod`                                            |
-| hold a row, or several at once                             | `useEntity`, `useEntities`                  | `holdEntity`, `holdEntities`                            |
-| hold lists and streams                                     | `useCollection`, `useStream`                | `holdCollection`, `holdStream`                          |
-| read a row again after it failed                           | `refresh()` of `useEntity`                  | `refresh()` of `holdEntity`                             |
-| say in a sentence why a call failed                        | `whyOf`                                     | `whyOf`                                                 |
-| ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                                             |
-| show a change before the server answers                    | `useMutation`                               | `mutationOf`                                            |
-| let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                                               |
-| get a stream's latest items anew                           | let go of it and hold it again              | `refresh()` of `holdStream`                             |
-| stay in a room over every new connection                   | `useJoin`                                   | `holdJoin`                                              |
-| send on a channel                                          | `useChannel`                                | `channelOf`                                             |
-| hear an event                                              | `useEvent`                                  | `onEvent`                                               |
-| see who is in a room                                       | `usePresence`                               | `holdPresence`                                          |
-| search while somebody types                                | `useSearch`                                 | `holdQuery` of the search kit's method, per text        |
-| see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdQuery` and `callMethod` of the admin kit's methods |
+| To                                                         | With React                                  | Without React                        |
+| ---------------------------------------------------------- | ------------------------------------------- | ------------------------------------ |
+| call a method once                                         | `qd.<service>.<method>.call`                | `callMethod`                         |
+| hold a row, or several at once                             | `useEntity`, `useEntities`                  | `holdEntity`, `holdEntities`         |
+| hold lists and streams                                     | `useCollection`, `useStream`                | `holdCollection`, `holdStream`       |
+| read a row again after it failed                           | `refresh()` of `useEntity`                  | `refresh()` of `holdEntity`          |
+| say in a sentence why a call failed                        | `whyOf`                                     | `whyOf`                              |
+| ask a query again when what it watches changes             | `useQuery`                                  | `holdQuery`                          |
+| show a change before the server answers                    | `useMutation`                               | `mutationOf`                         |
+| let somebody change a row, field by field or with a button | `useMutation`, and a state of the app's own | `editsOf`                            |
+| get a stream's latest items anew                           | let go of it and hold it again              | `refresh()` of `holdStream`          |
+| stay in a room over every new connection                   | `useJoin`                                   | `holdJoin`                           |
+| send on a channel                                          | `useChannel`                                | `channelOf`                          |
+| hear an event                                              | `useEvent`                                  | `onEvent`                            |
+| see who is in a room                                       | `usePresence`                               | `holdPresence`                       |
+| search while somebody types                                | `useSearch`                                 | `holdSearch`                         |
+| see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdAdminServices`, `adminScreenOf` |
 
 Code that is no hook in a React page, such as a game loop, takes the page's live
 data instead of a live store: `const { live } = useQuickdraw()`. `channelOf`,
@@ -71,9 +71,14 @@ page's own connection, and share each subscription with the hooks. Rows, lists,
 queries and mutations stay the hooks' there. A page has no live store of its
 own: `liveStoreOf` throws for a provider's connection.
 
-The last two have no function of their own there yet: the app waits for a
-pause in the typing itself, and asks each service's `adminMeta` what it may
-see.
+A search takes what stands in the field: `found.type(field.value)` on every
+`input` event. It waits for the pause by itself, and `scope` stays the same for
+as long as it's held: for another project, hold another search. An admin's
+page is `adminScreenOf(live, { contract })`, whose queries have `hold` and `call`
+and whose writes have `call`. Its rows aren't live, so holding a list anew
+reads it again, and `setData` of what holds a row shows what a write returned.
+`setData` is on everything that `holdQuery` returns, for an event that carries a
+query's new answer too.
 
 So a chat or a game without React shows a message before the server answers,
 and keeps it with "Retry" when the server refuses it. Held collections,

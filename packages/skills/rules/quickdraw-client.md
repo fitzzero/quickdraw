@@ -365,7 +365,20 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   While a query is held, a second `holdQuery` of it shows the last answer,
   however old, and asks nothing (`useQuery` asks again once that is stale):
   call the second one's `refresh()` when the contract gives the query no
-  `watch`. The kits' lists have none.
+  `watch`. The kits' lists have none. An event that carries the query's new
+  answer goes in with the holding's `setData(updater)`.
+- A React-free search is one
+  `holdSearch(live, { contract, method: "search", scope }, listener)` per
+  field, with `found.type(field.value)` on every `input` event: never a
+  `holdQuery` per text, and no debounce of your own. For another scope, hold
+  another one.
+- React-free admin pages:
+  `holdAdminServices(live, { task, project }, listener, { requires })` lists
+  the services the user may see, and `adminScreenOf(live, { contract })` has
+  one's methods, typed by field name: `admin.adminList.hold(input, listener)`,
+  `admin.adminUpdate?.call({ id, data })`. Never ask each `adminMeta`
+  yourself. The rows are not live: after a write, `refresh()` the list and put
+  the row it returned in what holds it with `setData`.
 - A React-free room: `holdJoin(live, { contract, method, input }, listener)`
   runs the joining method on every connection (never a joining call in
   `connection.onHello`), `channelOf(live, { contract, channel })` gives
