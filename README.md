@@ -3173,15 +3173,20 @@ import {
   type QuickdrawConnection,
   signInUrl,
   waysToSignIn,
+  type WhoIsHere,
   whoIsHere,
 } from "@fitzzero/quickdraw-core/client/core";
 
 const API_URL = "http://localhost:4000";
 
 /** Shows a link for each way to sign in, which comes back to this very page. */
-async function showSignIn(door: HTMLElement): Promise<void> {
+async function showSignIn(door: HTMLElement, here: WhoIsHere): Promise<void> {
   // asks once more when that fails, and never rejects
   const ways = await waysToSignIn({ apiUrl: API_URL });
+  // somebody may have signed in meanwhile, in another tab
+  if (here.current().is !== "signed out") {
+    return;
+  }
   if (ways === undefined) {
     door.textContent = "The server doesn't answer. Load the page again in a moment.";
     return;
@@ -3210,6 +3215,9 @@ export function showDoor(
     door.hidden = is === "signed in";
     if (is === "connecting") {
       door.textContent = isSlow ? "Still connecting…" : "";
+    } else if (is === "somebody else") {
+      // the page is about to load again, for them
+      door.textContent = "";
     }
     if (is === last) {
       return;
@@ -3218,7 +3226,7 @@ export function showDoor(
     if (userId !== undefined) {
       open(userId);
     } else if (is === "signed out") {
-      void showSignIn(door);
+      void showSignIn(door, here);
     }
   };
   const stop = here.subscribe(draw);

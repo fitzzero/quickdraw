@@ -158,6 +158,25 @@ describe("whoIsHere", () => {
     expect(listeners.size).toBe(0);
   });
 
+  it("tells each listener in order when one of them changes it", () => {
+    const { here, set, heard, hear } = pretend();
+    const first: string[] = [];
+    const stopFirst = here.subscribe(({ is }) => {
+      first.push(is);
+      if (is === "signed in") {
+        set(ENDED);
+      }
+    });
+    const stop = here.subscribe(hear);
+    set(as("ada"));
+    expect(first).toEqual(["signed in", "signed out"]);
+    // The first one's change was over before the second one's turn
+    expect(heard).toEqual([{ is: "signed out", ...nobody }]);
+    expect(heard.at(-1)).toBe(here.current());
+    stopFirst();
+    stop();
+  });
+
   it("tells a listener what another reader has seen first", () => {
     const { here, connection, set, hear, heard } = pretend();
     connection.subscribe(() => here.current());

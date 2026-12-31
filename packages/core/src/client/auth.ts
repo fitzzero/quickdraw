@@ -29,6 +29,7 @@
 
 import { QuickdrawError, isErrorCode } from "../protocol/errors";
 import { isRecord } from "../protocol/guards";
+import { isTimeLimit } from "./connection";
 
 const AUTH_TOKEN_KEY = "auth_token";
 
@@ -343,11 +344,11 @@ export interface WaysToSignIn {
 
 /** Options of {@link waysToSignIn}. */
 export interface WaysToSignInOptions extends AuthProvidersOptions {
-  /** How long one attempt may take, in milliseconds. Default 8,000. */
+  /** How long one attempt may take, in milliseconds, above 0. Default 8,000. */
   readonly timeoutMs?: number;
-  /** How often to ask again after an attempt that failed. Default 1. */
+  /** How often to ask again after an attempt that failed: a whole number, 0 for never. Default 1. */
   readonly retries?: number;
-  /** How long to wait before that, in milliseconds. Default 1,000. */
+  /** How long to wait before that, in milliseconds, 0 for not at all. Default 1,000. */
   readonly retryDelayMs?: number;
 }
 
@@ -386,6 +387,23 @@ function aborted(signal: AbortSignal): Promise<void> {
   });
 }
 
+/** Throws for a number that no timer or count can be, whatever the server would answer. */
+function checkWaysOptions({ timeoutMs = 1, retries = 0, retryDelayMs = 0 }: WaysToSignInOptions) {
+  if (!isTimeLimit(timeoutMs)) {
+    throw new TypeError(
+      "waysToSignIn: timeoutMs must be a number of milliseconds, above 0 and at most 2^31 - 1",
+    );
+  }
+  if (retryDelayMs !== 0 && !isTimeLimit(retryDelayMs)) {
+    throw new TypeError(
+      "waysToSignIn: retryDelayMs must be a number of milliseconds, from 0 to 2^31 - 1",
+    );
+  }
+  if (!Number.isSafeInteger(retries) || retries < 0) {
+    throw new TypeError("waysToSignIn: retries must be a whole number of 0 or more");
+  }
+}
+
 /** One attempt of {@link waysToSignIn}: the list, or `undefined` without an answer in time. */
 async function askOnce(
   options: WaysToSignInOptions,
@@ -406,7 +424,8 @@ async function askOnce(
  * What a sign-in page offers: {@link authProviders}, sorted, with a time
  * limit and another try. `undefined`, and never a rejection, when the server
  * gave no answer, so the page can say that and offer to try again. `signal`
- * ends it early, also with `undefined`.
+ * ends it early, also with `undefined`. Only options that can't be right
+ * reject, with a `TypeError`.
  *
  * @example
  * const ways = await waysToSignIn({ apiUrl: API_URL });
@@ -418,6 +437,7 @@ async function askOnce(
 export async function waysToSignIn(
   options: WaysToSignInOptions = {},
 ): Promise<WaysToSignIn | undefined> {
+  checkWaysOptions(options);
   const { retries = 1, retryDelayMs = 1000, signal } = options;
   if (signal?.aborted === true) {
     return undefined;
@@ -431,7 +451,7 @@ export async function waysToSignIn(
       hasGuest: all.some(({ kind }) => kind === "guest"),
     };
   }
-  if (retries <= 0) {
+  if (retries === 0) {
     return undefined;
   }
   await within(retryDelayMs, signal, aborted);

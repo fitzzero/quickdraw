@@ -17,6 +17,17 @@ places of that change in an app, or makes the edit.
   left, as before. The rows of the live store still go when a session ends: a page that wants
   to show the fields meanwhile hands `edits.of` the row that it had. (note: none, the inputs
   of a page take it as they took what waits without a line)
+- **`waysToSignIn` rejects with a `TypeError` for a number that can't be right,** before it
+  asks the server: a `timeoutMs` that isn't above 0, a `retryDelayMs` below 0, either of them
+  above 2^31 - 1, or `retries` that aren't a whole number of 0 or more. Before, a wrong time
+  ended each attempt at once, as if the server were down, and `retries: Infinity` asked for
+  good. (note: none, the numbers that it refuses never did what they say)
+
+### Fixed
+
+- **`whoIsHere` tells its listeners what happened in order.** When one of them closed or
+  opened the connection as it was told, those after it heard the newer state first and the
+  older one last. Now they hear only the newer one.
 
 ## [5.10.0] - 2026-12-31
 
