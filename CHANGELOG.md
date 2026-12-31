@@ -8,6 +8,13 @@ places of that change in an app, or makes the edit.
 
 ### Fixed
 
+- **A page that lets go of something it has only just asked for leaves no
+  subscription behind.** With more subscriptions than the server takes at once, or
+  while it backs off after `RATE_LIMITED`, the client keeps the others waiting. When
+  the page let go of a waiting row, scope, topic or stream, its unsubscribe passed
+  the subscribe, and the server went on sending what nobody showed until the socket
+  closed. Now the client never sends that subscribe. It still sends the unsubscribe
+  at once for anything it has subscribed on the current socket.
 - **Collection scopes, change topic watches, and realtime stream feeds re-check an initial `FORBIDDEN` when access moved concurrently.** A subscribe to `qd:col:sub`, `qd:watch`, or `qd:stream:sub` whose first authorization check was refused while access changed or the same user's grants were replaced now re-checks up to `MAX_RECHECKS` times instead of returning a stale `FORBIDDEN`, matching entity subscription readmission. Denials with no concurrent access change, non-`FORBIDDEN` errors, and socket identity switches still fail immediately.
 - **Held live collections, entities, and streams retry automatically after a
   non-final refusal.** When a server refuses a subscription right after a reconnect

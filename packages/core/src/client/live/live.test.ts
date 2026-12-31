@@ -6,6 +6,9 @@
 import { renderToString } from "react-dom/server";
 import * as React from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { z } from "zod";
+import { defineContract } from "../../index";
+import { initQuickdraw } from "../../server/index";
 import { tick } from "../../server/__tests__/fixtures";
 import { createQuickdrawClient } from "../createClient";
 import { QuickdrawError } from "../../protocol/errors";
@@ -21,6 +24,14 @@ import type { EntityEntry } from "./entities";
 import { showCollection, viewPredicate } from "./views";
 
 const live = liveDataHarness();
+
+const roomContract = defineContract("roomService", {
+  methods: {},
+  streams: {
+    ticker: { item: z.object({ n: z.number() }), scope: "room", access: "authenticated" },
+  },
+});
+const roomService = initQuickdraw().defineService(roomContract, { methods: {} });
 
 function targetOf(collection: keyof typeof taskContract.collections): CollectionTarget {
   return { service: "taskService", collection, def: taskContract.collections[collection] };
@@ -389,6 +400,85 @@ describe.each(CACHES)("over $name", (kind) => {
         scopes.map(() => "FORBIDDEN"),
       );
       expect(ada.connection.backoffRemaining("subscription")).toBe(0);
+    });
+  });
+
+  describe("let go of while it waits in the lane", () => {
+    it("leaves no room behind and hears nothing more, while a row of the same batch goes on", async () => {
+      const { app, write } = await live.start({ services: [roomService] });
+      const board = live.board();
+      const other = await live.prisma().task.create({
+        data: { projectId: board.p1, title: "Other", ordinal: 1 },
+      });
+      const ada = await client(app.url, board.ada);
+      await until(() => ada.connection.getState().hello !== null);
+      const received: string[] = [];
+      ada.connection.socket.onAny((event: string) => {
+        received.push(event);
+      });
+      const rooms = (): string[] => {
+        const socket = app.server.io.sockets.sockets.get(ada.connection.socket.id ?? "");
+        return [...(socket?.rooms ?? [])];
+      };
+      const before = rooms();
+      const holdAll = (): (() => void) => {
+        const releases = [
+          ada.data.entities.subscribe("taskService", [board.t1]),
+          ada.data.collections.subscribe(targetOf("board"), board.p1).release,
+          ada.data.streams.hold(
+            { service: "roomService", stream: "ticker", scoped: true },
+            "lobby",
+            10,
+          ),
+          ada.connection.watch({
+            service: "taskService",
+            topic: `byProject:${board.p1}`,
+            onChanged: () => undefined,
+          }),
+        ];
+        return () => {
+          for (const release of releases) {
+            release();
+          }
+        };
+      };
+
+      // Eight refused scopes take every slot, then a backoff holds the lane.
+      for (let index = 0; index < 8; index += 1) {
+        ada.data.collections.subscribe(targetOf("byProject"), `missing-${index}`);
+      }
+      const release = holdAll();
+      const releaseOther = ada.data.entities.subscribe("taskService", [other.id]);
+      await Promise.resolve();
+      ada.connection.reportRateLimited("subscription", 500);
+      expect(ada.connection.subscriptionLane.waiting()).toBe(4);
+      release();
+      await tick(20);
+      // Only the batch with the other row still waits.
+      expect(ada.connection.subscriptionLane.waiting()).toBe(1);
+      const again = holdAll();
+      await tick(20);
+      again();
+      await tick(20);
+      expect(ada.connection.subscriptionLane.waiting()).toBe(1);
+      expect(ada.connection.backoffRemaining("subscription")).toBeGreaterThan(0);
+
+      await until(() => entityOf(ada, other.id)?.data?.title === "Other");
+      expect(ada.sent.filter(([, frame]) => !JSON.stringify(frame).includes("missing-"))).toEqual([
+        ["qd:sub", { s: "taskService", ids: [other.id] }],
+      ]);
+      expect(rooms().filter((room) => !before.includes(room))).toEqual([
+        expect.stringContaining(other.id),
+      ]);
+      received.length = 0;
+      await write((db) => db.task.update({ where: { id: board.t1 }, data: { title: "Later" } }));
+      app.server.stream(roomContract, "ticker").push("lobby", { n: 1 });
+      await write((db) => db.task.update({ where: { id: other.id }, data: { title: "Seen" } }));
+      await until(() => entityOf(ada, other.id)?.data?.title === "Seen");
+      await tick(50);
+      expect(received).toEqual(["qd:e"]);
+      releaseOther();
+      await until(() => rooms().length === before.length);
     });
   });
 

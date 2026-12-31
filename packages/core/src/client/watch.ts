@@ -334,7 +334,7 @@ function join(registry: Registry, topic: Topic): void {
   }
 }
 
-/** Forgets `topic`, and sends `qd:unwatch` when the server may have joined it. */
+/** Forgets `topic`, and leaves it at the server when a `qd:watch` for it went out (`SubscriptionLane.leave`). */
 function leave(registry: Registry, topic: Topic): void {
   registry.topics.delete(topic.id);
   clearTimeout(topic.retry);
@@ -342,10 +342,7 @@ function leave(registry: Registry, topic: Topic): void {
   topic.leaving = undefined;
   topic.attempt += 1;
   releaseHolds(topic);
-  const sent = topic.state === "joining" || topic.state === "joined";
-  if (sent && registry.host.socket.connected) {
-    registry.host.socket.emit(CLIENT_EVENTS.unwatch, topic.frame);
-  }
+  registry.host.lane.leave(CLIENT_EVENTS.unwatch, topic.frame);
 }
 
 /**

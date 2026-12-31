@@ -3,7 +3,8 @@
 // under `["qd", service, "e", id]`.
 //
 // - Subscriptions are counted per row (`registry.ts`): the first holding of
-//   a row asks for it, and a tick after the last ends, `qd:unsub` is sent.
+//   a row asks for it, and a tick after the last ends, `qd:unsub` is sent,
+//   or its `qd:sub` never is when it still waits in the lane.
 // - The rows asked for in one tick go out together: one `qd:sub` per
 //   service per microtask, carrying the revision held for each id, at most
 //   the server's `maxSubscribeIds` (500) ids each, through the connection's
@@ -239,14 +240,24 @@ function stopRetries(state: State): void {
   state.retries.clear();
 }
 
-/** Applies each id's answer of a batch, in request order. */
-function apply(state: State, batch: Batch, results: readonly unknown[]): void {
+/**
+ * Applies each id's answer of a batch, in request order. `ids` are those the
+ * batch named when it was sent, which `results` answers one by one: a row let
+ * go of while the batch waited in the lane is not among them.
+ */
+function apply(
+  state: State,
+  batch: Batch,
+  ids: readonly string[],
+  results: readonly unknown[],
+): void {
+  const byId = new Map(ids.map((id, position) => [id, results[position]]));
   const transient: (readonly [Row, QuickdrawError])[] = [];
-  batch.rows.forEach((row, position) => {
+  batch.rows.forEach((row) => {
     if (!stillHeld(state, row)) {
       return;
     }
-    const result = entityResultOf(results[position]);
+    const result = entityResultOf(byId.get(row.id));
     if (result.ok) {
       row.refusalAttempt = 0;
       row.retryGen += 1;
@@ -271,8 +282,8 @@ function apply(state: State, batch: Batch, results: readonly unknown[]): void {
 }
 
 function answered(state: State, batch: Batch, outcome: Outcome): void {
-  if (batch.epoch !== state.epoch || outcome.kind === "offline") {
-    // Dropped by `forget`, or sent again with every held row on the next connect.
+  if (batch.epoch !== state.epoch || outcome.kind === "offline" || outcome.kind === "left") {
+    // Dropped by `forget`, sent again with every held row on the next connect, or held no more.
     return;
   }
   if (outcome.kind === "retry") {
@@ -296,7 +307,8 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
       );
     }
   } else if (Array.isArray(outcome.reply.r)) {
-    apply(state, batch, outcome.reply.r as readonly unknown[]);
+    const { ids } = outcome.frame as { readonly ids: readonly string[] };
+    apply(state, batch, ids, outcome.reply.r as readonly unknown[]);
   } else {
     const error = malformed("qd:sub");
     refuse(state, batch, error);
@@ -333,11 +345,11 @@ function send(state: State, service: string, rows: readonly Row[]): void {
 
 function flush(state: State): void {
   state.scheduled = false;
-  const { socket } = state.host.connection;
+  const { socket, subscriptionLane } = state.host.connection;
   const { maxSubscribeIds } = limitsOf(state.host);
   for (const [service, ids] of state.leaving) {
-    for (const run of socket.connected ? chunks([...ids], maxSubscribeIds) : []) {
-      socket.emit(CLIENT_EVENTS.unsub, { s: service, ids: run });
+    for (const run of chunks([...ids], maxSubscribeIds)) {
+      subscriptionLane.leave(CLIENT_EVENTS.unsub, { s: service, ids: run });
     }
   }
   state.leaving.clear();
