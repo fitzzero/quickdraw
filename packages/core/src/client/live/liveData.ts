@@ -38,9 +38,17 @@ function liveHostOf(connection: QuickdrawConnection, queryClient: QueryClient): 
 function createLiveData(connection: QuickdrawConnection, queryClient: QueryClient): LiveData {
   // A live store on the same socket would unsubscribe these stores' rows and scopes (`owner.ts`).
   claimLive(connection, "queryClient");
-  const live = createStores(liveHostOf(connection, queryClient));
+  const overlays = storeOf(queryClient);
+  const live = createStores({ connection, cache: queryCacheOf(queryClient), overlays });
   listenToFrames(connection.socket, live);
   followConnection(connection, () => sessionOf(connection, queryClient), live);
+  connection.subscribe(() => {
+    if (connection.getState().status === "idle") {
+      overlays.stop();
+    } else {
+      overlays.start();
+    }
+  });
   return live;
 }
 

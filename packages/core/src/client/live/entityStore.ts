@@ -34,7 +34,7 @@
 
 import { CLIENT_EVENTS } from "../../contract/names";
 import { fromWire, type QuickdrawError } from "../../protocol/errors";
-import { isFinalSubscriptionRefusal, refusalRetryDelayMs } from "../backoff";
+import { isFinalSubscriptionRefusal, refusalRetryDelayMs, retryAfterOf } from "../backoff";
 import { entityKey } from "../keys";
 import {
   EMPTY_ENTITY,
@@ -201,28 +201,33 @@ function retryRows(state: State, rows: readonly Row[], epoch: number, delayMs: n
   state.retries.add(timer);
 }
 
-/** Schedules non-final refusal retries for held `rows`, coalescing rows at the same backoff attempt. */
+/** Schedules non-final refusal retries for held `entries`, coalescing rows at the same backoff attempt and retry hint. */
 function scheduleRefusalRetries(
   state: State,
-  rows: readonly Row[],
+  entries: readonly (readonly [Row, QuickdrawError])[],
   epoch: number,
-  error: QuickdrawError,
 ): void {
-  const groups = new Map<number, Row[]>();
-  for (const row of rows) {
+  const groups = new Map<
+    string,
+    { readonly rows: Row[]; readonly attempt: number; readonly error: QuickdrawError }
+  >();
+  for (const [row, error] of entries) {
     if (stillHeld(state, row)) {
       const attempt = row.refusalAttempt;
       row.refusalAttempt += 1;
-      const group = groups.get(attempt);
+      const hint = retryAfterOf(error);
+      const validHint = hint !== undefined && Number.isFinite(hint) && hint > 0 ? hint : "";
+      const key = `${String(attempt)}\u0000${String(validHint)}`;
+      const group = groups.get(key);
       if (group === undefined) {
-        groups.set(attempt, [row]);
+        groups.set(key, { rows: [row], attempt, error });
       } else {
-        group.push(row);
+        group.rows.push(row);
       }
     }
   }
-  for (const [attempt, group] of groups) {
-    retryRows(state, group, epoch, refusalRetryDelayMs(attempt, error));
+  for (const { rows, attempt, error } of groups.values()) {
+    retryRows(state, rows, epoch, refusalRetryDelayMs(attempt, error));
   }
 }
 
@@ -236,6 +241,7 @@ function stopRetries(state: State): void {
 
 /** Applies each id's answer of a batch, in request order. */
 function apply(state: State, batch: Batch, results: readonly unknown[]): void {
+  const transient: (readonly [Row, QuickdrawError])[] = [];
   batch.rows.forEach((row, position) => {
     if (!stillHeld(state, row)) {
       return;
@@ -243,6 +249,7 @@ function apply(state: State, batch: Batch, results: readonly unknown[]): void {
     const result = entityResultOf(results[position]);
     if (result.ok) {
       row.refusalAttempt = 0;
+      row.retryGen += 1;
       // A reply: it ends an optimistic layer only when the batch was sent after the call's reply.
       state.host.overlays.observe(row.service, row.id, result.rev, batch.readAt);
     }
@@ -252,11 +259,15 @@ function apply(state: State, batch: Batch, results: readonly unknown[]): void {
       const error = fromWire(result.e);
       if (isFinalSubscriptionRefusal(error.code)) {
         row.refusalAttempt = 0;
+        row.retryGen += 1;
       } else {
-        scheduleRefusalRetries(state, [row], batch.epoch, error);
+        transient.push([row, error]);
       }
     }
   });
+  if (transient.length > 0) {
+    scheduleRefusalRetries(state, transient, batch.epoch);
+  }
 }
 
 function answered(state: State, batch: Batch, outcome: Outcome): void {
@@ -274,17 +285,26 @@ function answered(state: State, batch: Batch, outcome: Outcome): void {
       for (const row of batch.rows) {
         if (stillHeld(state, row)) {
           row.refusalAttempt = 0;
+          row.retryGen += 1;
         }
       }
     } else {
-      scheduleRefusalRetries(state, batch.rows, batch.epoch, outcome.error);
+      scheduleRefusalRetries(
+        state,
+        batch.rows.map((row) => [row, outcome.error] as const),
+        batch.epoch,
+      );
     }
   } else if (Array.isArray(outcome.reply.r)) {
     apply(state, batch, outcome.reply.r as readonly unknown[]);
   } else {
     const error = malformed("qd:sub");
     refuse(state, batch, error);
-    scheduleRefusalRetries(state, batch.rows, batch.epoch, error);
+    scheduleRefusalRetries(
+      state,
+      batch.rows.map((row) => [row, error] as const),
+      batch.epoch,
+    );
   }
   for (const row of batch.rows) {
     row.waits.answered(batch.turn);
@@ -343,11 +363,14 @@ function receive(state: State, frame: unknown): void {
   if (row === undefined) {
     return;
   }
-  row.refusalAttempt = 0;
-  row.retryGen += 1;
   state.host.overlays.observe(row.service, row.id, frame.rev);
   const before = entryOf(state, row.service, row.id);
-  commit(state, row, before, applyEntityFrame(before, frame));
+  const change = applyEntityFrame(before, frame);
+  if (change.entry !== before) {
+    row.refusalAttempt = 0;
+    row.retryGen += 1;
+  }
+  commit(state, row, before, change);
 }
 
 /** Creates the live entities of `host`. */

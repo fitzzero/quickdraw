@@ -94,7 +94,7 @@ export function applyEntityFrame<Row>(
   if (entry.data === undefined) {
     return { entry, request: true };
   }
-  return changed({ ...entry, data: merged(entry.data, frame.d), rev: frame.rev });
+  return changed({ ...entry, data: merged(entry.data, frame.d), rev: frame.rev, error: null });
 }
 
 /**

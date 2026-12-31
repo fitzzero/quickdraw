@@ -192,6 +192,8 @@ function setState(feeds: Feeds, feed: Feed, state: StreamState): void {
 
 /** The subscribe was answered: the seed, then what arrived meanwhile. */
 function answered(feeds: Feeds, feed: Feed, reply: Readonly<Record<string, unknown>>): void {
+  clearTimeout(feed.retry);
+  feed.retry = undefined;
   feed.refusalAttempt = 0;
   const seed = Array.isArray(reply.seed) ? (reply.seed as readonly unknown[]) : [];
   const items = latest([...seed, ...(feed.pending ?? [])], capOf(feed));
@@ -218,6 +220,8 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
   const { s: service, stream } = feed.frame;
   const scope = feed.frame.scope ?? "";
   const refused = (error: QuickdrawError): void => {
+    clearTimeout(feed.retry);
+    feed.retry = undefined;
     feed.pending = undefined;
     setState(feeds, feed, Object.freeze({ items: [], isLoading: false, error }));
   };
@@ -289,6 +293,9 @@ function subscribeHost(feeds: Feeds, feed: Feed): void {
     },
     lost: () => {
       if (current()) {
+        clearTimeout(feed.retry);
+        feed.retry = undefined;
+        feed.refusalAttempt = 0;
         feed.pending = [];
       }
     },

@@ -650,6 +650,28 @@ describe.each(CACHES)("over $name", (kind) => {
       expect(disposed.overlays.view("chatService").added("byChat", SCOPE)).toEqual([]);
       expect(disposed.fake.sent("qd:col:sub")).toHaveLength(2);
       expect(vi.getTimerCount()).toBe(0);
+
+      // Closing the connection while a scope retries with a finished addition leaves zero timers.
+      const closed = setup();
+      closed.live.collections.subscribe(target, SCOPE);
+      closed.fake.answer("qd:col:sub", 0, snapshot([row("a", 1)], { rev: 100 }));
+      closed.fake.disconnect();
+      closed.fake.reconnect();
+      closed.fake.answer("qd:col:sub", 1, {
+        ok: false,
+        e: { code: "INTERNAL", message: "Internal error" },
+      });
+      await mutateOptimistically(
+        closed.overlays,
+        { service: "chatService", entityOutput: false },
+        (_input, cache) => {
+          cache.addItem("byChat", SCOPE, { id: "new-2", v: 3 });
+        },
+        {},
+        () => Promise.resolve({ id: "new-2", v: 3 }),
+      );
+      closed.fake.close();
+      expect(vi.getTimerCount()).toBe(0);
     });
 
     it("keeps a finished optimistic addition alive past 10 s while the scope retries transiently, then settles it", async () => {

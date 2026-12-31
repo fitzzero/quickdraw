@@ -44,9 +44,15 @@ describe("entity frames", () => {
     expect(late.entry).toBe(entry);
   });
 
-  it("merges a newer p into the row, ignores an older one, and asks for a row it does not hold", () => {
-    const { entry } = applyEntityFrame(held(task("A"), 100), frame("p", 200, { title: "B" }));
+  it("merges a newer p into the row, clears a transient error, ignores an older one, and asks for a row it does not hold", () => {
+    const failed = applyEntityResult(
+      held(task("A"), 100),
+      { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+      1,
+    ).entry;
+    const { entry } = applyEntityFrame(failed, frame("p", 200, { title: "B" }));
     expect(entry.data).toEqual(task("B"));
+    expect(entry.error).toBeNull();
     expect(applyEntityFrame(entry, frame("p", 150, { status: "done" })).entry).toBe(entry);
     const missing = applyEntityFrame<Task>(undefined, frame("p", 300, { title: "C" }));
     expect(missing).toEqual({ entry: EMPTY_ENTITY, request: true });

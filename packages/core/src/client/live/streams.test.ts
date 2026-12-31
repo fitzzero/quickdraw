@@ -135,6 +135,16 @@ describe.each(CACHES)("over $name", (kind) => {
       });
       vi.advanceTimersByTime(60_000);
       expect(heard).toHaveLength(3);
+
+      // A seed or final refusal arriving before a pending retry fires cancels the retry timer.
+      send([8, "gameService", "world", "w1", { code: "INTERNAL", message: "Busy" }]);
+      send([6, "gameService", "world", "w1", [{ tick: 3 }], true]);
+      vi.advanceTimersByTime(5_000);
+      expect(heard).toHaveLength(3);
+      send([8, "gameService", "world", "w1", { code: "INTERNAL", message: "Busy" }]);
+      send([8, "gameService", "world", "w1", { code: "FORBIDDEN", message: "No" }]);
+      vi.advanceTimersByTime(5_000);
+      expect(heard).toHaveLength(3);
       release();
     });
   });

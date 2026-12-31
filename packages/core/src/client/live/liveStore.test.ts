@@ -791,5 +791,76 @@ describe("what the holdings show", () => {
       scope.release();
       await vi.advanceTimersByTimeAsync(1);
     });
+
+    it("coalesces per-id transient refusals into one retry batch and cancels retries on fresh frames or newer settlements", async () => {
+      vi.useFakeTimers();
+      let calls = 0;
+      vi.spyOn(Math, "random").mockImplementation(() => {
+        calls += 1;
+        return calls % 2 === 0 ? 0.1 : 0.9;
+      });
+      const { fake, live } = setup();
+      const m1 = holdEntity(live, { contract: chat, id: "m1" }, () => undefined);
+      const m2 = holdEntity(live, { contract: chat, id: "m2" }, () => undefined);
+      await flush();
+      fake.answer("qd:sub", 0, {
+        ok: true,
+        r: [
+          { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+          { ok: false, e: { code: "INTERNAL", message: "Busy" } },
+        ],
+      });
+      // Both rows share one coalesced timer and flush in a single qd:sub batch.
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1_200);
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(2);
+      expect(fake.sent("qd:sub")[1]?.frame).toEqual({
+        s: "chatService",
+        ids: ["m1", "m2"],
+      });
+      fake.answer("qd:sub", 1, {
+        ok: true,
+        r: [
+          { ok: true, rev: 100, d: message("m1", 1) },
+          { ok: true, rev: 100, d: message("m2", 2) },
+        ],
+      });
+      await flush();
+
+      // A stale frame must not cancel an active retry, while a newer patch clears the error and cancels it.
+      void m1.refresh();
+      await flush();
+      fake.answer("qd:sub", 2, { ok: false, e: { code: "INTERNAL", message: "Busy" } });
+      await flush();
+      expect(m1.current().error?.code).toBe("INTERNAL");
+      fake.deliver("qd:e", { t: "p", s: "chatService", id: "m1", rev: 50, d: { body: "old" } });
+      await flush();
+      expect(m1.current().error?.code).toBe("INTERNAL");
+      fake.deliver("qd:e", { t: "p", s: "chatService", id: "m1", rev: 200, d: { body: "fresh" } });
+      await flush();
+      expect(m1.current()).toMatchObject({ data: { body: "fresh" }, error: null });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.sent("qd:sub")).toHaveLength(3);
+
+      // An overlapping newer settlement (ok or final refusal) cancels a retry armed by an earlier batch.
+      void m2.refresh();
+      await flush();
+      void m2.refresh();
+      await flush();
+      expect(fake.sent("qd:sub")).toHaveLength(5);
+      fake.answer("qd:sub", 3, { ok: false, e: { code: "INTERNAL", message: "Busy" } });
+      fake.answer("qd:sub", 4, {
+        ok: true,
+        r: [{ ok: false, e: { code: "FORBIDDEN", message: "No" } }],
+      });
+      await flush();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(fake.sent("qd:sub")).toHaveLength(5);
+
+      m1.release();
+      m2.release();
+      await vi.advanceTimersByTimeAsync(1);
+    });
   });
 });
