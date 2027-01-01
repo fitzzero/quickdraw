@@ -12,7 +12,7 @@ import {
   SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { isOfCore, laterOn, laterSet } from "./changes";
+import { isOfCore, isReassigned, laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
   anyOf,
@@ -163,25 +163,36 @@ function partOf(
     : undefined;
 }
 
-/** The kinds of what `valueOf` gives that can hold `undefined`. A name that is left there is `undefined` itself. */
+/** The kinds of what `valueOf` gives that hold something the code doesn't show. */
 const UNSHOWN: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.Identifier,
-  SyntaxKind.VoidExpression,
   SyntaxKind.ElementAccessExpression,
   SyntaxKind.AwaitExpression,
   SyntaxKind.GetAccessor,
 ]);
 
+/** Whether something can hold `undefined`: `unseen` when only its value isn't shown, as with `env.NAME`. */
+type Emptiness = "no" | "unseen" | "yes";
+
+/** What `option` says about itself. */
+function emptinessOf(option: Option): Emptiness {
+  if (option.state !== "there") {
+    return option.state === "hidden" ? "unseen" : "yes";
+  }
+  return isWhole(option) ? "no" : isSet(option) && option.isUnseen === true ? "unseen" : "yes";
+}
+
 /**
  * Whether `node` can hold `undefined` as far as the code shows: `isSet ? name : undefined`, a
  * function that gives this, and anything that the code doesn't show, `env.NAME` for example.
  */
-function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): boolean {
-  const any = (nodes: readonly (Node | undefined)[]): boolean =>
-    nodes.some((it) => canBeNothing(app, it, depth - 1));
+function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): Emptiness {
+  const any = (nodes: readonly (Node | undefined)[]): Emptiness => {
+    const all = nodes.map((it) => canBeNothing(app, it, depth - 1));
+    return all.includes("yes") ? "yes" : all.includes("unseen") ? "unseen" : "no";
+  };
   const part = partOf(app, node, undefined, depth);
   if (part !== undefined) {
-    return !isWhole(part);
+    return emptinessOf(part);
   }
   const value = valueOf(app, node, depth);
   if (Node.isConditionalExpression(value)) {
@@ -189,18 +200,26 @@ function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): b
   }
   if (Node.isBinaryExpression(value)) {
     const operator = value.getOperatorToken().getText();
-    return operator === "&&" || (/^(?:\|\||\?\?)$/u.test(operator) && any([value.getRight()]));
+    const isChoice = /^(?:\|\||\?\?)$/u.test(operator);
+    return operator === "&&" ? "yes" : isChoice ? any([value.getRight()]) : "no";
   }
   if (Node.isCallExpression(value)) {
     const callee = value.getExpression();
     const fn = valueOf(app, callee, depth);
-    return isFunction(fn) ? any([onlyReturnOf(fn)]) : !isOfCore(app, callee);
+    return isFunction(fn) ? any([onlyReturnOf(fn)]) : isOfCore(app, callee) ? "no" : "unseen";
   }
-  return value === undefined || UNSHOWN.has(value.getKind());
+  // A name that is left there is `undefined` itself.
+  if (Node.isIdentifier(value) || Node.isVoidExpression(value)) {
+    return "yes";
+  }
+  return value === undefined || UNSHOWN.has(value.getKind()) ? "unseen" : "no";
 }
 
 /** The parameter that `node` hands on, whole or a part of it: `options`, `options.reads`, or a `const` that holds one. */
-function parameterOf(node: Node | undefined, depth = DEPTH): ParameterDeclaration | undefined {
+export function parameterOf(
+  node: Node | undefined,
+  depth = DEPTH,
+): ParameterDeclaration | undefined {
   const value = plain(node);
   if (depth <= 0) {
     return undefined;
@@ -239,9 +258,13 @@ function handedOn(
   if (node === undefined || (Node.isIdentifier(value) && value.getText() === "undefined")) {
     return MISSING;
   }
-  const held = given(app, node, from, depth);
-  const isEmptied = held === undefined && canBeNothing(app, node, depth);
-  return held ?? { state: "there", node, value: node, from, isEmptied };
+  // In a function, a part of an object of its own can hold what this call gives:
+  // `all.name`, with `const all = { ...defaults, ...options }`.
+  const part = from === undefined ? undefined : partOf(app, node, from, depth);
+  const held = given(app, node, from, depth) ?? (part?.state === "hidden" ? undefined : part);
+  const emptiness = held === undefined ? canBeNothing(app, node, depth) : "no";
+  const [isEmptied, isUnseen] = [emptiness !== "no", emptiness === "unseen"];
+  return held ?? { state: "there", node, value: node, from, isEmptied, isUnseen };
 }
 
 /** What a variable, a parameter or a part of a pattern holds: what it's given, or its default. */
@@ -256,6 +279,9 @@ function heldBy(
   }
   if (Node.isVariableDeclaration(holder)) {
     return handedOn(app, holder.getInitializer(), from, depth - 1);
+  }
+  if (isReassigned(app, holder)) {
+    return { ...hidden(holder), isSetLater: true };
   }
   let own: Option = hidden(holder);
   let entry = from;
@@ -279,7 +305,13 @@ function heldBy(
     Node.isBindingElement(holder) || Node.isParameterDeclaration(holder)
       ? holder.getInitializer()
       : undefined;
-  return own.state === "missing" ? handedOn(app, preset, entry, depth - 1) : own;
+  if (own.state === "missing") {
+    return handedOn(app, preset, entry, depth - 1);
+  }
+  // Where the call leaves it out, the default counts, which is another value.
+  return own.state === "there" && preset !== undefined && !isWhole(own)
+    ? { ...own, isVarying: true }
+    : own;
 }
 
 /**
@@ -341,7 +373,13 @@ function setBy(
     ? handedOn(app, value, from, depth)
     : { state: "there" as const, node: property, value, from };
   return set.state === "there"
-    ? { ...set, node: property, isPartly: false, isEmptied: !isWhole(set) }
+    ? {
+        ...set,
+        node: property,
+        isPartly: false,
+        isEmptied: !isWhole(set),
+        isUnseen: emptinessOf(set) === "unseen",
+      }
     : set.state === "missing"
       ? UNDEFINED
       : set;
@@ -559,7 +597,7 @@ export function within(app: UpgradeApp, outer: Option, name: string, depth = DEP
   const option = optionOf(app, outer.value, name, outer.from, depth);
   // Another side of a condition can have another object there, which isn't looked at.
   const isOther = outer.isVarying === true;
-  if (option.state === "missing" && isOther && outer.isIndirect === true) {
+  if (option.state === "missing" && isOther) {
     return hidden(outer.node);
   }
   return option.state === "there"

@@ -29,6 +29,8 @@ export interface There extends Setting {
   readonly isPartly?: boolean;
   /** Whether its value may be `undefined`, which takes away what was set before. */
   readonly isEmptied?: boolean;
+  /** Whether that's only because the code doesn't show the value: `env.NAME`. */
+  readonly isUnseen?: boolean;
   /** Whether another side has another value for it, which isn't in `value`. */
   readonly isVarying?: boolean;
   /** Whether what comes after it, or another side, has a value for it that the code sets later. */
@@ -62,18 +64,13 @@ export function hidden(...by: readonly Node[]): Hidden {
 }
 
 /**
- * The option for a note that looks at its value: hidden when another side of a condition has
- * another one and a function leads there. In the call itself, or in a `const`, the first
- * counts, unless a later change hides the other one.
+ * The option for a note that looks at its value: hidden when another side of a condition, or
+ * a later change, has another one, wherever that is written.
  */
 export function withOneValue(option: Option): Option {
-  if (option.state !== "there") {
-    return option;
-  }
-  const { isIndirect, isReplaced, isVarying } = option;
-  return isReplaced === true || (isVarying === true && isIndirect === true)
-    ? hidden(option.node)
-    : option;
+  const isOther =
+    option.state === "there" && (option.isReplaced === true || option.isVarying === true);
+  return isOther ? hidden(option.node) : option;
 }
 
 /** What an option is set to, `undefined` when it isn't there, or when that's one of several values. */
@@ -100,12 +97,15 @@ export function isWhole(option: Option): boolean {
 
 /**
  * The option for a note that asks whether it's missing: hidden when a condition can leave it
- * out. With a condition in the call itself, or in a `const`, it counts as there.
+ * out. What the call itself sets it to counts as a value, also when the code doesn't show that
+ * one: whoever wrote `keyPrefix: env.NAME` there knows of the option.
  */
 export function onEveryPath(option: Option): Option {
-  return option.state === "there" && option.isIndirect === true && !isWhole(option)
-    ? hidden(option.node)
-    : option;
+  if (option.state !== "there" || isWhole(option)) {
+    return option;
+  }
+  const isWritten = isSet(option) && option.isUnseen === true && option.isIndirect !== true;
+  return isWritten ? option : hidden(option.node);
 }
 
 /**
@@ -121,15 +121,28 @@ export function oneOf(options: readonly Option[], isPartly: boolean): Option {
     options.some(
       (it) => it === UNDEFINED || it === PARTLY_UNDEFINED || (it.state === "there" && it.isEmptied),
     );
+  const isUnseen =
+    isEmptied &&
+    !isSetLater &&
+    options.every(
+      (it) =>
+        it !== UNDEFINED &&
+        it !== PARTLY_UNDEFINED &&
+        (it.state !== "there" || it.isEmptied !== true || it.isUnseen === true),
+    );
   const first = there.find((it) => it.isIndirect !== true) ?? there[0];
   if (first === undefined) {
     const missing = isEmptied ? PARTLY_UNDEFINED : MISSING;
     const isHidden = by.length > 0;
     return isHidden ? { ...hidden(...by), isSetLater } : isPartly ? missing : UNDEFINED;
   }
-  const isVarying = there.length > 1 || first.isVarying === true;
+  // The same text in the same function is the same value.
+  const isSame = there.every(
+    (it) => it.from === first.from && it.value?.getText() === first.value?.getText(),
+  );
+  const isVarying = !isSame || there.some((it) => it.isVarying === true);
   const isReplaced = isSetLater || first.isReplaced === true;
-  return { ...first, isPartly, isEmptied, isVarying, isReplaced };
+  return { ...first, isPartly, isEmptied, isUnseen, isVarying, isReplaced };
 }
 
 /** The option when any of several objects has it, and hidden when one of them may. */

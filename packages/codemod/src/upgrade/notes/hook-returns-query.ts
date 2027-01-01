@@ -9,10 +9,10 @@ import {
   coreName,
   filesWith,
   isSetBy,
+  openFor,
   packageOf,
   propertiesCalled,
   serverCalls,
-  unseen,
 } from "../code/quickdraw";
 import {
   isFunction,
@@ -22,6 +22,7 @@ import {
   resultOf,
   returnedBy,
   valueOf,
+  withOneValue,
   writtenValue,
 } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
@@ -145,9 +146,12 @@ export const hookReturnsQuery: UpgradeNote = {
             )
           : [],
       ),
-      ...(hooks.some(({ option }) => option.state === "hidden")
-        ? [app.at(call, unseen("onCall"))]
-        : []),
+      ...hooks
+        .filter(({ option }) => withOneValue(option).state === "hidden")
+        .slice(0, 1)
+        .map(({ name, option }) =>
+          app.at(call, openFor(option, option.state === "there" ? name : "onCall")),
+        ),
     ]);
     const options = servers.flatMap(({ hooks }) => hooks.map(({ option }) => option));
     const others = elsewhere(app, options).filter(

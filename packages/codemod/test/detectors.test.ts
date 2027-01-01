@@ -39,6 +39,12 @@ const API = "apps/api/src/app.ts";
 const SHARED = "packages/shared/src/index.ts";
 const WEB = "apps/web/src/page.tsx";
 
+/** The start of a file whose `qd` is surely quickdraw's, for what a note does only then. */
+const QD = `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+import { createTestApp } from "@fitzzero/quickdraw-core/testing";
+const qd = initQuickdraw();
+`;
+
 describe("every note", () => {
   /** Looks at `files` with each of them. One that throws stops the whole upgrade. */
   const look = (files: Files): string[] => {
@@ -124,7 +130,7 @@ custom({ ...base, levelsFor }); // here
 import { shared } from "@acme/shared";
 export const policy = (options: Options) => resolver(options); // here: look inside
 export const spread = resolver({ levelsFor, ...shared }); // here: built outside of the call
-export const either = resolver(isStrict ? { levelsFor } : { levelsFor, reads: "none" });
+export const either = resolver(isStrict ? { levelsFor } : { levelsFor, reads: "none" }); // here: a condition decides about \`reads\`
 let later = { levelsFor };
 export const changing = resolver(later); // here: look inside
 // Written out beside the spread, so it's there whatever that holds
@@ -709,10 +715,6 @@ const withDefault = (url, keyPrefix = "app") => ({ url, keyPrefix });`;
         "optionsOf()",
       ],
       [
-        "const all = { url };\nconst optionsOf = () => ({ url, keyPrefix: all.keyPrefix });",
-        "optionsOf()",
-      ],
-      [
         `const optionsOf = () => ({ ...${full}, ...(isProd ? { keyPrefix: undefined } : {}) });`,
         "optionsOf()",
       ],
@@ -793,23 +795,137 @@ const all = () => ({ ...config(), port });`,
         "optionsOf()",
       ],
       [`const optionsOf = (given) => ({ ...${full}, ...given });`, `optionsOf({ ${some} })`],
-      // A condition in the call itself, or in a `const`
-      ["", `isProd ? ${full} : ${bare}`],
-      ["", `{ url, ${some} }`],
-      ["", '{ url, keyPrefix: isProd ? "app" : undefined }'],
+      // Written in the call itself, or in a `const`, by somebody who knows of the option
+      ["", "{ url, keyPrefix: env.NAME }"],
+      ["", "{ url, keyPrefix: env.NAME ?? env.OTHER }"],
+      ["", "{ url, keyPrefix: nameOf(env) }"],
       ["const options = { url, keyPrefix: env.NAME };", "options"],
-      [`const options = isProd ? ${full} : ${bare};`, "options"],
-      [`const config = isProd ? { redis: ${full} } : { redis: ${bare} };`, "config.redis"],
-      [`const good = () => (${full});`, `isProd ? ${full} : isOpen ? good() : ${bare}`],
+      ["const options = { url, keyPrefix: env.NAME };", "{ ...options }"],
+      ["const config = { redis: { url, keyPrefix: env.NAME } };", "config.redis"],
     ] as const) {
       expectPlaces(redisKeyPrefix, redis(helper, use));
     }
-    const other = `const config = isProd ? { redis: ${bare} } : { redis: ${full} };`;
-    expectPlaces(redisKeyPrefix, redis(other, "config.redis", SURE));
+    // The object that the function takes it from is shown, and has none
+    const without =
+      "const all = { url };\nconst optionsOf = () => ({ url, keyPrefix: all.keyPrefix });";
+    expectPlaces(redisKeyPrefix, redis(without, "optionsOf()", SURE));
     expectPlaces(redisKeyPrefix, {
       [API]: redis('import * as config from "./config";', "config.redis"),
       "apps/api/src/config.ts": `export const redis = ${full};\n`,
     });
+  });
+
+  it("may be missing for a condition in the call itself, or in a `const`, too", () => {
+    const [bare, full] = ["{ url }", '{ url, keyPrefix: "app" }'];
+    const some = '...(isProd ? { keyPrefix: "app" } : {})';
+    const DECIDES = " // here: a condition decides about `keyPrefix`";
+    for (const [helper, use, mark] of [
+      ["", `isProd ? ${full} : ${bare}`, DECIDES],
+      ["", `isProd ? ${bare} : ${full}`, DECIDES],
+      ["", `{ url, ${some} }`, DECIDES],
+      ["", '{ url, ...(isProd && { keyPrefix: "app" }) }', DECIDES],
+      ["", '{ url, keyPrefix: isProd ? "app" : undefined }', DECIDES],
+      ["", '{ url, keyPrefix: isProd && "app" }', DECIDES],
+      ["", "{ url, keyPrefix: isProd ? env.NAME : undefined }", DECIDES],
+      ["", "{ url, keyPrefix: env.NAME || undefined }", DECIDES],
+      ["", `{ ...${full}, ...(isProd ? { keyPrefix: undefined } : {}) }`, DECIDES],
+      [`const options = isProd ? ${full} : ${bare};`, "options", DECIDES],
+      [`const options = { url, ${some} };`, "{ ...options }", DECIDES],
+      [
+        'const name = isProd ? "app" : undefined;\nconst options = { url, keyPrefix: name };',
+        "options",
+        DECIDES,
+      ],
+      [`const good = () => (${full});`, `isProd ? ${full} : isOpen ? good() : ${bare}`, DECIDES],
+      [`const config = isProd ? { redis: ${full} } : { redis: ${bare} };`, "config.redis", DECIDES],
+      [`const config = isProd ? { redis: ${bare} } : { redis: ${full} };`, "config.redis", HIDDEN],
+      ["", `isProd ? ${full} : ${full}`, ""],
+      ["", `isProd ? ${full} : { url, keyPrefix: "other" }`, ""],
+      ["", '{ url, keyPrefix: isProd ? "a" : "b" }', ""],
+      ["", `{ ${some}, url, keyPrefix: "app" }`, ""],
+      ["", `isProd ? ${bare} : { url, keyPrefix: undefined }`, SURE],
+    ] as const) {
+      expectPlaces(redisKeyPrefix, redis(helper, use, mark));
+    }
+  });
+
+  it("can have another value than the first one that stands there", () => {
+    const query = "(record) => db.call.create({ data: record })";
+    const quiet = "(record) => { log(record); }";
+    const head = `const toDatabase = ${query};
+const quiet = ${quiet};
+`;
+    const LOOK = " // here: `onCall`";
+    for (const [helper, use] of [
+      // A parameter's default, where the call can leave it out
+      [
+        "const options = ({ onCall = toDatabase } = {}) => ({ services, db, onCall });",
+        "options(isTest ? { onCall: quiet } : {})",
+      ],
+      [
+        "const options = ({ onCall = toDatabase } = {}) => ({ services, db, onCall });",
+        "options({ onCall: isTest ? quiet : undefined })",
+      ],
+      [
+        "const options = (given = toDatabase) => ({ services, db, onCall: given });",
+        "options(isTest ? quiet : undefined)",
+      ],
+      [
+        "const options = ({ hooks: { given = toDatabase } = {} }) => ({ services, db, onCall: given });",
+        "options({ hooks: isTest ? { given: quiet } : {} })",
+      ],
+      // A parameter that the function gives another value
+      [
+        "function options(given) { given = toDatabase; return { services, db, onCall: given }; }",
+        "options(quiet)",
+      ],
+      [
+        "function options({ given }) { if (isLive) { given = toDatabase; } return { services, db, onCall: given }; }",
+        "options({ given: quiet })",
+      ],
+      [
+        "function options({ given }) { given ??= toDatabase; return { services, db, onCall: given }; }",
+        "options({ given: quiet })",
+      ],
+      // Another one on each side of a condition in the call itself
+      ["", "{ services, db, ...(isTest ? { onCall: quiet } : { onCall: toDatabase }) }"],
+      ["const all = isTest ? { given: quiet } : { given: toDatabase };", "{ onCall: all.given }"],
+    ] as const) {
+      const code = `${head}${helper}\nqd.createServer(${use});${LOOK}\n`;
+      const found = hookReturnsQuery.detect(noteApp(code));
+      expect(found.map(({ line }) => line)).toContain(4);
+    }
+    // Defaults and options in one object: which of the two it is depends on what this call gives
+    for (const [body, given, mark] of [
+      ["const all = { ...defaults, ...given };", "{ onCall: toDatabase }", "// here"],
+      ["const { onCall } = { ...defaults, ...given }; const all = { onCall };", "{}", ""],
+      ["const all = { ...defaults, ...given };", "{}", ""],
+      ["const all = { ...defaults, ...given };", "{ onCall: quiet }", ""],
+    ] as const) {
+      expectPlaces(
+        hookReturnsQuery,
+        `const toDatabase = (record) => db.call.create({ data: record }); ${mark}
+const quiet = ${quiet};
+const defaults = { onCall: quiet };
+function options(given) { ${body} return { services, db, onCall: all.onCall }; }
+qd.createServer(options(${given}));
+`,
+      );
+    }
+    // One value, however it gets there
+    for (const use of [
+      "options()",
+      "options({ onCall: quiet })",
+      "options({ onCall: undefined })",
+    ]) {
+      expectPlaces(
+        hookReturnsQuery,
+        `const quiet = ${quiet};
+const options = ({ onCall = quiet } = {}) => ({ services, db, onCall });
+qd.createServer(${use});
+`,
+      );
+    }
   });
 
   it("is answered soon when functions lead to many others", () => {
@@ -943,7 +1059,10 @@ const optionsOf = ({ url, keyPrefix }) => ({ url, keyPrefix });`;
       ["{ ...defaults, ...optionsOf({ url }) }", SURE],
       ['{ ...defaults, ...optionsOf({ url, keyPrefix: "b" }) }', ""],
       ["{ ...optionsOf({ url }), ...defaults }", ""],
-      ["{ ...defaults, ...(isProd ? { keyPrefix: undefined } : {}) }", ""],
+      [
+        "{ ...defaults, ...(isProd ? { keyPrefix: undefined } : {}) }",
+        " // here: a condition decides",
+      ],
       ["{ ...defaults, ...{ url } }", ""],
       ["{ keyPrefix: undefined, ...shared }", HIDDEN],
       ["{ ...{ keyPrefix: undefined }, ...shared }", HIDDEN],
@@ -1852,8 +1971,14 @@ qd.defineService(messageContract, { methods: { post: { access: ${other}, handler
       `post: { access: { scope: "Read", id: "id", ...either({ of: messageContract }, { of: chatContract }) }, handler }, // here: ${unclear}`,
       `post: { access: { scope: "Read", of: messageContract, ...either({ id: "id" }, { id: "replyTo" }) }, handler }, // here: ${unclear}`,
       `...crud.handlers(messageContract, either({ access: { get: ${own} } }, { access: { get: ${other} } })), // here: the code doesn't show it`,
-      // In the call itself the first one counts
-      `post: { access: ${other}, ...(isOpen ? { rowless: true } : { rowless: false }), handler },`,
+      // In the call itself too
+      `post: { access: ${other}, ...(isOpen ? { rowless: true } : { rowless: false }), handler }, // here: ${unless}`,
+      `post: { ...(isOpen ? { access: ${own} } : { access: ${other} }), handler }, // here: the code doesn't show it`,
+      `...crud.handlers(messageContract, { access: isOpen ? { get: ${own} } : { get: ${other} } }), // here: the code doesn't show it`,
+      `...crud.handlers(messageContract, { access: { get: ${own}, ...(isOpen ? { get: ${other} } : {}) } }), // here: the code doesn't show it`,
+      // A kit's whole \`access\` in two versions
+      `...crud.handlers(messageContract, { access: either({ get: ${own} }, { get: ${other} }) }), // here: the code doesn't show it`,
+      `post: { ...(isOpen ? { access: ${own}, ttlMs: 1 } : { access: ${own} }), handler },`,
     ]) {
       expectPlaces(rowlessMethods, service(methods, { before }));
     }
@@ -2405,6 +2530,31 @@ export const define = (definition: Definition) => qd.defineService(messageContra
 export const any = (contract: Contract) => qd.defineService(contract, { access, ...extra }); // here: doesn't show which methods of \`contract\` are here
 `,
     });
+  });
+
+  it("asks for what the caller of a function can put in a shown method's place", () => {
+    const define = (methods: string): Files => ({
+      ...(service("") as Record<string, string>),
+      [API]: `import { crud } from "@fitzzero/quickdraw-core/server";
+import { messageContract } from "@project/shared";
+const handlers = crud.handlers(messageContract, { access: { get: { entry: "Read" } } });
+const post = { access: { entry: "Read" }, handler };
+export const define = (methods, options) => qd.defineService(messageContract, { access: policy, methods: { ${methods} } });
+`,
+    });
+    for (const [methods, names] of [
+      ["...handlers, post, ...methods", "`post`, `get` of"],
+      ["...handlers, post, ...options.methods", "`post`, `get` of"],
+      ["...handlers, post, ...(methods ?? {})", "`post`, `get` of"],
+      ["...handlers, ...methods, post", "`get` of"],
+      ["post, ...methods, ...handlers", "`post` of"],
+    ] as const) {
+      const files = define(methods);
+      const found = rowlessMethods.detect(noteApp(files));
+      expect(found.map(({ detail }) => detail)).toEqual([expect.stringContaining(names)]);
+    }
+    expectPlaces(rowlessMethods, define("...methods, ...handlers, post"));
+    expectPlaces(rowlessMethods, define("...handlers, post, ...{ get: handlers.get }"));
   });
 
   it("finds a method in a file of its own, once, whatever services take it", () => {
@@ -3102,7 +3252,7 @@ qd.createServer({ services, socket: { cors } });
 
   it("takes it out where the code shows the server, and `socket` with it when that is empty then", () => {
     const code = `import { Server } from "socket.io";
-qd.createServer({
+${QD}qd.createServer({
   services,
   socket: { connectionStateRecovery: { maxDisconnectionDuration: 120_000 } },
 });
@@ -3114,7 +3264,7 @@ new Server(http, { connectionStateRecovery: {} });
     expect(text).toContain("socket: { pingInterval: 25_000 }");
     expect(text).toContain("new Server(http, { connectionStateRecovery: {} });");
     // Out of a `const` too, when only quickdraw's calls name it
-    const held = `const socket = { cors, connectionStateRecovery: {} };
+    const held = `${QD}const socket = { cors, connectionStateRecovery: {} };
 qd.createServer({ services, socket });
 createTestApp({ services, socket });
 `;
@@ -3123,7 +3273,7 @@ createTestApp({ services, socket });
     );
     const files = {
       [API]: `import { socket } from "./socket";
-qd.createServer({ services, socket });
+${QD}qd.createServer({ services, socket });
 `,
       "apps/api/src/socket.ts":
         "export const socket = { cors, connectionStateRecovery: {} }; // here\n",
@@ -3179,7 +3329,7 @@ export const { createServer: makeServer } = qd;
   it("leaves it where the app's own Socket.IO server gets it too", () => {
     const own = `import { Server } from "socket.io";
 import { start } from "./start";
-`;
+${QD}`;
     for (const code of [
       `const socket = { cors, connectionStateRecovery: {} }; // here
 qd.createServer({ services, socket });
@@ -3221,7 +3371,7 @@ new Server(http, socket);
       "apps/api/src/barrel.ts": barrel,
       "apps/api/src/own.ts": `${own}\nnew Server(http, own);\n`,
       [API]: `import { socketOptions } from "./config";
-qd.createServer({ services, socket: socketOptions });
+${QD}qd.createServer({ services, socket: socketOptions });
 `,
     });
     for (const files of [
@@ -3241,7 +3391,7 @@ qd.createServer({ services, socket: socketOptions });
     }
     // Quickdraw's calls alone have it, and other things of the app have its name too
     const local = {
-      [API]: `const socketOptions = { cors, connectionStateRecovery: {} };
+      [API]: `${QD}const socketOptions = { cors, connectionStateRecovery: {} };
 qd.createServer({ services, socket: socketOptions });
 `,
       "apps/api/src/own.ts": "new Server(http, settings.socketOptions);\n",
@@ -3260,8 +3410,107 @@ qd.createServer({ services, socket: socketOptions });
     }
   });
 
+  it("names it, and edits nothing, where a server of the app's own may get the object", () => {
+    const head = `import { Server } from "socket.io";
+import { Platform } from "@acme/shared";
+${QD}`;
+    const options = "{ pingInterval: 1, connectionStateRecovery: {} }";
+    const HERE = " // here";
+    const DOUBT = " // here: the code doesn't show which server gets this";
+    for (const code of [
+      // A function inside quickdraw's call has the object too
+      `const all = [];
+const keep = (given) => { all.push(given); return given; };
+qd.createServer({ services, socket: keep(${options}) });${HERE}
+new Server(http, all[0]);`,
+      `let kept;
+qd.createServer({ services, socket: (kept = ${options}) });${HERE}
+new Server(http, kept);`,
+      `const socket = ${options};${HERE}
+qd.createServer({ services, socket: keep(socket) });`,
+      `const make = () => keep(${options});${HERE}
+qd.createServer({ services, socket: make() });`,
+      `const make = () => (${options});${HERE}
+qd.createServer({ services, socket: make() });
+new Server(http, make());`,
+      `const make = () => (${options});${HERE}
+start(make);
+qd.createServer({ services, socket: make() });`,
+      `const make = () => { const own = ${options};${HERE}
+  new Server(http, own);
+  return own; };
+qd.createServer({ services, socket: make() });`,
+      // Nested in quickdraw's call
+      `const socket = ${options};${HERE}
+qd.createServer({ services, socket, peer: new Server(http, socket) });`,
+      // A function, a class or a parameter that has a `createServer` of its own
+      `export const start = (platform) => platform.createServer({ services, socket: ${options} });${DOUBT}`,
+      `class Realtime { createServer(given) { return new Server(http, given.socket); } }
+new Realtime().createServer({ services, socket: ${options} });${DOUBT}`,
+      `new Platform().createServer({ services, socket: ${options} });${DOUBT}`,
+      `const own = { createServer: (given) => new Server(http, given.socket) };
+own.createServer({ services, socket: ${options} });${DOUBT}`,
+      // A type that demands it: without it the code doesn't compile
+      `interface Options { pingInterval: number; connectionStateRecovery: object }
+const socket: Options = ${options};${HERE}
+qd.createServer({ services, socket });`,
+      `qd.createServer({ services, socket: ${options} satisfies Options });${HERE}`,
+      `const make = (): Required<Options> => (${options});${HERE}
+qd.createServer({ services, socket: make() });`,
+      `const socket: { connectionStateRecovery: object } = ${options};${HERE}
+qd.createServer({ services, socket });`,
+    ]) {
+      expectPlaces(connectionRecovery, `${head}${code}\n`);
+      expect(edited(connectionRecovery, `${head}${code}\n`)).toBe(`${head}${code}\n`);
+    }
+    // Another file that has the whole module can take it by any name
+    for (const own of [
+      'import * as app from "./app";\nnew Server(http, app["options"]);',
+      'import * as app from "./app";\nObject.values(app).forEach((it) => new Server(http, it));',
+      'const load = () => import("./app");',
+    ]) {
+      const files = {
+        [API]: `${head}export const options = ${options};${HERE}
+qd.createServer({ services, socket: options });
+`,
+        "apps/api/src/own.ts": `${own}\n`,
+      };
+      expectPlaces(connectionRecovery, files);
+      expect(edited(connectionRecovery, files)).toBe(files[API]);
+    }
+  });
+
+  it("takes it out of what goes right into quickdraw's servers and nowhere else", () => {
+    const options = "{ pingInterval: 1, connectionStateRecovery: {} }";
+    for (const code of [
+      `qd.createServer({ services, ...(isLive ? { socket: ${options} } : {}) });`,
+      `qd.createServer({ services, socket: ${options} as const });`,
+      `const all = { services, socket: ${options} };
+qd.createServer({ ...all, port });
+createTestApp({ services, socket: all.socket });`,
+      `const make = () => (${options});
+qd.createServer({ services, socket: make() });
+createTestApp({ services, socket: { ...make(), pingTimeout: 1 } });`,
+      `const make = () => { return ${options}; };
+qd.createServer({ services, socket: isLive ? make() : {} });`,
+      `import type { ServerOptions } from "socket.io";
+const socket: Partial<ServerOptions> = ${options};
+qd.createServer({ services, socket });`,
+      `import * as config from "./config";
+export const socket = ${options};
+qd.createServer({ services, socket, port: config.port });`,
+    ]) {
+      const files = {
+        [API]: `${QD}${code}\n`,
+        "apps/api/src/config.ts": "export const port = 1;\n",
+        "apps/api/src/own.ts": 'import * as app from "./app";\nstart(app.qd);\n',
+      };
+      expect(edited(connectionRecovery, files)).not.toContain("connectionStateRecovery");
+    }
+  });
+
   it("is sure of it when only another part of `socket` is set later", () => {
-    const code = `const options = { services, socket: { connectionStateRecovery: {} } };
+    const code = `${QD}const options = { services, socket: { connectionStateRecovery: {} } };
 options.socket.pingInterval = 5_000;
 qd.createServer(options);
 `;
@@ -3271,7 +3520,7 @@ qd.createServer(options);
   });
 
   it("finds it where it's set on the options, and leaves that to a person", () => {
-    const code = `const options = { services, socket: {} };
+    const code = `${QD}const options = { services, socket: {} };
 options.socket.connectionStateRecovery = {}; // here
 const server = qd.createServer(options);
 server.options.connectionStateRecovery ??= {}; // here: doesn't show which server gets this
@@ -3546,12 +3795,10 @@ const either = (a, b) => (isDev ? a : b);
 const none = () => ({ retries: 0 });
 createQuickdrawConnection({ url, socketOptions: either({ retries: 0 }, { retries: 3 }) }); // here: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : outside }); // here: look for \`retries\` in it
-createQuickdrawConnection({
-  url,
-  socketOptions: isDev ? none() : {
-    retries: 3, // here
-  },
-});
+createQuickdrawConnection({ url, socketOptions: isDev ? none() : { retries: 3 } }); // here
+createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : { retries: 3 } }); // here: may have another value: look for \`retries\` in it
+createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 3 } : { retries: 0 } }); // here
+createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : { retries: 0, ackTimeout } });
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : none() }); // here: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : { ackTimeout } });
 const config = () => (isDev ? { socket: { retries: 0 } } : { socket: { retries: 3 } });

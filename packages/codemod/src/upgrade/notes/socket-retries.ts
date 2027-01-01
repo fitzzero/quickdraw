@@ -51,9 +51,14 @@ export const socketRetries: UpgradeNote = {
   todo: "Take `retries` out of `socketOptions`: a connection with it is a `TypeError`. quickdraw sends a call again by itself where that is safe.",
   detect: (app) => {
     const found = handedOver(app).flatMap(({ place, options }): Finding[] => {
-      const retries = withOneValue(optionOf(app, options, "retries"));
+      const option = optionOf(app, options, "retries");
+      const isOn = option.state === "there" && !isOff(app, option.value);
+      // What the call itself has on one side is refused there, whatever the other one is.
+      const isSure = isOn && option.isIndirect !== true && option.isReplaced !== true;
+      const retries = isSure ? option : withOneValue(option);
       if (retries.state === "hidden") {
-        return [app.at(place, "built somewhere else: look for `retries` in it")];
+        const why = option.state === "there" ? "may have another value" : "built somewhere else";
+        return [app.at(place, `${why}: look for \`retries\` in it`)];
       }
       return retries.state === "there" && !isOff(app, retries.value)
         ? [app.at(placeOf(retries))]

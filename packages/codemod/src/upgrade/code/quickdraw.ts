@@ -14,6 +14,7 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
+import { isOfCore } from "./changes";
 import {
   bindingOf,
   declarationOf,
@@ -24,7 +25,16 @@ import {
   wholeModule,
 } from "./names";
 import { isAround, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
-import { nameIn, onEveryPath, type Option, optionOf, plain, setTo, textOf } from "./values";
+import {
+  nameIn,
+  onEveryPath,
+  type Option,
+  optionOf,
+  plain,
+  resultOf,
+  setTo,
+  textOf,
+} from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -157,6 +167,8 @@ interface Origin {
   readonly source?: { readonly module: string; readonly at: Node };
   /** The module that brings the object which has it, `realtime` for `realtime.createServer`, when that leads out of the app. */
   readonly owner?: string;
+  /** That object as the code names it, when nothing shows more about the member. */
+  readonly object?: Node;
 }
 
 /** The member `name` of `owner`: the app's own object or module can have another function under that name. */
@@ -178,7 +190,7 @@ function originOfMember(
     return originOfDeclaration(app, own, depth - 1) ?? there;
   }
   const own = originOf(app, setTo(optionOf(app, target, name)), depth - 1);
-  return own ?? (source === undefined ? { name } : { name, owner: source.module });
+  return own ?? { name, object: target, ...(source === undefined ? {} : { owner: source.module }) };
 }
 
 function originOfDeclaration(
@@ -288,14 +300,17 @@ export function serverCalls(
 }
 
 /**
- * Whether the function that `call` calls, or the object that has it, comes from another
- * package, or through a path of the app's that this can't follow. Whose it is stays open then.
+ * Whether the code shows that the function which `call` calls is quickdraw's: an import of
+ * it, or a member of what `initQuickdraw()` gave. A parameter, a class of the app's and what
+ * another package made can have one of the same name, so whose that is stays open.
  */
-export function isFromOutside(app: UpgradeApp, call: CallExpression): boolean {
-  const callee = call.getExpression();
-  const origin = originOf(app, callee);
-  const from = origin?.source?.module ?? origin?.owner ?? packageOf(app, callee);
-  return from !== undefined && !isCore(from);
+export function isQuickdraws(app: UpgradeApp, call: CallExpression): boolean {
+  const origin = originOf(app, call.getExpression());
+  if (origin?.source !== undefined) {
+    return isCore(origin.source.module);
+  }
+  const maker = resultOf(app, origin?.object);
+  return Node.isCallExpression(maker) && isOfCore(app, maker);
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */
@@ -345,6 +360,18 @@ export function unseen(option: string): string {
   return `its options are built outside of the call, so \`${option}\` may be there: look inside`;
 }
 
+/** The same for an option that the call itself has, or a `const`, and that a condition can leave out or change. */
+function chosen(option: string): string {
+  return `a condition decides about \`${option}\`: look at both sides`;
+}
+
+/** Why `option`, called `name`, isn't sure to be there, or to have one value. */
+export function openFor(option: Option, name: string): string {
+  const isShown =
+    option.state === "there" && option.isIndirect !== true && option.isReplaced !== true;
+  return isShown ? chosen(name) : unseen(name);
+}
+
 /** A finding at each of `calls` whose options, its argument `index`, don't have `option`. */
 export function withoutOption(
   app: UpgradeApp,
@@ -354,9 +381,10 @@ export function withoutOption(
   detail: (call: CallExpression) => string,
 ): Finding[] {
   return calls.flatMap((call) => {
-    const found = onEveryPath(optionOf(app, call.getArguments()[index], option));
-    return found.state === "there"
+    const found = optionOf(app, call.getArguments()[index], option);
+    const { state } = onEveryPath(found);
+    return state === "there"
       ? []
-      : [app.at(call, found.state === "hidden" ? unseen(option) : detail(call))];
+      : [app.at(call, state === "hidden" ? openFor(found, option) : detail(call))];
   });
 }

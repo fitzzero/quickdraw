@@ -95,7 +95,7 @@ function made(
   const rowless = optOut.state === "missing" ? [] : textsOf(app, setTo(optOut));
   const forms = names
     .filter((name) => rowless?.includes(name) !== true)
-    .map((name) => ({ name, form: within(app, access, name) }));
+    .map((name) => ({ name, form: withOneValue(within(app, access, name)) }));
   const looks = forms.flatMap(({ name, form }): Look[] => {
     const other = form.state === "there" ? checksOther(app, form, service) : undefined;
     return form.state === "there" && other !== undefined
@@ -180,8 +180,9 @@ function takesId(app: UpgradeApp, { contract }: Service, name: string): Answer {
 }
 
 /**
- * The contract's methods that the service doesn't show and that its form has to check,
- * `undefined` when the contract doesn't show them all either.
+ * The contract's methods that the service doesn't show, or that what it doesn't show can
+ * replace, and that their form has to check. `undefined` when the contract doesn't show
+ * them all either.
  */
 function unseenIn(
   app: UpgradeApp,
@@ -192,7 +193,9 @@ function unseenIn(
   if (declared === undefined || declared.hidden.length > 0) {
     return undefined;
   }
-  const shown = calls.map(({ call }) => kitOf(app, call, "handlers"));
+  const shown = calls
+    .filter(({ isOpen }) => isOpen !== true)
+    .map(({ call }) => kitOf(app, call, "handlers"));
   const ofKits = declared.calls.flatMap(({ call }) => {
     const kit = kitOf(app, call, "contract");
     const [options] = call.getArguments();
@@ -201,7 +204,7 @@ function unseenIn(
       : kit.asks.filter((name) => kit.has(app, options, name));
   });
   return [...declared.members.map(({ name }) => name), ...ofKits].filter(
-    (name) => !members.some((it) => it.name === name),
+    (name) => !members.some((it) => it.name === name && it.isOpen !== true),
   );
 }
 

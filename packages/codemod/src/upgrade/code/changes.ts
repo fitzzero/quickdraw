@@ -427,6 +427,11 @@ function changesOf(app: UpgradeApp, variable: Node, isMade = false): readonly Ch
   return changes.get(variable) ?? [];
 }
 
+/** Whether the code gives `variable` another value later: `given = other`, in an `if` too. */
+export function isReassigned(app: UpgradeApp, variable: Node): boolean {
+  return changesOf(app, variable).some(({ path, isMaybe }) => path.length === 0 && !isMaybe);
+}
+
 /** The variable that holds an object, and the names that lead from it to the object. */
 interface Place {
   readonly variable: Node;

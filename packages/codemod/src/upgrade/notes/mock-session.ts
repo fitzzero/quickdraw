@@ -10,7 +10,7 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { callsOf, filesWith, propertiesCalled } from "../code/quickdraw";
-import { optionOf, plain, propertyName, valueOf, writtenValue } from "../code/values";
+import { optionOf, plain, propertyName, resultOf, valueOf, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
 /** The `isKnown` of an object. */
@@ -40,7 +40,7 @@ function sessions(app: UpgradeApp): Set<Node | undefined> {
       const value = attribute.getInitializer();
       return Node.isJsxExpression(value) ? value.getExpression() : undefined;
     });
-  return new Set([...started, ...set, ...shown].map((node) => valueOf(app, node)));
+  return new Set([...started, ...set, ...shown].map((node) => resultOf(app, node)));
 }
 
 /** Whether `isKnown` is `false` there, `undefined` when the code doesn't show it. */
