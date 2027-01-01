@@ -100,6 +100,110 @@ export const f = core.resolver({ levelsFor, reads: { columns: ["teamId"] } });
     );
   });
 
+  it("is found under a name that the app gives the function itself", () => {
+    const head = `import { resolver } from "@fitzzero/quickdraw-core/server";
+import * as core from "@fitzzero/quickdraw-core/server";
+import { resolver as strange } from "graphql-helpers";
+`;
+    for (const code of [
+      "const make = resolver;\nmake({ levelsFor }); // here",
+      "const make = core.resolver;\nconst again = make;\nagain({ levelsFor }); // here",
+      "const { resolver: make } = core;\nmake({ levelsFor }); // here",
+      "const own = { make: resolver };\nown.make({ levelsFor }); // here",
+      "const own = { make: resolver };\nconst { make } = own;\nmake({ levelsFor }); // here",
+      "const make = resolver.bind(null);\nmake({ levelsFor }); // here",
+      "core.resolver.bind(core)({ levelsFor }); // here",
+      // A parameter: what the function gets, or its default
+      "const start = (make) => make({ levelsFor }); // here\nstart(resolver);",
+      "function start(name, make) { return make({ levelsFor }); } // here\nstart(1, core.resolver);",
+      "const start = (make = resolver) => make({ levelsFor }); // here",
+      "const start = ({ make }) => make({ levelsFor }); // here\nstart({ make: resolver });",
+      "const start = ({ make = resolver }) => make({ levelsFor }); // here",
+      // A field of a class
+      `class Access {
+  make = resolver;
+  start() { return this.make({ levelsFor }); } // here
+}`,
+      `class Access {
+  private readonly make = core.resolver;
+  start() { return this.make({ levelsFor, reads: "none" }); }
+}`,
+      // None of these is quickdraw's
+      "const make = strange;\nmake({ levelsFor });",
+      "const start = (make) => make({ levelsFor });\nstart(strange);",
+      "const own = { make: strange, resolver };\nown.make({ levelsFor });",
+      "class Access { make = strange; start() { return this.make({ levelsFor }); } }",
+      "{ const resolver = strange;\n  resolver({ levelsFor }); }",
+      "const a = b;\nconst b = a;\na({ levelsFor });",
+      // What is bound already isn't among what the call gives
+      'const make = resolver.bind(null, { levelsFor, reads: "none" });\nmake();',
+    ]) {
+      expectPlaces(resolverReads, `${head}${code}\n`);
+    }
+    // In another file, and as a part of a kit
+    expectPlaces(redisKeyPrefix, {
+      "apps/api/src/redis.ts": `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+export const setUp = setupRedisAdapter;
+export default setupRedisAdapter;
+`,
+      [API]: `import connect, { setUp as start } from "./redis";
+start(io, { url }); // here
+connect(io, { url }); // here
+start(io, { url, keyPrefix: "app" });
+`,
+    });
+    expectPlaces(adminEditable, {
+      [SHARED]: `import { admin } from "@fitzzero/quickdraw-core";
+const { contract } = admin;
+const { contract: again } = admin;
+const make = admin.contract;
+const kit = admin;
+contract({ entity }); // here
+again({ entity }); // here
+make({ entity }); // here
+kit.contract({ entity }); // here
+make({ entity, editable: [] });
+`,
+    });
+  });
+
+  it("is found through a file that hands on all of quickdraw's", () => {
+    const barrel = (text: string, use: string): Files => ({
+      "apps/api/src/core.ts": text,
+      "apps/api/src/all.ts": 'export * from "./core";\n',
+      [API]: use,
+    });
+    const everything = 'export * from "@fitzzero/quickdraw-core/server";\n';
+    for (const [text, use] of [
+      [everything, 'import { resolver } from "./core";\nresolver({ levelsFor }); // here\n'],
+      [everything, 'import { resolver } from "./all";\nresolver({ levelsFor }); // here\n'],
+      [
+        everything,
+        'import { resolver as make } from "./core";\nmake({ levelsFor }); // here\nmake({ levelsFor, reads: "none" });\n',
+      ],
+      [everything, 'import * as core from "./all";\ncore.resolver({ levelsFor }); // here\n'],
+      [
+        'export * as core from "@fitzzero/quickdraw-core/server";\n',
+        'import { core } from "./core";\ncore.resolver({ levelsFor }); // here\n',
+      ],
+      [
+        `export * from "@acme/shared";\n${everything}`,
+        'import { resolver } from "./core";\nresolver({ levelsFor }); // here\n',
+      ],
+      // The app's own one counts before all that the file hands on
+      [
+        `${everything}export const resolver = (options) => options;\n`,
+        'import { resolver } from "./core";\nresolver({ levelsFor });\n',
+      ],
+      [
+        'export * from "graphql-helpers";\nexport * as core from "@fitzzero/quickdraw-core/server";\n',
+        'import { resolver } from "./core";\nresolver({ levelsFor });\n',
+      ],
+    ] as const) {
+      expectPlaces(resolverReads, barrel(text, use));
+    }
+  });
+
   it("is looked for through the app's own files, and not in another package's function", () => {
     expectPlaces(resolverReads, {
       "apps/api/src/access.ts": `export { resolver as custom } from "@fitzzero/quickdraw-core/server";

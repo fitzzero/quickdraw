@@ -14,7 +14,7 @@ import {
   type VariableDeclaration,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { bindingOf, declarationOf, exportedFrom, importedBy, isCore, wholeModule } from "./names";
+import { bindingOf, declarationOf, exportedFrom, isCore, sourcesOf, wholeModule } from "./names";
 import {
   bracketed,
   isAround,
@@ -230,7 +230,7 @@ function named(app: UpgradeApp, node: Node | undefined): Node | undefined {
 }
 
 /** The function of the app's own that is called, with its body: `harden`, or `helpers.harden` of a module or an object. */
-function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefined {
+export function functionOf(app: UpgradeApp, callee: Node | undefined): Written | undefined {
   let fn = named(app, callee);
   if (Node.isPropertyAccessExpression(callee)) {
     const [owner, name] = [plain(callee.getExpression()), callee.getName()];
@@ -260,8 +260,9 @@ function rootOf(node: Node | undefined): Node | undefined {
 export function isOfCore(app: UpgradeApp, callee: Node | undefined): boolean {
   const root = rootOf(callee);
   const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
-  const from = importedBy(declaration)?.module ?? wholeModule(declaration);
-  return from !== undefined && isCore(from);
+  const whole = wholeModule(declaration);
+  const from = whole === undefined ? sourcesOf(app, declaration).map((it) => it.module) : [whole];
+  return from.some(isCore);
 }
 
 /** Whether what `callee` names changes nothing of what it gets. */
@@ -362,7 +363,8 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
 
 /** Where the app names `variable` again, in other files too when it's exported. */
 export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
-  const own = nameOf(variable);
+  const isNamed = Node.isFunctionDeclaration(variable);
+  const own = isNamed ? variable.getNameNode() : nameOf(variable);
   if (own === undefined) {
     return [];
   }
@@ -370,7 +372,9 @@ export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
   const uses = mentionsOf(file, name).filter((it) => it !== own && bindingOf(it) === variable);
   const statement = Node.isVariableDeclaration(variable)
     ? variable.getVariableStatement()
-    : undefined;
+    : isNamed
+      ? variable
+      : undefined;
   const isExported =
     statement?.hasExportKeyword() === true ||
     uses.some((it) => Node.isExportSpecifier(it.getParent()));
@@ -384,6 +388,19 @@ export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
       .filter((it) => !Node.isImportSpecifier(it.getParent()))
       .filter((it) => declarationOf(app, it) === variable),
   ];
+}
+
+/** The calls of the app's own function `fn`, by the name that it has. */
+export function callsOfOwn(app: UpgradeApp, fn: Node): CallExpression[] {
+  const holder = Node.isFunctionDeclaration(fn) ? fn : wholeOf(fn).getParent();
+  const uses =
+    Node.isFunctionDeclaration(holder) || Node.isVariableDeclaration(holder)
+      ? usesOf(app, holder)
+      : [];
+  return uses.flatMap((use) => {
+    const call = use.getParent();
+    return Node.isCallExpression(call) && call.getExpression() === use ? [call] : [];
+  });
 }
 
 /** The changes to what each variable of a file holds, as long as the file has this text. */

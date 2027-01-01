@@ -38,8 +38,14 @@ function awaitedModule(node: Node | undefined): string | undefined {
   return /^await import\(\s*["']([^"']+)["']\s*\)$/u.exec(node?.getText() ?? "")?.[1];
 }
 
-/** The module that `binding` has as a whole: `import * as core from "..."`, or `const core = await import("...")`. */
+/**
+ * The module that `binding` has as a whole: `import * as core from "..."`,
+ * `export * as core from "..."`, or `const core = await import("...")`.
+ */
 export function wholeModule(binding: Node | undefined): string | undefined {
+  if (Node.isNamespaceExport(binding)) {
+    return moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ExportDeclaration));
+  }
   if (Node.isNamespaceImport(binding)) {
     return moduleOf(binding.getFirstAncestorByKindOrThrow(SyntaxKind.ImportDeclaration));
   }
@@ -293,7 +299,11 @@ function exportedBy(
         const binding = from === undefined ? declaredIn(file, named.getName()) : named;
         return binding === undefined ? undefined : followed(app, binding, seen);
       }
-      if (from !== undefined && !statement.hasNamedExports()) {
+      const space = statement.getNamespaceExport();
+      if (space?.getName() === name) {
+        return space;
+      }
+      if (from !== undefined && space === undefined && !statement.hasNamedExports()) {
         everything.push(from);
       }
     } else if (Node.isExportAssignment(statement)) {
@@ -320,6 +330,53 @@ export function exportedFrom(
   seen: Set<SourceFile> = new Set(),
 ): Node | undefined {
   return firstOf(moduleFiles(app, from, module), (file) => exportedBy(app, file, name, seen));
+}
+
+/**
+ * The modules that `module`, as `from` names it, hands on whole: those of each
+ * `export * from "..."`, through the app's other files. What a barrel has from a package
+ * stands nowhere in the app, so a name that isn't found there can be from any of these.
+ */
+function handedOn(
+  app: UpgradeApp,
+  from: SourceFile,
+  module: string,
+  seen: Set<SourceFile> = new Set(),
+): string[] {
+  return moduleFiles(app, from, module)
+    .filter((file) => !seen.has(file) && file.getFullText().includes("export *"))
+    .flatMap((file) => {
+      seen.add(file);
+      return file
+        .getExportDeclarations()
+        .filter((it) => it.isNamespaceExport() && it.getNamespaceExport() === undefined)
+        .flatMap((it) => moduleOf(it) ?? [])
+        .flatMap((it) => [it, ...handedOn(app, file, it, seen)]);
+    });
+}
+
+/** Something that a module exports, and that the app has from there. */
+export interface Source {
+  readonly module: string;
+  readonly name: string;
+}
+
+/** Where an import can have its name from: the module that it names, and those that this hands on whole. */
+export function sourcesOf(app: UpgradeApp, declaration: Node | undefined): Source[] {
+  const source = importedBy(declaration);
+  return declaration === undefined || source === undefined
+    ? []
+    : membersFrom(app, declaration.getSourceFile(), source.module, source.name);
+}
+
+/** The same for the member `name` of `module`, which `from` has as a whole. */
+export function membersFrom(
+  app: UpgradeApp,
+  from: SourceFile,
+  module: string,
+  name: string,
+): Source[] {
+  return [module, ...handedOn(app, from, module)].map((it) => ({ module: it, name }));
 }
 
 /** Where an import leads: the declaration in the app, or the import itself when it leaves the app. */

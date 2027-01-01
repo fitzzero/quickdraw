@@ -14,17 +14,19 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { isOfCore } from "./changes";
+import { callsOfOwn, functionOf, isOfCore } from "./changes";
 import {
-  bindingOf,
   declarationOf,
   exportedFrom,
+  firstOf,
   importedBy,
   isCore,
   isPackage,
+  membersFrom,
+  sourcesOf,
   wholeModule,
 } from "./names";
-import { isAround, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
+import { isAround, isFunction, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
 import {
   nameIn,
   onEveryPath,
@@ -41,48 +43,137 @@ export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceF
   return app.sources.filter((file) => words.some((word) => file.getFullText().includes(word)));
 }
 
+/** What the code gives for `declaration`, a parameter or a part of one: its default, and what each call of the function has there. */
+function givenTo(app: UpgradeApp, declaration: Node | undefined): Node[] {
+  const isPart = Node.isBindingElement(declaration);
+  const parameter = isPart ? declaration.getParent().getParent() : declaration;
+  if (!Node.isParameterDeclaration(parameter)) {
+    return [];
+  }
+  const fn = parameter.getParent();
+  const index = isFunction(fn) ? fn.getParameters().indexOf(parameter) : -1;
+  const given = index < 0 ? [] : callsOfOwn(app, fn).map((call) => call.getArguments()[index]);
+  const preset = isPart ? declaration.getInitializer() : undefined;
+  return [
+    preset,
+    ...[parameter.getInitializer(), ...given].map((it) =>
+      isPart ? setTo(optionOf(app, it, keyOf(declaration))) : it,
+    ),
+  ].filter((it) => it !== undefined);
+}
+
+/** What `name` stands for in the class around it: `setUp` of `this.setUp`, for `setUp = setupRedisAdapter`. */
+function fieldOf(owner: Node, name: string): Node | undefined {
+  const own = Node.isThisExpression(owner)
+    ? owner.getFirstAncestor(Node.isClassDeclaration)?.getInstanceProperty(name)
+    : undefined;
+  return Node.isPropertyDeclaration(own) ? own.getInitializer() : undefined;
+}
+
+/** How many names are followed from a call to quickdraw's function: an end for a circle too. */
+const NAMES = 6;
+
+/** What quickdraw exports the thing as that `declaration` binds, also as another name for it. */
+function coreNameOf(
+  app: UpgradeApp,
+  declaration: Node | undefined,
+  isFrom: (module: string) => boolean,
+  depth: number,
+): string | undefined {
+  const sources = sourcesOf(app, declaration);
+  if (sources.length > 0) {
+    return sources.find(({ module }) => isFrom(module))?.name;
+  }
+  // `export default resolver` is its own declaration.
+  const value = Node.isVariableDeclaration(declaration)
+    ? declaration.getInitializer()
+    : Node.isExpression(declaration)
+      ? declaration
+      : undefined;
+  if (value !== undefined) {
+    return coreName(app, value, isFrom, depth - 1);
+  }
+  const whole = Node.isBindingElement(declaration)
+    ? declaration.getParent().getParent()
+    : undefined;
+  return Node.isBindingElement(declaration) && Node.isVariableDeclaration(whole)
+    ? coreMember(app, whole.getInitializer(), keyOf(declaration), isFrom, depth - 1)
+    : firstOf(givenTo(app, declaration), (it) => coreName(app, it, isFrom, depth - 1));
+}
+
+/** The same for the member `name` of `object`. */
+function coreMember(
+  app: UpgradeApp,
+  object: Node | undefined,
+  name: string,
+  isFrom: (module: string) => boolean,
+  depth: number,
+): string | undefined {
+  const owner = plain(object);
+  if (owner === undefined || depth <= 0) {
+    return undefined;
+  }
+  const binding = Node.isIdentifier(owner) ? declarationOf(app, owner) : undefined;
+  const from = wholeModule(binding);
+  if (binding !== undefined && from !== undefined) {
+    const file = binding.getSourceFile();
+    const own = isFrom(from) ? undefined : exportedFrom(app, file, from, name);
+    return own === undefined
+      ? membersFrom(app, file, from, name).find(({ module }) => isFrom(module))?.name
+      : coreNameOf(app, own, isFrom, depth);
+  }
+  const whole = coreName(app, owner, isFrom, depth);
+  // An object or a class of the app's can have it too: `{ setUp: setupRedisAdapter }`
+  const own = fieldOf(owner, name) ?? setTo(optionOf(app, owner, name));
+  return whole === undefined ? coreName(app, own, isFrom, depth - 1) : `${whole}.${name}`;
+}
+
 /**
  * What quickdraw exports `node` as, with the members after it: `setupRedisAdapter`,
- * `admin.contract`. `undefined` for anything that doesn't come from quickdraw, or from
- * those of its entries that `isFrom` picks.
+ * `admin.contract`. That also goes for another name of the app's for it: a `const`, a member, a
+ * parameter, a class's field, a `bind`, or what a file hands on with `export *`. `undefined`
+ * for anything that doesn't come from quickdraw, or from those of its entries that `isFrom` picks.
  */
 export function coreName(
   app: UpgradeApp,
   node: Node | undefined,
   isFrom: (module: string) => boolean = isCore,
+  depth = NAMES,
 ): string | undefined {
   const value = plain(node);
-  if (Node.isIdentifier(value)) {
-    const source = importedBy(declarationOf(app, value));
-    return source !== undefined && isFrom(source.module) ? source.name : undefined;
-  }
-  // In a type, `core.CallRecord` is a qualified name.
-  const isMember = Node.isPropertyAccessExpression(value);
-  if (!isMember && !Node.isQualifiedName(value)) {
+  if (depth <= 0) {
     return undefined;
   }
-  const [owner, name] = isMember
-    ? [value.getExpression(), value.getName()]
-    : [value.getLeft(), value.getRight().getText()];
-  const from = Node.isIdentifier(owner) ? wholeModule(bindingOf(owner)) : undefined;
-  if (from !== undefined) {
-    return isFrom(from) ? name : undefined;
+  if (Node.isIdentifier(value)) {
+    return coreNameOf(app, declarationOf(app, value), isFrom, depth);
   }
-  const whole = coreName(app, owner, isFrom);
-  return whole === undefined ? undefined : `${whole}.${name}`;
+  // In a type, `core.CallRecord` is a qualified name.
+  if (Node.isQualifiedName(value)) {
+    return coreMember(app, value.getLeft(), value.getRight().getText(), isFrom, depth);
+  }
+  const member = Node.isPropertyAccessExpression(value) ? memberIn(value) : undefined;
+  if (member !== undefined) {
+    return coreMember(app, member.owner, member.name, isFrom, depth);
+  }
+  // With more than its `this`, what the bound function gets isn't what the other one gets.
+  const isSame = Node.isCallExpression(value) && value.getArguments().length < 2;
+  return isSame ? coreName(app, boundIn(value), isFrom, depth - 1) : undefined;
 }
 
 /** What else the code calls the thing that `name` stands for here: `start` for `createServer`, in the forms of `namesOf`. */
-function otherName(name: Identifier): string | undefined {
+function otherName(app: UpgradeApp, name: Identifier): string | undefined {
   const parent = name.getParent();
+  // { createServer: start }, and { start = createServer }
   if (Node.isBindingElement(parent)) {
-    return parent.getPropertyNameNode() === name ? parent.getName() : undefined;
+    const isValue = [parent.getPropertyNameNode(), parent.getInitializer()].includes(name);
+    return isValue ? parent.getName() : undefined;
   }
   if (Node.isExportSpecifier(parent) || Node.isImportSpecifier(parent)) {
     return parent.getNameNode() === name ? parent.getAliasNode()?.getText() : undefined;
   }
   // qd.createServer, and qd.createServer.bind(qd)
-  let value: Node = Node.isPropertyAccessExpression(parent) ? parent : name;
+  const isMember = Node.isPropertyAccessExpression(parent) && parent.getName() !== "bind";
+  let value: Node = isMember ? parent : name;
   while (isAround(value.getParent()) || boundIn(value.getParent()?.getParent()) === value) {
     const around = value.getParentOrThrow();
     value = isAround(around) ? around : around.getParentOrThrow();
@@ -91,7 +182,22 @@ function otherName(name: Identifier): string | undefined {
   if (Node.isPropertyAssignment(holder)) {
     return propertyName(holder);
   }
-  const own = Node.isVariableDeclaration(holder) ? holder.getNameNode() : undefined;
+  if (Node.isPropertyDeclaration(holder)) {
+    return holder.getName();
+  }
+  // start(setupRedisAdapter), and then the name of the parameter. Much is called `admin` that
+  // an app hands to its functions, so only what is quickdraw's has another name there.
+  const index = Node.isCallExpression(holder) ? holder.getArguments().indexOf(value) : -1;
+  const taker =
+    Node.isCallExpression(holder) && index >= 0 && isOfCore(app, value)
+      ? functionOf(app, plain(holder.getExpression()))?.getParameters()[index]
+      : holder;
+  const own =
+    Node.isVariableDeclaration(taker) ||
+    Node.isParameterDeclaration(taker) ||
+    Node.isBindingElement(taker)
+      ? taker.getNameNode()
+      : undefined;
   return Node.isIdentifier(own) ? own.getText() : undefined;
 }
 
@@ -102,7 +208,7 @@ function otherName(name: Identifier): string | undefined {
 function namesOf(app: UpgradeApp, name: string, depth = 2): string[] {
   const others = filesWith(app, name)
     .flatMap((file) => mentionsOf(file, name))
-    .flatMap((it) => otherName(it) ?? [])
+    .flatMap((it) => otherName(app, it) ?? [])
     .filter((it) => it !== name);
   const again = [...new Set(others)].flatMap((it) =>
     depth > 0 ? namesOf(app, it, depth - 1) : [it],
@@ -110,19 +216,42 @@ function namesOf(app: UpgradeApp, name: string, depth = 2): string[] {
   return [name, ...again];
 }
 
+/** What the app calls the member `name` of something called by one of `owners`: `const { contract: make } = admin`. */
+function takenAs(app: UpgradeApp, owners: readonly string[], name: string): string[] {
+  const taken = filesWith(app, ...owners)
+    .flatMap((file) => mentionsOf(file, name))
+    .flatMap((it) => {
+      const element = it.getParent();
+      const own = Node.isBindingElement(element) ? element.getNameNode() : undefined;
+      return Node.isIdentifier(own) ? [own.getText()] : [];
+    });
+  return [...new Set(taken)].flatMap((it) => namesOf(app, it));
+}
+
 /** Every call of the function that quickdraw exports as `name` (`admin.contract`). */
 export function callsOf(app: UpgradeApp, name: string): CallExpression[] {
-  const [first = name] = name.split(".");
-  const last = name.split(".").at(-1) ?? name;
-  return filesWith(app, ...namesOf(app, first))
-    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
-    .filter((call) => {
+  const [first = name, ...more] = name.split(".");
+  const member = more.at(-1);
+  const owners = namesOf(app, first);
+  const words = [...owners, ...(member === undefined ? [] : takenAs(app, owners, member))];
+  const names = new Set([...words, member ?? first]);
+  return filesWith(app, ...words).flatMap((file) => {
+    // What a file exports as its default has any name where it's imported.
+    const defaults = file
+      .getImportDeclarations()
+      .map((it) => it.getDefaultImport()?.getText() ?? "");
+    return file.getDescendantsOfKind(SyntaxKind.CallExpression).filter((call) => {
       const callee = plain(call.getExpression());
-      // Read first, because it tells most calls apart without following a name. An
-      // import can have another name here, so an identifier alone is always followed.
-      const isOther = Node.isPropertyAccessExpression(callee) && callee.getName() !== last;
+      // Read first, because it tells most calls apart without following a name.
+      const text = Node.isIdentifier(callee)
+        ? callee.getText()
+        : Node.isPropertyAccessExpression(callee)
+          ? callee.getName()
+          : undefined;
+      const isOther = text !== undefined && !names.has(text) && !defaults.includes(text);
       return !isOther && coreName(app, callee) === name;
     });
+  });
 }
 
 /**
