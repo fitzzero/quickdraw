@@ -193,15 +193,15 @@ function unseenIn(
   if (declared === undefined || declared.hidden.length > 0) {
     return undefined;
   }
-  const shown = calls
-    .filter(({ isOpen }) => isOpen !== true)
-    .map(({ call }) => kitOf(app, call, "handlers"));
+  const shown = calls.filter(({ isOpen }) => isOpen !== true);
   const ofKits = declared.calls.flatMap(({ call }) => {
     const kit = kitOf(app, call, "contract");
     const [options] = call.getArguments();
-    return kit === undefined || shown.includes(kit)
+    const isShown = (name: string): boolean =>
+      shown.some((it) => kitOf(app, it.call, "handlers") === kit && !it.without.has(name));
+    return kit === undefined
       ? []
-      : kit.asks.filter((name) => kit.has(app, options, name));
+      : kit.asks.filter((name) => !isShown(name) && kit.has(app, options, name));
   });
   return [...declared.members.map(({ name }) => name), ...ofKits].filter(
     (name) => !members.some((it) => it.name === name && it.isOpen !== true),

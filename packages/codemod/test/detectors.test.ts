@@ -905,6 +905,48 @@ await setupRedisAdapter(io, ${use});${mark}
   const SURE = " // here: `setupRedisAdapter` without `keyPrefix`";
   const HIDDEN = " // here: look inside";
 
+  it("is looked for in what a pattern leaves over, and on both sides of `??` and `||`", () => {
+    const [bare, full] = ["{ url }", '{ url, keyPrefix: "app" }'];
+    for (const [helper, use, mark] of [
+      [`const { url, ...options } = ${full};`, "options", ""],
+      [`const { url, ...options } = ${bare};`, "options", SURE],
+      // The pattern took it out
+      [`const { keyPrefix, ...options } = ${full};`, "options", SURE],
+      [`const { keyPrefix: name, ...options } = ${full};`, "options", SURE],
+      ["const { url, ...options } = shared;", "options", HIDDEN],
+      [`const { ...options } = ${full};`, "options", ""],
+      ["const [first, ...options] = all;", "options", HIDDEN],
+      [`const given = ${full};`, "given ?? {}", HIDDEN],
+      [`const given = ${bare};`, "given ?? {}", SURE],
+      [`const mine = ${full};`, "mine || {}", HIDDEN],
+      [`const mine = ${bare};`, "mine || {}", SURE],
+      ["", "{ url } || {}", SURE],
+      [`const mine = ${full};`, `mine || ${full}`, ""],
+      [`const mine = ${full};`, `{ url, ...(mine ?? ${full}) }`, ""],
+      ["const mine = undefined;", `mine ?? ${full}`, HIDDEN],
+    ] as const) {
+      const found = redisKeyPrefix.detect(noteApp(redis(helper, use)));
+      const expected = mark === "" ? [] : [mark === SURE ? "without" : "keyPrefix"];
+      expect(found.map(({ detail }) => detail)).toEqual(
+        expected.map((words) => expect.stringContaining(words)),
+      );
+      if (mark === HIDDEN) {
+        expect(found[0]?.detail).not.toContain("without");
+      }
+    }
+    // An option of an option that is set later has no value that the code shows
+    expectPlaces(
+      socketRetries,
+      `const config = { socket: { retries: 0 } };
+config.socket.retries = 3;
+createQuickdrawConnection({ url, socketOptions: { retries: config.socket.retries } }); // here: look for
+const other = { socket: { retries: 0 } };
+other.socket.timeout = 3;
+createQuickdrawConnection({ url, socketOptions: { retries: other.socket.retries } });
+`.replace("// here: look for", "// here"),
+    );
+  });
+
   it("is there only when this call gives it", () => {
     const helpers = [
       "const optionsOf = ({ url, keyPrefix }) => ({ url, keyPrefix });",
@@ -2395,6 +2437,35 @@ qd.defineService(messageContract, { access: policy, methods: { post: make() } })
     expectPlaces(rowlessMethods, service("...others,", { before }));
   });
 
+  it("asks about a method that the code sets later", () => {
+    const later = (body: string): Files => ({
+      ...(service("") as Record<string, string>),
+      [API]: `import { crud } from "@fitzzero/quickdraw-core/server";
+import { messageContract } from "@project/shared";
+const fine = { access: { entry: "Read" }, handler };
+function methodsOf() {
+  const methods = { post: fine, ...crud.handlers(messageContract, { access: { get: { entry: "Read" } } }) };
+  ${body}
+  return methods;
+}
+qd.defineService(messageContract, { access: policy, methods: methodsOf() });
+`,
+    });
+    for (const [body, names] of [
+      ["methods.post = make();", "`post` of"],
+      ['if (isLive) { methods["post"] = make(); }', "`post` of"],
+      ["Object.assign(methods, { post: make() });", "`post` of"],
+      ["methods.get = make();", "`get` of"],
+    ] as const) {
+      const found = rowlessMethods.detect(noteApp(later(body)));
+      expect(found.map(({ detail }) => detail)).toEqual([expect.stringContaining(names)]);
+      expect(found[0]?.line).toBe(6);
+    }
+    for (const body of ["", "log(methods.post);", "methods.list = make();"]) {
+      expectPlaces(rowlessMethods, later(body));
+    }
+  });
+
   it("asks about a list that the code changes after it's written out", () => {
     const method = (mark = ""): string =>
       `...crud.handlers(messageContract, { access: { get: custom(isMember) }, rowless: names }),${mark}`;
@@ -2682,6 +2753,7 @@ export const messageContract = defineContract("messageService", {
       "inputOf(base)",
       "z.object({ ...rest })",
       "base.omit(keys)",
+      "z.extend(z.object({}), id)",
       // Schemas of another package, and what's made of them
       "outside",
       "outside(base)",
@@ -2915,6 +2987,23 @@ createMockOAuthProvider({ port }); // here
     });
   });
 
+  it("finds a sign-in that is set on the options later", () => {
+    for (const set of [
+      "options.devCredentials = loadUser;",
+      'options["devCredentials"] = loadUser;',
+      'Reflect.set(options, "devCredentials", loadUser);',
+    ]) {
+      expectPlaces(
+        devSignInEnv,
+        `import { socketAuth } from "@fitzzero/quickdraw-core/server/auth";
+const options = { sessions };
+if (isDev) { ${set} } // here: no env file sets \`NODE_ENV=development\`
+socketAuth(options);
+`,
+      );
+    }
+  });
+
   it("finds the env files instead that turn the sign-in on", () => {
     expectPlaces(devSignInEnv, {
       [API]: code,
@@ -3099,6 +3188,28 @@ export const useSession = () => useQuickdraw();
 `,
       "apps/web/src/header.tsx": `import { useSession } from "./useSession";
 export const Header = () => (useSession().isKnown ? <p /> : null); // here
+`,
+    });
+  });
+
+  it("tells the sessions of two class components apart", () => {
+    const gate = (
+      name: string,
+      member: string,
+      mark = "",
+    ): string => `class ${name} extends Component {
+  render() { return this.props.session.${member} ? <p /> : null; }${mark}
+}
+`;
+    const HERE = " // here";
+    expectPlaces(sessionEndedScreen, { [WEB]: gate("Gate", "isKnown", HERE) });
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `${gate("Gate", "isKnown", HERE)}${gate("Other", "status")}`,
+    });
+    expectPlaces(sessionEndedScreen, {
+      [WEB]: `class Gate extends Component {
+  render() { return this.props.session.isKnown ? <p /> : this.props.session.status; }
+}
 `,
     });
   });
@@ -4338,6 +4449,9 @@ render(<qd.$Provider session={{ isKnown: false }}><Page /></qd.$Provider>); // h
       "apps/web/src/page.stories.tsx": `export const Offline = {
   parameters: { quickdraw: { session: { isKnown: false } } }, // here: doesn't show whether a mock client gets
 };
+export const Named = { session: { userId: "ada", isKnown: false } }; // here: doesn't show whether
+export const Spread = { session: { ...signedOut, isKnown: false } }; // here: doesn't show whether
+export const Full = { session: { userId, serviceAccess, isConnected, isKnown: false } }; // here
 `,
     });
   });
@@ -4533,6 +4647,18 @@ export const start = (options: Options, record: Record) => [
   qd.createServer({ services, onCall: record }), // here: doesn't show what \`onCall\` returns
   qd.createServer({ services, onCall: otelOnCall({ meter }), onCollectionRead: meter.read }),
 ];
+`,
+    );
+  });
+
+  it("says so about a hook that is no function, and looks at the next one", () => {
+    expectPlaces(
+      hookReturnsQuery,
+      `qd.createServer({ services, onCall: 5 }); // here: doesn't show what \`onCall\` returns
+qd.createServer({ services, onCall: { write: save } }); // here: doesn't show what \`onCall\` returns
+qd.createServer({ services, onCall: [save, log] }); // here: doesn't show
+qd.createServer({ services, onCall: "save", onCollectionRead: (read) => db.read.create(read) }); // here
+export const hooks = { services, onCall: 5, onCollectionRead: { save } };
 `,
     );
   });
