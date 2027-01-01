@@ -58,6 +58,10 @@ function script(command: string, args: readonly string[] = [], options: object =
   };
 }
 
+/** A program that ends well once it's told to, as `turbo` does. */
+const endsWellOn = (signal: NodeJS.Signals): string =>
+  `process.on("${signal}", () => process.exit(0)); setInterval(() => {}, 1000); console.log("ready");`;
+
 describe("runWatched", () => {
   it.each([
     ["its exit code", "exit 7", 7],
@@ -115,6 +119,33 @@ describe("runWatched", () => {
     expect(run.output()).toBe("ready\nheard\ngave 5\n");
   }, 30_000);
 
+  it.each([
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+    ["SIGHUP", 129],
+  ] as const)(
+    "gives 128 and the %s that the script got when the command ends with 0",
+    async (signal, code) => {
+      const run = script(process.execPath, ["-e", endsWellOn(signal)]);
+      await run.says("ready");
+      run.tell(signal);
+      await run.ended;
+      expect(run.output()).toBe(`ready\ngave ${String(code)}\n`);
+    },
+    30_000,
+  );
+
+  it("gives the first of two signals", async () => {
+    const program = `process.on("SIGINT", () => console.log("heard")); ${endsWellOn("SIGTERM")}`;
+    const run = script(process.execPath, ["-e", program]);
+    await run.says("ready");
+    run.tell("SIGINT");
+    await run.says("heard");
+    run.tell("SIGTERM");
+    await run.ended;
+    expect(run.output()).toBe("ready\nheard\ngave 130\n");
+  }, 30_000);
+
   describe("when the command ends before what it started", () => {
     // Nobody waits for it, and it hears no signal but a SIGKILL
     const worker = "(trap '' TERM INT; echo ready; sleep 60; echo late) &";
@@ -149,6 +180,16 @@ describe("runWatched", () => {
       run.tell("SIGKILL");
       await run.ended;
       expect(run.output()).toBe("ready\nbye\n");
+    }, 30_000);
+
+    it("gives a signal that comes only once the command has ended with 0", async () => {
+      // What it started says so once the command is gone, and hears no signal but a SIGKILL
+      const waits = "while kill -0 $$; do sleep 0.1; done 2>/dev/null; echo alone";
+      const run = script("sh", ["-c", `(trap '' TERM INT; ${waits}; sleep 60; echo late) &`]);
+      await run.says("alone");
+      run.tell("SIGINT");
+      await run.ended;
+      expect(run.output()).toBe("alone\ngave 130\n");
     }, 30_000);
   });
 });

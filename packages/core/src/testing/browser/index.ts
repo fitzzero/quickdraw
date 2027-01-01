@@ -78,8 +78,11 @@ export function browserTests(options: BrowserTestsOptions): PlaywrightTestConfig
  * resolves with its exit code. However the script ends, also by a `SIGKILL`,
  * the command and all that it started end too: with a `SIGTERM`, and three
  * seconds later with a `SIGKILL`. So does what the command leaves behind when
- * it ends by itself. It finds what the packages in `cwd` and above
- * brought, as a package's own script does. On Linux and macOS.
+ * it ends by itself. A `SIGINT`, `SIGTERM` or `SIGHUP` to the script goes to
+ * the command. When that then ends with 0, the script gets 128 and the number
+ * of the signal (130 after a Ctrl+C), so it doesn't go on. It finds what the
+ * packages in `cwd` and above brought, as a package's own script does. On Linux
+ * and macOS.
  *
  * @example
  * const built = await runWatched("turbo", ["run", "build"]);

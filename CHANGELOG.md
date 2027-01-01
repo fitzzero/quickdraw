@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`runWatched` gives no 0 after a signal.** A `SIGINT`, `SIGTERM` or `SIGHUP` to the script
+  goes to the command, and `turbo` then ends with 0. A script that builds and then tests took
+  that for a good build, and started the tests after a Ctrl+C. Now the script gets 128 and the
+  number of the first signal when the command ends with 0: 130, 143 or 129. Any other exit code
+  stays as it is. A script that runs a server until somebody ends it gets such a number too.
+  (note: none, no code shows which command is there to be ended)
+
 ## [5.13.1] - 2027-01-01
 
 ### Fixed
