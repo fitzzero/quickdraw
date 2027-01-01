@@ -77,7 +77,8 @@ export function browserTests(options: BrowserTestsOptions): PlaywrightTestConfig
  * Runs a command for a script that does more than start the tests, and
  * resolves with its exit code. However the script ends, also by a `SIGKILL`,
  * the command and all that it started end too: with a `SIGTERM`, and three
- * seconds later with a `SIGKILL`. It finds what the packages in `cwd` and above
+ * seconds later with a `SIGKILL`. So does what the command leaves behind when
+ * it ends by itself. It finds what the packages in `cwd` and above
  * brought, as a package's own script does. On Linux and macOS.
  *
  * @example

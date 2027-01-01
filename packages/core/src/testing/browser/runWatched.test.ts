@@ -114,4 +114,41 @@ describe("runWatched", () => {
     await run.ended;
     expect(run.output()).toBe("ready\nheard\ngave 5\n");
   }, 30_000);
+
+  describe("when the command ends before what it started", () => {
+    // Nobody waits for it, and it hears no signal but a SIGKILL
+    const worker = "(trap '' TERM INT; echo ready; sleep 60; echo late) &";
+
+    it.each(["SIGTERM", "SIGINT"] as const)(
+      "kills the rest after a %s",
+      async (signal) => {
+        const run = script("sh", ["-c", `trap 'exit 4' TERM INT; ${worker} wait`]);
+        await run.says("ready");
+        run.tell(signal);
+        await run.ended;
+        expect(run.output()).toBe("ready\ngave 4\n");
+      },
+      30_000,
+    );
+
+    it("kills the rest when it ended by itself", async () => {
+      const run = script("sh", ["-c", `${worker} while ! [ -e go ]; do sleep 0.1; done; exit 6`], {
+        cwd: root,
+      });
+      await run.says("ready");
+      writeFileSync(join(root, "go"), "");
+      await run.ended;
+      expect(run.output()).toBe("ready\ngave 6\n");
+    }, 30_000);
+
+    it("kills the rest when the script is killed meanwhile", async () => {
+      const run = script("sh", ["-c", `trap 'echo bye; exit 4' TERM; ${worker} wait`]);
+      await run.says("ready");
+      run.tell("SIGTERM");
+      await run.says("bye");
+      run.tell("SIGKILL");
+      await run.ended;
+      expect(run.output()).toBe("ready\nbye\n");
+    }, 30_000);
+  });
 });

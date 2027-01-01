@@ -6325,7 +6325,8 @@ process.exitCode =
 `runWatched(command, args, { cwd, env })` resolves with the command's exit code, and finds
 the commands that the packages in `cwd` and above it brought. However the script ends, also
 by a `SIGKILL`, the command ends with all that it started: with a `SIGTERM`, and 3 seconds
-later with a `SIGKILL`. A program that leaves its group of processes, as a daemon does, goes
+later with a `SIGKILL`. What is left of it once the command itself has ended goes the same
+way, before the exit code comes. A program that leaves its group of processes, as a daemon does, goes
 on. A `SIGINT`, `SIGTERM` or `SIGHUP` to the script goes to the command, and the script gets
 its exit code. It works on Linux and macOS.
 
