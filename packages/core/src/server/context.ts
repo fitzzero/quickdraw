@@ -206,7 +206,7 @@ export interface RunOptions {
   /**
    * Run `fn` in a unit of work of its own even inside a method call or a
    * transaction: for background work a handler starts and does not await
-   * (a push sent after the reply, pruning what it reports dead). Its writes
+   * (a mail sent after the reply, and the note that it went out). Its writes
    * flush once `fn` settles, on their own, instead of joining the handler's
    * unit, which may have flushed long before (they would then flush as
    * ambient writes, with a development warning). A failed flush is logged.
@@ -214,9 +214,9 @@ export interface RunOptions {
    * it.
    *
    * @example
-   * // in a handler, not awaited: the reply does not wait for the push
-   * void qd.run(() => sendPushes(db, message), { detached: true }).catch((error) => {
-   *   ctx.log.error("Pushing the message failed", { error: String(error) });
+   * // in a handler, not awaited: the reply does not wait for the mail
+   * void qd.run(() => mailMembers(db, message), { detached: true }).catch((error) => {
+   *   ctx.log.error("Mailing the message failed", { error: String(error) });
    * });
    */
   readonly detached?: boolean;

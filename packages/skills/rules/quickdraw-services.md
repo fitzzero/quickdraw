@@ -221,8 +221,8 @@ export const app = defineApp(qd, {
 
 ## REST routes call the services
 
-Data goes through service methods. The few REST routes an app keeps (a
-service worker's renewal, an inbound webhook, the auth routes) never reach
+Data goes through service methods. The few REST routes an app keeps (a file
+to download, an inbound webhook, the auth routes) never reach
 the database themselves: they sign the user in with `requireSession(keys)`
 from `@fitzzero/quickdraw-core/server/auth` (it answers 401 itself, and 403
 for the session cookie sent from a page outside the auth routes'
@@ -232,11 +232,11 @@ when the app builds its own principal) and call the method in process, so its
 validation, access check and tracked writes are a socket call's:
 
 ```ts
-app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, res) => {
+app.get("/api/projects/:id/export", requireSession(keys), (req, res) => {
   void (async () => {
     const { principal } = sessionOf(req);
     try {
-      res.json(await qd.caller(principal).pushService.subscribePush(req.body));
+      res.json(await qd.caller(principal).projectService.exportAll({ id: req.params.id }));
     } catch (error) {
       const failure = toWire(error); // a QuickdrawError: answer its code's status
       res.status(httpStatus(failure.code)).json(failure);
@@ -386,11 +386,11 @@ writes made through `db`, after the response is sent:
   the database package a `db:generate` script and make its build depend on
   it in `turbo.json` (`"@project/db#build": { "dependsOn": ["db:generate"] }`),
   or a fresh clone builds against a missing client.
-- Background work a handler starts and does not await (a push sent after
+- Background work a handler starts and does not await (a mail sent after
   the reply) runs in `qd.run(fn, { detached: true })`: a unit of its own,
   flushed when `fn` settles. Without `detached` it joins the handler's unit,
   which may have flushed already, and its writes flush as ambient. Catch
-  what the promise rejects with.
+  what the promise rejects with. `push.send` does all of this by itself.
 - Never emit by hand: no `io.emit`, `socket.emit` or `qd:` event names.
 - List the other models a service writes: `writes: ["taskLabel"]`.
 - Nested writes (`data: { labels: { create: [...] } }`) are not tracked:

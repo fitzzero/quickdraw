@@ -1163,7 +1163,7 @@ client; apply it last.
   flushes before it returns. A write made outside any unit of work flushes
   on its own on the next tick, with a development warning. Inside a
   handler `qd.run` joins the handler's unit; background work the reply does
-  not wait for (a push sent after a message, pruning what it reports dead)
+  not wait for (a mail sent after a message, and the note that it went out)
   runs in `qd.run(fn, { detached: true })`, a unit of its own that flushes
   when `fn` settles (catch what the promise rejects with: nothing awaits it).
   Before any server exists (a seed at boot, before `createServer`),
@@ -5396,7 +5396,7 @@ export function SignOut() {
 }
 ```
 
-An app's own REST route (a service worker's renewal, a webhook) signs the
+An app's own REST route (a file to download, an upload) signs the
 user in with `requireSession` and calls the services in process, so the
 method's validation, access check and tracked writes are a socket call's.
 `sessionOf(req)` gives the route `{ userId, sessionId, principal }`, typed,
