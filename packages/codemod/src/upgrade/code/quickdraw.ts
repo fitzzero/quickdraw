@@ -3,7 +3,6 @@
 
 import { isBuiltin } from "node:module";
 import {
-  type BinaryExpression,
   type CallExpression,
   type Identifier,
   Node,
@@ -14,7 +13,7 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { callsOfOwn, functionOf, isOfCore } from "./changes";
+import { callsOfOwn, functionOf, isAssigned, isOfCore, SETS } from "./changes";
 import {
   declarationOf,
   exportedFrom,
@@ -56,8 +55,9 @@ function givenTo(app: UpgradeApp, declaration: Node | undefined): Node[] {
   const preset = isPart ? declaration.getInitializer() : undefined;
   return [
     preset,
+    // The whole object where the code doesn't show its part.
     ...[parameter.getInitializer(), ...given].map((it) =>
-      isPart ? setTo(optionOf(app, it, keyOf(declaration))) : it,
+      isPart ? (setTo(optionOf(app, it, keyOf(declaration))) ?? it) : it,
     ),
   ].filter((it) => it !== undefined);
 }
@@ -254,12 +254,8 @@ export function callsOf(app: UpgradeApp, name: string): CallExpression[] {
   });
 }
 
-/**
- * The package that made `node`, through the app's variables: `otelOnCall({ meter })`.
- * `undefined` for what the app's own code makes, and for what a function of it is given.
- */
-export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): string | undefined {
-  // options.socket = presets.socket
+/** What a chain of members and calls starts with, `presets` for `options.socket = presets.local()`. */
+function startOf(node: Node | undefined): Node | undefined {
   let root = plain(Node.isBinaryExpression(node) ? node.getRight() : node);
   while (
     Node.isCallExpression(root) ||
@@ -268,10 +264,20 @@ export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): s
   ) {
     root = plain(root.getExpression());
   }
+  return root;
+}
+
+/**
+ * The package that made `node`, through the app's variables: `otelOnCall({ meter })`.
+ * `undefined` for what the app's own code makes, and for what a function of it is given.
+ */
+export function packageOf(app: UpgradeApp, node: Node | undefined, depth = 6): string | undefined {
+  const root = startOf(node);
   const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : undefined;
-  const from = importedBy(declaration)?.module ?? wholeModule(declaration);
-  if (declaration !== undefined && from !== undefined) {
-    return isPackage(app, declaration.getSourceFile(), from) ? from : undefined;
+  const whole = wholeModule(declaration);
+  const from = whole === undefined ? sourcesOf(app, declaration).map((it) => it.module) : [whole];
+  if (declaration !== undefined && from.length > 0) {
+    return from.find((it) => isPackage(app, declaration.getSourceFile(), it));
   }
   // const { socket } = shared
   const variable = Node.isBindingElement(declaration)
@@ -455,18 +461,51 @@ export function propertiesCalled(
     .filter((property) => nameIn(app, property) === name);
 }
 
-/** Every assignment to a member called `name`: `options.name = value`, `options["name"] = value`. */
-export function assignmentsTo(app: UpgradeApp, name: string): BinaryExpression[] {
+/** Something that the code sets on an object that is there already. */
+export interface Assigned {
+  readonly node: Node;
+  /** What it's set to, `undefined` when that stands in no place of its own. */
+  readonly value: Node | undefined;
+}
+
+/** What one node sets as a member called `name`, if it does. */
+function assignedBy(app: UpgradeApp, node: Node, name: string): Assigned | undefined {
+  if (Node.isCallExpression(node)) {
+    // Object.defineProperty(options, "name", { value }), and Reflect.set(options, "name", value)
+    const [, key, given] = node.getArguments();
+    const callee = node.getExpression().getText();
+    const isSetter = SETS.has(callee) && callee !== "Reflect.deleteProperty";
+    const value = callee === "Reflect.set" ? given : setTo(optionOf(app, given, "value"));
+    return isSetter && textOf(app, key) === name ? { node, value } : undefined;
+  }
+  const key = Node.isElementAccessExpression(node)
+    ? textOf(app, node.getArgumentExpression())
+    : memberIn(node)?.name;
+  const parent = node.getParentOrThrow();
+  if (key !== name || !isAssigned(node)) {
+    return undefined;
+  }
+  if (Node.isBinaryExpression(parent)) {
+    const isPlain = /^(?:\?\?|\|\||&&)?=$/u.test(parent.getOperatorToken().getText());
+    return isPlain ? { node: parent, value: parent.getRight() } : undefined;
+  }
+  // ({ name: options.name } = given), and [options.name] = given
+  const isPattern = Node.isPropertyAssignment(parent) || Node.isArrayLiteralExpression(parent);
+  return isPattern ? { node: parent, value: undefined } : undefined;
+}
+
+/**
+ * Every place that sets a member called `name`: `options.name = value`, in brackets and in a
+ * pattern too, and `Object.defineProperty(options, "name", { value })`.
+ */
+export function assignmentsTo(app: UpgradeApp, name: string): Assigned[] {
   return filesWith(app, name)
-    .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.BinaryExpression))
-    .filter((it) => {
-      const place = plain(it.getLeft());
-      const isAssignment = /^(?:\?\?|\|\||&&)?=$/u.test(it.getOperatorToken().getText());
-      const key = Node.isElementAccessExpression(place)
-        ? textOf(app, place.getArgumentExpression())
-        : memberIn(place)?.name;
-      return isAssignment && key === name;
-    });
+    .flatMap((file) => [
+      ...file.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression),
+      ...file.getDescendantsOfKind(SyntaxKind.ElementAccessExpression),
+      ...file.getDescendantsOfKind(SyntaxKind.CallExpression),
+    ])
+    .flatMap((it) => assignedBy(app, it, name) ?? []);
 }
 
 /** Whether the code shows that `option` is what `setter`, a property or an assignment, sets. */
@@ -477,11 +516,32 @@ export function isSetBy(option: Option, setter: Node): boolean {
 }
 
 /**
+ * Whether `node` can be something that no code of the app's shows: what another package
+ * made, or a JSON file, also as what a function of the app's gets or has as a default.
+ */
+function isUnwritten(app: UpgradeApp, node: Node | undefined, depth = 4): boolean {
+  const root = startOf(node);
+  const declaration = Node.isIdentifier(root) ? declarationOf(app, root) : root;
+  if (packageOf(app, node) !== undefined || importedBy(declaration)?.module.endsWith(".json")) {
+    return true;
+  }
+  const holder = Node.isBindingElement(declaration)
+    ? declaration.getParent().getParent()
+    : declaration;
+  const given = Node.isObjectLiteralExpression(root)
+    ? root.getProperties().flatMap((it) => (Node.isSpreadAssignment(it) ? it.getExpression() : []))
+    : Node.isVariableDeclaration(holder)
+      ? [holder.getInitializer()]
+      : givenTo(app, declaration);
+  return depth > 0 && given.some((it) => isUnwritten(app, it, depth - 1));
+}
+
+/**
  * Whether another package can have set an option. What the app's own code sets is found
  * by the option's name, so a note that looks for that asks here about the rest.
  */
 export function isOutside(app: UpgradeApp, option: Option): boolean {
-  return option.state === "hidden" && option.by.some((it) => packageOf(app, it) !== undefined);
+  return option.state === "hidden" && option.by.some((it) => isUnwritten(app, it));
 }
 
 /** Why a finding can't be sure, when a part of the options is built somewhere else. */

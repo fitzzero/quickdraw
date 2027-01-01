@@ -30,7 +30,9 @@ export const codespacesOrigin: UpgradeNote = {
       ...propertiesCalled(app, NAME).filter(
         (it) => !Node.isPropertyAssignment(it) || !isFalse(it.getInitializer()),
       ),
-      ...assignmentsTo(app, NAME).filter((it) => !isFalse(it.getRight())),
+      ...assignmentsTo(app, NAME)
+        .filter(({ value }) => !isFalse(value))
+        .map(({ node }) => node),
     ].map((it) =>
       app.at(
         it,

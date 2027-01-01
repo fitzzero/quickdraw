@@ -286,8 +286,10 @@ function heldBy(
   let own: Option = hidden(holder);
   let entry = from;
   if (Node.isBindingElement(holder) && holder.getDotDotDotToken() === undefined) {
-    const whole = heldBy(app, holder.getParent().getParent(), from, depth - 1);
-    own = within(app, whole, keyOf(holder), depth - 1);
+    const object = holder.getParent().getParent();
+    const part = within(app, heldBy(app, object, from, depth - 1), keyOf(holder), depth - 1);
+    // Who calls the function isn't known here, and a note can ask for this part of what it gets.
+    own = part.state === "hidden" && part.by.includes(object) ? own : part;
   } else if (Node.isParameterDeclaration(holder)) {
     entry = entryOf(holder, from);
     const fn = entry?.fn;

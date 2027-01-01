@@ -726,6 +726,169 @@ others.keyPrefix = "app";
   });
 });
 
+/** The other ways for code to reach an object, or to set something on it. */
+describe("an object that the code changes somewhere else, or without `=`", () => {
+  const config = `export const options = { ackTimeout: 500 };
+const local = { ackTimeout: 500 };
+export { local as handedOn };
+export default 1;
+`;
+  const app = (change: string, more: Record<string, string> = {}): Files => ({
+    "apps/web/src/config.ts": config,
+    "apps/web/src/barrel.ts": 'export { options as socket } from "./config";\n',
+    "apps/web/src/all.ts": 'export * from "./config";\n',
+    "apps/web/src/change.ts": `${change}\n`,
+    ...more,
+  });
+  const use = (name: string, mark = " {/* here: look for `retries` in it */}"): string =>
+    `import { ${name} } from "./config";
+export const App = () => <QuickdrawProvider socketOptions={${name}} />;${mark}
+`;
+
+  it("is found under the name that another file has for it", () => {
+    for (const change of [
+      'import { options as shared } from "./config";\nshared.retries = 3;',
+      'import { options as shared } from "./config";\nObject.assign(shared, { retries: 3 });',
+      'import * as config from "./config";\nconfig.options.retries = 3;',
+      'import * as config from "./all";\nconfig.options.retries = 3;',
+      'import * as config from "./config";\nconst own = config.options;\nown.retries = 3;',
+      'import { socket } from "./barrel";\nsocket.retries = 3;',
+      'import { socket as own } from "./barrel";\nown.retries = 3;',
+      'import { options } from "./all";\noptions.retries = 3;',
+      'const { options } = await import("./config");\noptions.retries = 3;',
+      'const { options: own } = await import("./config");\nown.retries = 3;',
+      'const config = await import("./config");\nconfig.options.retries = 3;',
+    ]) {
+      expectPlaces(socketRetries, app(change, { [WEB]: use("options") }));
+    }
+    for (const change of [
+      'import { handedOn } from "./config";\nhandedOn.retries = 3;',
+      'import { handedOn as own } from "./config";\nown.retries = 3;',
+      'import * as config from "./config";\nconfig.handedOn.retries = 3;',
+    ]) {
+      expectPlaces(socketRetries, app(change, { [WEB]: use("handedOn") }));
+    }
+    // Something else has that name there, or only something else is set
+    for (const change of [
+      'import { options as shared } from "./config";\nshared.timeout = 3;',
+      'import { options as shared } from "./other";\nshared.retries = 3;',
+      'import { handedOn as options } from "./config";\noptions.retries = 3;',
+      'import * as config from "./other";\nconfig.options.retries = 3;',
+      "const config = { options: {} };\nconfig.options.retries = 3;",
+      'const shared = {};\nshared.retries = 3;\nimport { options } from "./config";',
+    ]) {
+      expectPlaces(socketRetries, app(change, { [WEB]: use("options", "") }));
+    }
+  });
+
+  it("is found when it's set without `=`", () => {
+    const head = `import { validateRedirectOrigin } from "@fitzzero/quickdraw-core/server/auth";
+const options = { allowed: [] };
+`;
+    const call = "\nvalidateRedirectOrigin(origin, options);\n";
+    for (const change of [
+      'Object.defineProperty(options, "allowCodespaces", { value: true }); // here: has no effect',
+      "Object.defineProperties(options, { allowCodespaces: { value: true } }); // here",
+      'Reflect.set(options, "allowCodespaces", true); // here: has no effect',
+      'Reflect.defineProperty(options, "allowCodespaces", { value: isDev }); // here: has no effect',
+      "({ isOpen: options.allowCodespaces } = env); // here: has no effect",
+      "[options.allowCodespaces] = flags; // here: has no effect",
+      'options["allowCodespaces"] ??= true; // here: has no effect',
+      'Reflect.set(options, "allowCodespaces", false);',
+      'Object.defineProperty(options, "allowCodespaces", { value: false });',
+      'Reflect.set(options, "allowed", true);',
+      'Reflect.get(options, "allowCodespaces", true);',
+      'Reflect.deleteProperty(options, "allowCodespaces");',
+      "({ isOpen: options.allowed } = env);",
+      "({ isOpen: options.allowCodespaces });",
+      "[options.allowCodespaces].map(log);",
+    ]) {
+      expectPlaces(codespacesOrigin, `${head}${change}${call}`);
+    }
+    const recovery = (change: string): string => `${QD}const options = { services, socket: {} };
+${change} // here
+qd.createServer(options);
+`;
+    for (const change of [
+      'Object.defineProperty(options.socket, "connectionStateRecovery", { value: {} });',
+      'Reflect.set(options.socket, "connectionStateRecovery", {});',
+      "({ recovery: options.socket.connectionStateRecovery } = env);",
+    ]) {
+      expectPlaces(connectionRecovery, recovery(change));
+      expect(edited(connectionRecovery, recovery(change))).toBe(recovery(change));
+    }
+  });
+});
+
+/** What no code of the app's shows, on its way through the app's own functions and files. */
+describe("another package's object", () => {
+  const head = `import { preset } from "@acme/shared";
+import { validateRedirectOrigin } from "@fitzzero/quickdraw-core/server/auth";
+import { handed } from "./barrel";
+import fixed from "./preset.json";
+`;
+  const files = (code: string): Files => ({
+    [API]: `${head}${code}\n`,
+    "apps/api/src/barrel.ts":
+      'export * from "./own";\nexport * from "@acme/shared";\nexport const shown = {};\n',
+    "apps/api/src/own.ts": "export const own = { allowed: [] };\n",
+  });
+
+  it("is asked about where a function of the app's hands it on", () => {
+    const LOOK = " // here: `allowCodespaces` may be there: look inside";
+    const check = "validateRedirectOrigin(origin, options)";
+    for (const code of [
+      `const start = (options = preset) => ${check};${LOOK}\nstart();`,
+      `const start = (options) => ${check};${LOOK}\nstart(preset);`,
+      `const start = (options) => ${check};${LOOK}\nstart({ allowed: [], ...preset });`,
+      `const start = ({ options = preset }) => ${check};${LOOK}\nstart({});`,
+      `const start = ({ options }) => ${check};${LOOK}\nstart({ options: preset.origins });`,
+      `const start = ({ options }) => ${check};${LOOK}\nstart(preset);`,
+      `function inner(options) { return ${check}; }${LOOK}\nfunction start(given) { return inner(given); }\nstart(preset);`,
+      `const start = (given) => { const options = given.origins; return ${check}; };${LOOK}\nstart(preset);`,
+      `validateRedirectOrigin(origin, handed);${LOOK}`,
+      `validateRedirectOrigin(origin, { ...handed.origins });${LOOK}`,
+      `validateRedirectOrigin(origin, fixed);${LOOK}`,
+      `validateRedirectOrigin(origin, { ...fixed, allowed: [] });${LOOK}`,
+      // Nothing of another package's gets there
+      `const start = (options) => ${check};\nstart({ allowed: [] });`,
+      `const start = (options = {}) => ${check};\nstart(given);`,
+      `const start = (options, more = preset) => ${check};\nstart({ allowed: [] }, preset);`,
+      `export const start = (options) => ${check};`,
+      `const start = (options) => ${check};\nconst other = (options) => options;\nother(preset);`,
+      `const start = ({ options, more }) => ${check};\nstart({ options: {}, more: preset });`,
+    ]) {
+      expectPlaces(codespacesOrigin, files(code));
+    }
+    expectPlaces(codespacesOrigin, {
+      ...(files("") as Record<string, string>),
+      [API]: `${head}import { own, shown } from "./barrel";
+validateRedirectOrigin(origin, own);
+validateRedirectOrigin(origin, shown);
+`,
+    });
+  });
+
+  it("is asked about where it's spread into the provider", () => {
+    expectPlaces(socketRetries, {
+      [WEB]: `import { preset } from "@acme/shared";
+import { QuickdrawProvider } from "@fitzzero/quickdraw-core/client";
+import { Other } from "@acme/shared";
+const own = { url: "/", socketOptions: { ackTimeout: 500 } };
+export const pages = [
+  <QuickdrawProvider {...preset} />, // here: \`socketOptions.retries\` may be there: look inside
+  <QuickdrawProvider url="/" {...preset.socket}>{children}</QuickdrawProvider>, // here
+  <QuickdrawProvider socketOptions={{}} {...preset} />, // here
+  <QuickdrawProvider {...preset} socketOptions={{}} />,
+  <QuickdrawProvider {...own} />,
+  <QuickdrawProvider url="/" />,
+  <Other {...preset} />,
+];
+`,
+    });
+  });
+});
+
 /** A function of the app's own is followed. What its parameters hold stands in the call. */
 describe("an option that a function hands on", () => {
   const redis = (

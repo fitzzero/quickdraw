@@ -6,6 +6,7 @@ import type { UpgradeApp } from "../app";
 import {
   assignmentsTo,
   callsOf,
+  coreName,
   filesWith,
   isOutside,
   propertiesCalled,
@@ -30,9 +31,31 @@ function handedOver(app: UpgradeApp): { place: Node; options: Node | undefined }
     });
   return [
     ...propertiesCalled(app, NAME).map((it) => ({ place: it, options: writtenValue(it) })),
-    ...assignmentsTo(app, NAME).map((it) => ({ place: it, options: it.getRight() })),
+    ...assignmentsTo(app, NAME).map(({ node, value }) => ({ place: node, options: value })),
     ...attributes,
   ];
+}
+
+/** What is spread into the provider, where nothing after it sets the option: `<QuickdrawProvider {...preset} />`. */
+function spreadIn(app: UpgradeApp): { place: Node; options: Node }[] {
+  return filesWith(app, "{...")
+    .flatMap((file) => [
+      ...file.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
+      ...file.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
+    ])
+    .filter((it) => it.getAttributes().some((attribute) => Node.isJsxSpreadAttribute(attribute)))
+    .filter((it) => coreName(app, it.getTagNameNode()) === "QuickdrawProvider")
+    .flatMap((element) => {
+      const attributes = element.getAttributes();
+      const own = attributes.findLastIndex(
+        (it) => Node.isJsxAttribute(it) && it.getNameNode().getText() === NAME,
+      );
+      return attributes
+        .slice(own + 1)
+        .flatMap((it) =>
+          Node.isJsxSpreadAttribute(it) ? [{ place: it, options: it.getExpression() }] : [],
+        );
+    });
 }
 
 /** Whether `retries` leaves Socket.IO's own ones off, as `0` does. */
@@ -64,9 +87,14 @@ export const socketRetries: UpgradeNote = {
         ? [app.at(placeOf(retries))]
         : [];
     });
-    const outside = callsOf(app, "createQuickdrawConnection").filter((call) =>
-      isOutside(app, optionOf(app, call.getArguments()[0], NAME)),
+    const spread = spreadIn(app);
+    const connections = callsOf(app, "createQuickdrawConnection").map((call) => ({
+      place: call,
+      options: call.getArguments()[0],
+    }));
+    const outside = [...connections, ...spread].filter(({ options }) =>
+      isOutside(app, optionOf(app, options, NAME)),
     );
-    return [...found, ...outside.map((call) => app.at(call, unseen(`${NAME}.retries`)))];
+    return [...found, ...outside.map(({ place }) => app.at(place, unseen(`${NAME}.retries`)))];
   },
 };

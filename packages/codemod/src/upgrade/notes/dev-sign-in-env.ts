@@ -25,7 +25,7 @@ const TOGETHER = [".env", ".env.local", ".env.development", ".env.development.lo
 function signIns(app: UpgradeApp): Finding[] {
   const places = [
     ...propertiesCalled(app, "devCredentials"),
-    ...assignmentsTo(app, "devCredentials"),
+    ...assignmentsTo(app, "devCredentials").map(({ node }) => node),
     ...MOCKS.flatMap((name) => callsOf(app, name)),
   ].map((node) => app.at(node));
   const hidden = callsOf(app, "socketAuth")

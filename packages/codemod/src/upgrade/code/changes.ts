@@ -14,7 +14,15 @@ import {
   type VariableDeclaration,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { bindingOf, declarationOf, exportedFrom, isCore, sourcesOf, wholeModule } from "./names";
+import {
+  bindingOf,
+  declarationOf,
+  exportedFrom,
+  followed,
+  isCore,
+  sourcesOf,
+  wholeModule,
+} from "./names";
 import {
   bracketed,
   isAround,
@@ -53,7 +61,7 @@ const CHANGES_LIST = new Set([
 ]);
 
 /** What sets something on its first argument, by names that it's given. */
-const SETS = new Set([
+export const SETS: ReadonlySet<string> = new Set([
   ...["Object.defineProperty", "Object.defineProperties", "Object.setPrototypeOf"],
   ...["Reflect.set", "Reflect.defineProperty", "Reflect.deleteProperty"],
 ]);
@@ -74,7 +82,7 @@ const KEEPS = new Set([
 ]);
 
 /** Whether something is put into `place`, or taken out: `place = 1`, `place++`, `delete place`, `[place] = list`. */
-function isSet(place: Node): boolean {
+export function isAssigned(place: Node): boolean {
   const parent = place.getParent();
   if (Node.isBinaryExpression(parent)) {
     const operator = parent.getOperatorToken().getKind();
@@ -92,9 +100,11 @@ function isSet(place: Node): boolean {
   }
   // ({ url: options.url } = env), and [options.url] = urls
   if (Node.isPropertyAssignment(parent)) {
-    return isSet(parent.getParent());
+    return isAssigned(parent.getParent());
   }
-  return Node.isArrayLiteralExpression(parent) ? isSet(parent) : Node.isDeleteExpression(parent);
+  return Node.isArrayLiteralExpression(parent)
+    ? isAssigned(parent)
+    : Node.isDeleteExpression(parent);
 }
 
 /** All of `options.socket["retries"]!` for the `options` in it, and the names on the way. */
@@ -334,7 +344,7 @@ function isHeld(node: Node): boolean {
 /** The changes that one use of a variable makes to what it holds. */
 function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   const { top, path } = reach(use);
-  if (isSet(top)) {
+  if (isAssigned(top)) {
     return [{ node: top.getParentOrThrow(), path, isMaybe: false }];
   }
   const { box, keys } = boxOf(top);
@@ -361,33 +371,81 @@ function changesAt(app: UpgradeApp, use: Node, isMade: boolean): Change[] {
   return isHeld(box) || (isMade && !isKnown) ? [{ ...any, isMaybe: false }] : [];
 }
 
-/** Where the app names `variable` again, in other files too when it's exported. */
-export function usesOf(app: UpgradeApp, variable: Node): Identifier[] {
+/** What a file can call the thing with the name `mention`: `own` in `import { options as own }`, also in a pattern. */
+function renamed(mention: Identifier): string | undefined {
+  const parent = mention.getParent();
+  if (Node.isImportSpecifier(parent) || Node.isExportSpecifier(parent)) {
+    return parent.getNameNode() === mention ? parent.getAliasNode()?.getText() : undefined;
+  }
+  // const { options: own } = await import("./config")
+  return Node.isBindingElement(parent) && parent.getPropertyNameNode() === mention
+    ? parent.getName()
+    : undefined;
+}
+
+/** Whether `mention` is the member of a module that has `variable` under this name: `config.options`. */
+function isMemberFor(app: UpgradeApp, mention: Identifier, variable: Node): boolean {
+  const member = mention.getParent();
+  if (!Node.isPropertyAccessExpression(member) || member.getNameNode() !== mention) {
+    return false;
+  }
+  const owner = plain(member.getExpression());
+  const space = Node.isIdentifier(owner) ? declarationOf(app, owner) : undefined;
+  const from = wholeModule(space);
+  return (
+    space !== undefined &&
+    from !== undefined &&
+    exportedFrom(app, space.getSourceFile(), from, mention.getText()) === variable
+  );
+}
+
+/** Where files other than `variable`'s own name it, under the names that they have for it. */
+function usesElsewhere(app: UpgradeApp, variable: Node, name: string): Node[] {
+  const own = variable.getSourceFile();
+  const names = new Set([name]);
+  const uses: Node[] = [];
+  // A name that is found on the way is looked for too.
+  for (const word of names) {
+    const mentions = app.sources
+      .filter((it) => it !== own && it.getFullText().includes(word))
+      .flatMap((it) => mentionsOf(it, word));
+    for (const mention of mentions) {
+      const other = renamed(mention);
+      const parent = mention.getParentOrThrow();
+      if (other !== undefined) {
+        const isSame = followed(app, parent) === variable;
+        names.add(isSame ? other : word);
+      } else if (isMemberFor(app, mention, variable)) {
+        uses.push(parent);
+      } else if (!Node.isImportSpecifier(parent) && declarationOf(app, mention) === variable) {
+        uses.push(mention);
+      }
+    }
+  }
+  return uses;
+}
+
+/** Where the app names `variable` again, in other files too when it's exported: a name, or a member of a module. */
+export function usesOf(app: UpgradeApp, variable: Node): Node[] {
   const isNamed = Node.isFunctionDeclaration(variable);
   const own = isNamed ? variable.getNameNode() : nameOf(variable);
   if (own === undefined) {
     return [];
   }
-  const [file, name] = [own.getSourceFile(), own.getText()];
-  const uses = mentionsOf(file, name).filter((it) => it !== own && bindingOf(it) === variable);
+  const uses = mentionsOf(own.getSourceFile(), own.getText()).filter(
+    (it) => it !== own && bindingOf(it) === variable,
+  );
   const statement = Node.isVariableDeclaration(variable)
     ? variable.getVariableStatement()
     : isNamed
       ? variable
       : undefined;
-  const isExported =
-    statement?.hasExportKeyword() === true ||
-    uses.some((it) => Node.isExportSpecifier(it.getParent()));
-  const others = isExported
-    ? app.sources.filter((it) => it !== file && it.getFullText().includes(name))
-    : [];
-  return [
-    ...uses,
-    ...others
-      .flatMap((it) => mentionsOf(it, name))
-      .filter((it) => !Node.isImportSpecifier(it.getParent()))
-      .filter((it) => declarationOf(app, it) === variable),
-  ];
+  const exported = uses.flatMap((it) => {
+    const specifier = it.getParent();
+    return Node.isExportSpecifier(specifier) ? [renamed(it) ?? it.getText()] : [];
+  });
+  const names = statement?.hasExportKeyword() === true ? [own.getText(), ...exported] : exported;
+  return [...uses, ...new Set(names.flatMap((name) => usesElsewhere(app, variable, name)))];
 }
 
 /** The calls of the app's own function `fn`, by the name that it has. */

@@ -380,7 +380,11 @@ export function membersFrom(
 }
 
 /** Where an import leads: the declaration in the app, or the import itself when it leaves the app. */
-function followed(app: UpgradeApp, declaration: Node, seen: Set<SourceFile> = new Set()): Node {
+export function followed(
+  app: UpgradeApp,
+  declaration: Node,
+  seen: Set<SourceFile> = new Set(),
+): Node {
   const source = importedBy(declaration);
   return source === undefined
     ? declaration

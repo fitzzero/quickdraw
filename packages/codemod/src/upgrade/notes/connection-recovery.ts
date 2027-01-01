@@ -217,7 +217,7 @@ export const connectionRecovery: UpgradeNote = {
     const isSure = (setter: Node): boolean => own.some(({ option }) => isSetBy(option, setter));
     const written = [
       ...propertiesCalled(app, NAME).filter((it) => isSure(it) || !isOthers(app, it)),
-      ...assignmentsTo(app, NAME),
+      ...assignmentsTo(app, NAME).map(({ node }) => node),
     ].map((it) =>
       app.at(it, isSure(it) ? undefined : "the code doesn't show which server gets this"),
     );

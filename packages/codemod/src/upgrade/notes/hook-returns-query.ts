@@ -93,7 +93,7 @@ function settersOf(app: UpgradeApp, name: string): { place: Node; value: Node | 
       place: it,
       value: writtenValue(it),
     })),
-    ...assignmentsTo(app, name).map((it) => ({ place: it, value: it.getRight() })),
+    ...assignmentsTo(app, name).map(({ node, value }) => ({ place: node, value })),
   ];
 }
 
