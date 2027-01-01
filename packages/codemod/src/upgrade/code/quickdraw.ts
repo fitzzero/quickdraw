@@ -22,6 +22,7 @@ import {
   isCore,
   isPackage,
   membersFrom,
+  moduleOf,
   sourcesOf,
   wholeModule,
 } from "./names";
@@ -406,7 +407,7 @@ export function serviceCalls(app: UpgradeApp): CallExpression[] {
 }
 
 /** Packages without quickdraw whose servers have nothing to do with its own, as Node's haven't. */
-const STRANGERS = new Set(["socket.io", "vite"]);
+const STRANGERS = new Set(["http-proxy", "miragejs", "restify", "socket.io", "vite"]);
 
 /** What makes a server of quickdraw's, or a dispatcher or a test's app, which take the same options. */
 const MAKERS = ["createServer", "createDispatcher", "createTestApp"];
@@ -435,6 +436,22 @@ export function serverCalls(
 }
 
 /**
+ * A finding at a server's `call` whose options the code doesn't show. It's a guess when
+ * another package's function gets them and none of them is one that a server has.
+ */
+export function unseenAt(app: UpgradeApp, call: CallExpression, detail: string): Finding {
+  const origin = originOf(app, call.getExpression());
+  const { owner } = origin ?? {};
+  const isStrange =
+    (origin !== undefined && exporterOf(app, origin) !== undefined) ||
+    (owner !== undefined && !isCore(owner) && isPackage(app, call.getSourceFile(), owner));
+  const isShown = ["services", "auth", "socket", "onCall"].some(
+    (name) => optionOf(app, call.getArguments()[0], name).state === "there",
+  );
+  return { ...app.at(call, detail), ...(isStrange && !isShown ? { isGuess: true } : {}) };
+}
+
+/**
  * Whether the code shows that the function which `call` calls is quickdraw's: an import of
  * it, or a member of what `initQuickdraw()` gave. A parameter, a class of the app's and what
  * another package made can have one of the same name, so whose that is stays open.
@@ -446,6 +463,25 @@ export function isQuickdraws(app: UpgradeApp, call: CallExpression): boolean {
   }
   const maker = resultOf(app, origin?.object);
   return Node.isCallExpression(maker) && isOfCore(app, maker);
+}
+
+/** Whether `file` has something of quickdraw's: an import of it, or of a file of the app's that has one. */
+export function knowsQuickdraw(app: UpgradeApp, file: SourceFile): boolean {
+  const hasImport = (it: SourceFile): boolean =>
+    it.getImportDeclarations().some((one) => isCore(moduleOf(one) ?? ""));
+  return (
+    hasImport(file) ||
+    file
+      .getImportDeclarations()
+      .flatMap((it) => [it.getDefaultImport(), ...it.getNamedImports()])
+      .map((it) => (Node.isImportSpecifier(it) ? (it.getAliasNode() ?? it.getNameNode()) : it))
+      .some((name) => {
+        const from = Node.isIdentifier(name)
+          ? declarationOf(app, name)?.getSourceFile()
+          : undefined;
+        return from !== undefined && from !== file && hasImport(from);
+      })
+  );
 }
 
 /** Every property called `name` that an object of the app sets, `{ name }` included. */

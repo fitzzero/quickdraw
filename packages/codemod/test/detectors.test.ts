@@ -3,6 +3,8 @@
 // `// here` (noteApp.ts).
 
 import { describe, expect, it } from "vitest";
+import type { OpenApp } from "../src/upgrade/app";
+import { detect } from "../src/upgrade/edits";
 import { NOTES, type UpgradeNote } from "../src/upgrade/notes";
 import { adminEditable } from "../src/upgrade/notes/admin-editable";
 import { adminServicesFields } from "../src/upgrade/notes/admin-services-fields";
@@ -1651,6 +1653,50 @@ platform.createServer({ services, socket: presets.socket }); // here: look insid
 platform.createServer({ modules, socket: presets.socket });
 `),
       );
+    }
+  });
+
+  it("is asked about once when another package's call only may make it", () => {
+    const hitsOf = (code: string): string[] => {
+      const app = noteApp(`import { createServer, options, platform } from "@acme/shared";
+${code}
+`) as OpenApp;
+      const notes = NOTES.map((note) => ({ note, version: "5.0.1" }));
+      return detect(app, notes).flatMap(({ note, findings }) =>
+        findings.map(({ line, detail }) => `${note.id} ${String(line)} ${detail ?? ""}`),
+      );
+    };
+    const redis = "io.adapter(createAdapter(pub, sub));\n";
+    for (const call of ["createServer(options)", "platform.createServer({ port, ...options })"]) {
+      const code = `${redis}${call};`;
+      const [found, ...others] = hitsOf(code);
+      expect(others).toEqual([]);
+      expect(found).toContain("connection-recovery 3 its options are built outside of the call");
+      expect(found).toContain(
+        "if it makes quickdraw's server, `loader-reads-primary` and `hook-returns-query` can be about it too",
+      );
+    }
+    // With something of a server's own it's no guess, and each note asks for itself
+    const [own, ...more] = hitsOf(`${redis}createServer({ services, ...options });`);
+    expect(own).not.toContain("can be about it too");
+    expect(more).toHaveLength(2);
+    // One note alone names no other
+    const [alone, ...rest] = hitsOf("createServer({ ...options, onCall: log, socket: {} });");
+    expect([alone, ...rest].join()).not.toContain("can be about it too");
+  });
+
+  it("is never what a library makes that is known to have no quickdraw", () => {
+    for (const name of ["http-proxy", "miragejs", "restify"]) {
+      for (const note of [hookReturnsQuery, connectionRecovery, loaderReadsPrimary]) {
+        expectPlaces(
+          note,
+          `import library, { createServer } from "${name}";
+import { options } from "@acme/shared";
+createServer(options);
+library.createServer({ ...options, port });
+`,
+        );
+      }
     }
   });
 
@@ -3449,6 +3495,29 @@ qd.defineService(taskContract, {
     );
   });
 
+  it("leaves a `share` alone beside a handler of the app's own", () => {
+    const code = `import { crud } from "@fitzzero/quickdraw-core/server";
+import { outside } from "@acme/shared";
+import { taskContract } from "@project/shared";
+const kit = crud.handlers(taskContract, { access });
+const own = async () => ({ items: [] });
+qd.defineService(taskContract, {
+  methods: {
+    list: { ...kit.list, handler: async () => ({ items: [] }), share: "all" },
+    getMany: { ...kit.getMany, share: "all", handler: own },
+    search: { ...kit.list, async handler() { return { items: [] }; }, share: "all" },
+    board: { handler: own, ...kit.list, share: "all" }, // here: on \`list\`
+    cards: { ...kit.list, handler: kit.list.handler, share: "all" }, // here: on \`list\`
+    recent: { ...kit.list, handler: outside.handler, share: "all" }, // here: on \`list\`, if its \`handler\` is still the kit's
+  },
+});
+`;
+    expectPlaces(kitShareAll, code);
+    // Only where the kit's own handler surely is
+    const shares = [...edited(kitShareAll, code).matchAll(/share: "(\w+)"/gu)].map(([, it]) => it);
+    expect(shares).toEqual(["all", "all", "all", "caller", "caller", "all"]);
+  });
+
   it("writes `caller` there and nowhere else", () => {
     const shares = [...edited(kitShareAll, methods).matchAll(/share: ("\w+")/gu)].map(
       (match) => match[1],
@@ -4513,6 +4582,7 @@ qd.createServer({ services, onCall: (record) => db.$executeRaw\`insert \${record
     const words = "if a server of quickdraw's gets this hook, look whether it's a Prisma query";
     expectPlaces(hookReturnsQuery, {
       [API]: `import { startServer } from "@acme/shared";
+import { qd } from "./qd";
 import { log } from "./log";
 pick(qd)({ services, onCall: (record) => db.call.create({ data: record }) }); // here: ${words}
 export const hooks = {
@@ -4528,6 +4598,9 @@ hooks.onCall = (record) => { dial(record); };
 `,
       "apps/api/src/log.ts": `export const log = (read) => db.read.create({ data: read }); // here: ${words}
 `,
+      "apps/api/src/qd.ts": `import { initQuickdraw } from "@fitzzero/quickdraw-core/server";
+export const qd = initQuickdraw();
+`,
       "apps/api/src/log.test.ts": "export const hooks = { onCall: (record) => seen(record) };\n",
       [WEB]: "export const props = { onCall: () => dial(user) };\n",
     });
@@ -4537,6 +4610,36 @@ qd.createServer({ services, onCall: log });
 other({ services, onCall: log });
 `;
     expect(hookReturnsQuery.detect(noteApp(code))).toHaveLength(1);
+  });
+
+  it("looks for such a hook only where the file has something of quickdraw's", () => {
+    const hook = "export const hooks = { onCall: (call) => twilio.answer(call) };";
+    const other = {
+      "apps/api/src/db.ts": `import { trackPrisma } from "@fitzzero/quickdraw-core/server";
+export const db = trackPrisma(make());
+`,
+      "apps/api/src/env.ts": "export const env = {};\n",
+    };
+    for (const head of [
+      'import { twilio } from "@acme/shared";',
+      'import { env } from "./env";',
+      'import env, { twilio } from "./nowhere";',
+      "// quickdraw calls its own hook onCall too",
+    ]) {
+      expectPlaces(hookReturnsQuery, { ...other, [API]: `${head}\n${hook}\n` });
+    }
+    for (const head of [
+      'import type { CallRecord } from "@fitzzero/quickdraw-core/server";',
+      'import { db } from "./db";',
+      'import { db as own } from "./db";',
+    ]) {
+      expectPlaces(hookReturnsQuery, { ...other, [API]: `${head}\n${hook} // here\n` });
+    }
+    // The services beside it say as much
+    expectPlaces(
+      hookReturnsQuery,
+      "export const options = { services, onCall: (record) => db.call.create(record) }; // here\n",
+    );
   });
 
   it("leaves a hook alone that returns nothing, is async or only logs", () => {

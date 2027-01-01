@@ -24,6 +24,7 @@ import {
   propertiesCalled,
   serverCalls,
   unseen,
+  unseenAt,
 } from "../code/quickdraw";
 import { isAnyFunction, isFunction, mentionsOf, wholeOf } from "../code/syntax";
 import { type Option, optionOf, within } from "../code/values";
@@ -222,7 +223,7 @@ export const connectionRecovery: UpgradeNote = {
       app.at(it, isSure(it) ? undefined : "the code doesn't show which server gets this"),
     );
     const outside = servers.filter(({ option }) => isOutside(app, option));
-    return [...written, ...outside.map(({ call }) => app.at(call, unseen(NAME)))];
+    return [...written, ...outside.map(({ call }) => unseenAt(app, call, unseen(NAME)))];
   },
   fix: (app) => {
     const servers = ownOf(app, serversOf(app));

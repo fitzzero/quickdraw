@@ -9,10 +9,12 @@ import {
   coreName,
   filesWith,
   isSetBy,
+  knowsQuickdraw,
   openFor,
   packageOf,
   propertiesCalled,
   serverCalls,
+  unseenAt,
 } from "../code/quickdraw";
 import {
   isFunction,
@@ -97,15 +99,20 @@ function settersOf(app: UpgradeApp, name: string): { place: Node; value: Node | 
   ];
 }
 
-/** Whether the object goes right into another package's function that nothing shows to make a server: neither its name nor `services`. */
+/**
+ * Whether nothing shows that the object is for quickdraw: it has no `services`, and it goes
+ * right into another package's function, or its file has nothing of quickdraw's. Other
+ * things have an `onCall` too, a telephone for example.
+ */
 function isForOthers(app: UpgradeApp, place: Node): boolean {
   const object = place.getParent();
   const user = object?.getParent();
-  return (
+  const isGiven =
     (Node.isCallExpression(user) || Node.isNewExpression(user)) &&
-    packageOf(app, user.getExpression()) !== undefined &&
-    optionOf(app, object, "services").state === "missing"
-  );
+    packageOf(app, user.getExpression()) !== undefined;
+  const hasServices =
+    Node.isObjectLiteralExpression(object) && optionOf(app, object, "services").state !== "missing";
+  return !hasServices && (isGiven || !knowsQuickdraw(app, place.getSourceFile()));
 }
 
 /**
@@ -150,7 +157,7 @@ export const hookReturnsQuery: UpgradeNote = {
         .filter(({ option }) => withOneValue(option).state === "hidden")
         .slice(0, 1)
         .map(({ name, option }) =>
-          app.at(call, openFor(option, option.state === "there" ? name : "onCall")),
+          unseenAt(app, call, openFor(option, option.state === "there" ? name : "onCall")),
         ),
     ]);
     const options = servers.flatMap(({ hooks }) => hooks.map(({ option }) => option));

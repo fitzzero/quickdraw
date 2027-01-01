@@ -6,16 +6,20 @@ import {
   type ObjectLiteralExpression,
   type PropertyAssignment,
   type ShorthandPropertyAssignment,
+  SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { kitMethodIn, kitMethodOf } from "../code/kits";
 import { coreName, propertiesCalled } from "../code/quickdraw";
 import { definedIn, membersOf, servicesOf } from "../code/services";
 import {
+  isFunction,
   isWhole,
   type Option,
   optionIn,
   plain,
+  propertyName,
+  resultOf,
   setTo,
   textOf,
   valueOf,
@@ -58,10 +62,31 @@ function isShown(app: UpgradeApp, spread: Node): boolean {
   return isOther || membersOf(app, spread).hidden.length === 0;
 }
 
+/** Why a method with a `handler` beside the kit's may be refused all the same. */
+const UNLESS = ", if its `handler` is still the kit's";
+
+/**
+ * Whose handler a method has with `spread` in it, when one is written after that: the server
+ * refuses only the kit's. `undefined` when none is, and `hidden` when the code doesn't show it.
+ */
+function handlerAfter(app: UpgradeApp, spread: Node): "app" | "hidden" | undefined {
+  const object = spread.getParentIfKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+  const properties = object.getProperties();
+  const handler = properties
+    .slice(properties.findIndex((it) => it === spread) + 1)
+    .find((it) => !Node.isSpreadAssignment(it) && propertyName(it) === "handler");
+  const written = handler && writtenValue(handler);
+  const value = plain(written);
+  if (Node.isPropertyAccessExpression(value) && kitMethodOf(app, value.getExpression())) {
+    return undefined;
+  }
+  return handler === undefined ? undefined : isFunction(resultOf(app, written)) ? "app" : "hidden";
+}
+
 /** A `share: "all"` beside something that is spread, and why it's refused or may be. */
 interface Shared {
   readonly property: PropertyAssignment | ShorthandPropertyAssignment;
-  /** The kit's method, `undefined` when the code doesn't show what is spread. */
+  /** The kit's method, `undefined` when the code doesn't show that it still is one. */
   readonly method: string | undefined;
   readonly detail: string;
 }
@@ -75,12 +100,18 @@ function sharedMethods(app: UpgradeApp): Shared[] {
       return spreads.flatMap((it): Shared[] => {
         const spread = it.getExpression();
         const method = kitMethodOf(app, spread)?.name;
-        const isClear = method === undefined && isShown(app, spread);
+        const handler = handlerAfter(app, it);
+        const isClear = handler === "app" || (method === undefined && isShown(app, spread));
         const detail =
           method === undefined
             ? "the code doesn't show whether this is a kit's method"
             : refusalOf(method);
-        return isClear || detail === undefined ? [] : [{ property, method, detail }];
+        if (isClear || detail === undefined) {
+          return [];
+        }
+        return handler === "hidden"
+          ? [{ property, method: undefined, detail: `${detail}${UNLESS}` }]
+          : [{ property, method, detail }];
       });
     });
 }
@@ -109,7 +140,7 @@ function sharedElsewhere(app: UpgradeApp): Finding[] {
         // It's the kit's handler that the server refuses.
         const why = isAsMade(app, optionIn(app, member, "handler"))
           ? "; it comes from what is spread here"
-          : ", if its `handler` is still the kit's";
+          : UNLESS;
         return isBeside ? [] : [app.at(node, `${detail}${why}`)];
       }
       // What a kit makes has no `share` that it would refuse.

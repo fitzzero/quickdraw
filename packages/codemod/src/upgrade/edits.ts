@@ -2,6 +2,7 @@
 
 import { join } from "node:path";
 import { findFormatter } from "../format";
+import { listText } from "../text";
 import { type OpenApp, openApp } from "./app";
 import type { Finding } from "./notes";
 import { type DatedNote, refuse } from "./plan";
@@ -33,9 +34,37 @@ function eachOnce(findings: readonly Finding[]): Finding[] {
   return [...new Map(places as [string, Finding][]).values()];
 }
 
+/**
+ * `hits` with one guess for a call that several notes ask about, the first one's. Whether it
+ * makes quickdraw's server is one question, so it names the other notes instead.
+ */
+function guessedOnce(hits: readonly Hit[]): Hit[] {
+  const placeOf = ({ file, line }: Finding): string => `${file}:${String(line)}`;
+  const guesses = new Map<string, string[]>();
+  for (const { note, findings } of hits) {
+    for (const place of new Set(findings.filter((it) => it.isGuess === true).map(placeOf))) {
+      guesses.set(place, [...(guesses.get(place) ?? []), note.id]);
+    }
+  }
+  return hits
+    .map((hit) => ({
+      ...hit,
+      findings: hit.findings.flatMap((it) => {
+        const [first, ...others] = it.isGuess === true ? (guesses.get(placeOf(it)) ?? []) : [];
+        if (first === undefined || (first === hit.note.id && others.length === 0)) {
+          return [it];
+        }
+        const more = listText(others.map((id) => `\`${id}\``));
+        const detail = `${it.detail ?? ""}; if it makes quickdraw's server, ${more} can be about it too`;
+        return first === hit.note.id ? [{ ...it, detail }] : [];
+      }),
+    }))
+    .filter(({ findings }) => findings.length > 0);
+}
+
 /** The notes of `notes` that touch the app as it is now. */
 export function detect(app: OpenApp, notes: readonly DatedNote[]): Hit[] {
-  return notes
+  const hits = notes
     .map(({ note, version }) => {
       try {
         return { note, version, findings: eachOnce(note.detect(app)) };
@@ -44,17 +73,19 @@ export function detect(app: OpenApp, notes: readonly DatedNote[]): Hit[] {
       }
     })
     .filter(({ findings }) => findings.length > 0);
+  return guessedOnce(hits);
 }
 
 /** The hits that are still there. One whose note can't look at the app any more stays as it was. */
 function remaining(app: OpenApp, hits: readonly Hit[]): Hit[] {
-  return hits.flatMap((hit) => {
+  const left = hits.flatMap((hit) => {
     try {
       return detect(app, [hit]);
     } catch {
       return [hit];
     }
   });
+  return guessedOnce(left);
 }
 
 /** Hears why an edit wasn't made. */
