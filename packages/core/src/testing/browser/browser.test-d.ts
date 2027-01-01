@@ -55,6 +55,8 @@ describe("test", () => {
   it("opens a page for anybody", () => {
     test("", async ({ open }) => {
       expectTypeOf(await open("ada", "/")).toEqualTypeOf<Page>();
+      expectTypeOf(await open("ada")).toEqualTypeOf<Page>();
+      expectTypeOf(await open(null, undefined, "broke")).toEqualTypeOf<Page>();
       await open({ id: "u" }, "/", "broke");
       await open(null, "/", { expectError: "broke" });
       // @ts-expect-error -- nobody is a number

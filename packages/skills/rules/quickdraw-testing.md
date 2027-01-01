@@ -296,6 +296,12 @@ test("shows a task that somebody else adds", async ({ open, seeded, server }) =>
   before it opens with `server.database.prisma`.
 - A page that logs an error fails its test. When it has to, name words of it as
   `open`'s third argument, and never filter errors.
+- To prepare a page before its first load (a route, a clock, an init script), call
+  `open(who)` without a path, and then `page.goto`. Never open a page that nobody looks at.
+- `database` in the config may name a package's export, `"@project/db/testing"`.
+- A script that builds and then runs the tests starts each command with
+  `await runWatched("turbo", ["run", "build"])`, which gives its exit code. The command
+  ends with the script, also when somebody kills it. Never write that by hand.
 - The server has no rate limits, neither quickdraw's nor those under `server`. A limiter
   in the app's own `routes` counts across all tests of a worker: switch it off with a
   setting in `env`.

@@ -63,3 +63,17 @@ test("a page goes on by paths, as `open` does", async ({ open, seeded }) => {
   await expect(page).toHaveURL(`/tasks/${seeded.projectId}`);
   await expect(page.getByText(`connected ${seeded.ada.id}`)).toBeVisible();
 });
+
+test("a page is prepared before its first load", async ({ open, seeded }) => {
+  const page = await open("ada");
+  expect(page.url()).toBe("about:blank");
+  const path = `/tasks/${seeded.projectId}`;
+  const loads: string[] = [];
+  await page.route(`**${path}`, async (route) => {
+    loads.push(route.request().url());
+    await route.continue();
+  });
+  await page.goto(path);
+  await expect(page.getByText(`connected ${seeded.ada.id}`)).toBeVisible();
+  expect(loads).toHaveLength(1);
+});

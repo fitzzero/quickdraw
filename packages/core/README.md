@@ -6275,7 +6275,8 @@ export async function seed(prisma: PrismaClient) {
 ```
 
 - **`app`** is the file that exports it. **`database`** is the module that exports
-  `database`, all of what `testDatabase` gives; without it, that's
+  `database`, all of what `testDatabase` gives: a file, or a package's export such as
+  `"@project/db/testing"`. Without it, that's
   `packages/db/src/testing.ts` of the workspace, or `testing.ts` beside the config.
 - **`web`** is the command that starts the web app, which is built already, with
   `http://localhost:4000` as the API's address (`apiUrl` says another). It runs in
@@ -6302,6 +6303,31 @@ rights than everybody has: whoever needs more is made in the seed. A page that l
 an error fails its test, and so does one that its own Content Security Policy refuses
 something. When that has to happen, `open(who, path, "words of it")` says so, and the
 test fails without it. `page.goto("/tasks")` and `toHaveURL("/tasks")` take a path too.
+
+`open(who)` without a path gives a page that has loaded nothing yet, and is signed in and
+heard already. A test gives it a route, a clock or a script of its own, or its window
+(`page.context()`), and then calls `page.goto`. `open(who, undefined, "words of it")` names
+an error that has to come.
+
+A script that builds the web app and then runs the tests starts both with `runWatched`:
+
+<!-- example: apps/browser-tests/run.ts -->
+
+```ts
+import { runWatched } from "@fitzzero/quickdraw-core/testing/browser";
+
+const built = await runWatched("turbo", ["run", "build"]);
+// 0 says that it went well, and only then do the tests run
+process.exitCode =
+  built === 0 ? await runWatched("playwright", ["test", ...process.argv.slice(2)]) : built;
+```
+
+`runWatched(command, args, { cwd, env })` resolves with the command's exit code, and finds
+the commands that the packages in `cwd` and above it brought. However the script ends, also
+by a `SIGKILL`, the command ends with all that it started: with a `SIGTERM`, and 3 seconds
+later with a `SIGKILL`. A program that leaves its group of processes, as a daemon does, goes
+on. A `SIGINT`, `SIGTERM` or `SIGHUP` to the script goes to the command, and the script gets
+its exit code. It works on Linux and macOS.
 
 The server counts nobody, since every test comes from the same address: it has none of
 quickdraw's limits for sign-ins, calls and sockets, and none that the app gives under
@@ -6803,7 +6829,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                                                                                                                                 |
 | `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                                                                                                                                 |
-| `./testing/browser` | `browserTests`, `test`, `expect`: an app in a real browser, with a server and a database for each worker; `browserTest`, `BrowserServer`, `webUrl`                                                                                                                                                                                                                                                                                                                       |
+| `./testing/browser` | `browserTests`, `test`, `expect`: an app in a real browser, with a server and a database for each worker; `browserTest`, `BrowserServer`, `webUrl`, `runWatched`                                                                                                                                                                                                                                                                                                         |
 
 [Clients](https://github.com/fitzzero/quickdraw/blob/main/docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

@@ -53,9 +53,10 @@ const untyped = {
   page: "src/page.ts",
   "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
   "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
-  // `./testing/browser` names them by their address: one to Playwright, one to the web server.
+  // `./testing/browser` names them by their address: one to Playwright, one to the web server, and one that `runWatched` starts.
   "testing/browser-setup": "src/testing/browser/globalSetup.ts",
   "testing/watchdog": "src/testing/browser/watchdog.ts",
+  "testing/keeper": "src/testing/browser/keeper.ts",
 };
 
 /**

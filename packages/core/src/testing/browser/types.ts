@@ -130,10 +130,14 @@ export interface OpenPageOptions {
   readonly expectError?: string;
 }
 
-/** Opens a page in a browser window of its own. */
+/**
+ * Opens a page in a browser window of its own. Without a `path` the page is empty, and
+ * signed in and heard already: a test prepares it, or its window (`page.context()`), and
+ * then calls `page.goto`.
+ */
 export type OpenPage<Seeded = unknown> = (
   who: Person<Seeded> | null,
-  path: string,
+  path?: string,
   options?: string | OpenPageOptions,
 ) => Promise<Page>;
 
@@ -145,7 +149,9 @@ export interface BrowserTestFixtures<Seeded> {
    * Opens a page of the app in a browser window of its own, for somebody who
    * is signed in, or for a visitor (`null`). A page that logs an error fails
    * its test, and so does one that its own policy refuses something, unless
-   * that has to happen: the third argument has words of it.
+   * that has to happen: the third argument has words of it. Without a path
+   * the page has loaded nothing yet, for a test that prepares it before its
+   * own `page.goto`.
    */
   open: OpenPage<Seeded>;
 }

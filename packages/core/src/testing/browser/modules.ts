@@ -3,7 +3,7 @@
 // are there.
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
+import nodeModule, { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { definedBy } from "../../server/app/app";
@@ -22,19 +22,43 @@ function fileAt(path: string): string | undefined {
   ].find(isFile);
 }
 
-/** An app's packages say where their code is for an `import`, and often for nothing else. */
-const IMPORT = { conditions: new Set(["node", "import", "module-sync"]) };
+/** What an `import` asks a package's `exports` for. An app's packages often have nothing else. */
+const IMPORT = ["node", "import", "module-sync"];
+
+/**
+ * Runs `find` with the conditions of an `import`. As soon as anybody has a hook, as Playwright
+ * does, Node no longer hears the `conditions` of `require.resolve`: only a hook can say them.
+ * Bun has no such hooks, so they aren't imported by their name.
+ */
+function asImport(find: () => string): string {
+  const hook = nodeModule.registerHooks?.({
+    resolve: (specifier, context, next) => next(specifier, { ...context, conditions: IMPORT }),
+  });
+  try {
+    return find();
+  } finally {
+    hook?.deregister();
+  }
+}
 
 /** The file of a package's export, as a module in `folder` would import it. */
 function exportAt(name: string, folder: string): string | undefined {
   const { resolve: find } = createRequire(join(folder, "package.json")) as unknown as {
-    resolve(name: string, options: typeof IMPORT): string;
+    resolve(name: string, options?: { readonly conditions: ReadonlySet<string> }): string;
   };
-  try {
-    return find(name, IMPORT);
-  } catch {
-    return undefined;
+  const ways = [
+    () => asImport(() => find(name, { conditions: new Set(IMPORT) })),
+    // A package that has a file for `require` alone, or a name that a tsconfig maps
+    () => find(name),
+  ];
+  for (const way of ways) {
+    try {
+      return way();
+    } catch {
+      // The next one may find it
+    }
   }
+  return undefined;
 }
 
 /** The address of the module that `option` names, from the config's `folder`. */

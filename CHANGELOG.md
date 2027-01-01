@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`open(who)` opens a page that has loaded nothing yet.** In the browser tests
+  (`./testing/browser`), `path` may be left out. The page is then empty, signed in, and
+  heard already, so a test gives it a route, a clock or an init script, and then calls
+  `page.goto`. A function of an app's own that stands in for `open` and takes only a
+  `string` as `path` doesn't compile any more. (note: none, the type check names the place
+  itself)
+
+### Added
+
+- **`runWatched(command, args, { cwd, env })`** in `./testing/browser`, for a script that
+  builds the web app and then runs the tests. It resolves with the exit code. However the
+  script ends, also by a `SIGKILL`, the command and all that it started end too. On Linux
+  and macOS.
+
+### Fixed
+
+- **`browserTests` finds a package's export as an `import` does.** With Playwright's hooks,
+  Node 24.15 and later took no notice of that. `database: "@project/db/testing"` stopped
+  with "nothing is there" when the package has its exports for `import` only. When it has a
+  `require` file too, the tests got that one, a second copy of the database's module. The
+  same goes for `app` and `seed`.
+
 ## [5.12.0] - 2027-01-01
 
 ### Behavior changes

@@ -42,7 +42,7 @@ function webFolder(folder: string): string {
 }
 
 /** `PATH` with the commands that the packages in `folder` and above it brought, as a package's own script has it. */
-function pathFrom(folder: string): string {
+export function pathFrom(folder: string): string {
   const bins: string[] = [];
   for (let at = folder; ; at = dirname(at)) {
     bins.push(join(at, "node_modules/.bin"));

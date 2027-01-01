@@ -3,11 +3,11 @@
 // be in one. The tests with a page run where Chromium is installed.
 
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url));
@@ -74,6 +74,50 @@ describe("playwright test", () => {
     expect(code).toBe(0);
   }, 60_000);
 
+  it("finds a database by the name of its package, as an import does", async () => {
+    const folder = realpathSync(mkdtempSync(join(tmpdir(), "quickdraw-browser-names-")));
+    const urlAt = (path: string): string => pathToFileURL(join(folder, path)).href;
+    const ours = JSON.stringify(new URL("index.ts", import.meta.url).href);
+    const files = {
+      "package.json": '{ "type": "module" }',
+      "tsconfig.json":
+        '{ "compilerOptions": { "allowJs": true, "paths": { "@mapped/db": ["./mapped.ts"] } } }',
+      "mapped.ts": "",
+      "app.ts": "",
+      "tests/one.spec.ts": `import { test } from ${ours}; test("one", () => {});`,
+      "node_modules/@acme/db/package.json": `{ "name": "@acme/db", "exports": {
+        "./testing": { "import": "./testing.js" },
+        "./both": { "import": "./both.js", "require": "./both.cjs" } } }`,
+      "node_modules/@acme/db/testing.js": "",
+      "node_modules/@acme/db/both.js": "",
+      "node_modules/@acme/db/both.cjs": "",
+      "playwright.config.ts": `import { browserTests } from ${ours};
+        const configs = ["@acme/db/testing", "@acme/db/both", "@mapped/db"].map((database) =>
+          browserTests({ app: "./app.ts", web: "true", database, rootDir: import.meta.dirname }));
+        for (const { use } of configs) console.log("is at", use.qdBrowserWorker.databaseUrl);
+        export default configs[0];`,
+    };
+    try {
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(folder, path)), { recursive: true });
+        writeFileSync(join(folder, path), text);
+      }
+      const config = join(folder, "playwright.config.ts");
+      const { code, output } = await node([PLAYWRIGHT, "test", "--list", "-c", config]);
+      for (const path of [
+        "node_modules/@acme/db/testing.js",
+        "node_modules/@acme/db/both.js",
+        "mapped.ts",
+      ]) {
+        expect(output).toContain(`is at ${urlAt(path)}\n`);
+      }
+      expect(output).toContain("one.spec.ts");
+      expect(code).toBe(0);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it.runIf(isChromiumThere)(
     "has pages that reach their worker's server, and fails those that log an error",
     async () => {
@@ -81,13 +125,14 @@ describe("playwright test", () => {
         playwright(["pages.spec"]),
         playwright(["fails.spec", "--project=desk"], { QD_TEST_FAILS: "1" }),
       ]);
-      expect(passes.output).toContain("16 passed");
+      expect(passes.output).toContain("18 passed");
       expect(passes.code).toBe(0);
-      expect(fails.output).toContain("4 failed");
+      expect(fails.output).toContain("5 failed");
       expect(fails.output).not.toContain("passed");
       for (const said of [
         "The page broke",
         "The page complained",
+        "The set-up complained",
         "Refused by its script-src-elem: inline",
         "what nobody says",
       ]) {

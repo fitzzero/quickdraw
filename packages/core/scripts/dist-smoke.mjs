@@ -90,7 +90,8 @@
 //   one context);
 // - the built browser tests (`./testing/browser`) are the only entry whose code
 //   or declarations import Playwright, name modules of the package that are
-//   there, and run the app that `defineApp` made, without a browser;
+//   there, run the app that `defineApp` made, without a browser, and run a
+//   command through the built keeper (`runWatched`);
 // - the built auth routes kit (`./server/auth`) imports neither express nor
 //   express-rate-limit statically, signs in through the mock provider (start,
 //   consent, callback), answers `me`, authenticates a socket by the session
@@ -481,7 +482,15 @@ const expectations = {
   },
   "./testing/mock": { symbols: ["createMockClient"], client: false },
   "./testing/browser": {
-    symbols: ["browserTests", "browserTest", "test", "expect", "BrowserServer", "webUrl"],
+    symbols: [
+      "browserTests",
+      "browserTest",
+      "test",
+      "expect",
+      "BrowserServer",
+      "webUrl",
+      "runWatched",
+    ],
     client: false,
   },
 };
@@ -1800,6 +1809,7 @@ const browserServer = await browserTesting.BrowserServer.open({
 assert.equal(await (await fetch(`${browserServer.url}/own`)).json(), "the app's");
 assert.equal(await browserServer.as("ada").echoService.say("by name"), "BY NAME");
 await browserServer.close();
+assert.equal(await browserTesting.runWatched(process.execPath, ["-e", "process.exit(3)"]), 3);
 for (const name of Object.keys(process.env)) {
   delete process.env[name];
 }

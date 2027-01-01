@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { getCallSites } from "node:util";
 import { buildConfig } from "./buildConfig";
 import { fixtures } from "./fixtures";
+import { runKept, type RunWatchedOptions } from "./runWatched";
 import type { AnyBrowserApp, BrowserTest, BrowserTestsOptions, SeededOf } from "./types";
 
 /**
@@ -73,6 +74,25 @@ export function browserTests(options: BrowserTestsOptions): PlaywrightTestConfig
 }
 
 /**
+ * Runs a command for a script that does more than start the tests, and
+ * resolves with its exit code. However the script ends, also by a `SIGKILL`,
+ * the command and all that it started end too: with a `SIGTERM`, and three
+ * seconds later with a `SIGKILL`. It finds what the packages in `cwd` and above
+ * brought, as a package's own script does. On Linux and macOS.
+ *
+ * @example
+ * const built = await runWatched("turbo", ["run", "build"]);
+ * process.exitCode = built === 0 ? await runWatched("playwright", ["test"]) : built;
+ */
+export function runWatched(
+  command: string,
+  args: readonly string[] = [],
+  options: RunWatchedOptions = {},
+): Promise<number> {
+  return runKept(beside("./keeper.ts", "./keeper.js"), command, args, options);
+}
+
+/**
  * `test` for an app that isn't the one in {@link BrowserTestRegister}, in a
  * workspace with several, or to begin with for fixtures of one's own.
  *
@@ -103,6 +123,7 @@ export const test: BrowserTest<RegisteredApp, RegisteredSeeded> = browserTest<
 
 export { expect };
 export { webUrl } from "./env";
+export type { RunWatchedOptions } from "./runWatched";
 export { BrowserServer } from "./server";
 export type {
   AnyBrowserApp,

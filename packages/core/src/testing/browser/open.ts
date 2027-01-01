@@ -141,7 +141,9 @@ export function createPageOpener(options: PageOpenerOptions): PageOpener {
         }
       });
       const page = await window.newPage();
-      await page.goto(new URL(path, webUrl).href);
+      if (path !== undefined) {
+        await page.goto(new URL(path, webUrl).href);
+      }
       return page;
     },
     finish: async () => {
