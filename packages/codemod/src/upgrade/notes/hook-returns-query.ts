@@ -5,17 +5,15 @@ import { Node, SyntaxKind } from "ts-morph";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
 import {
-  assignmentsTo,
   coreName,
   filesWith,
-  isSetBy,
   knowsQuickdraw,
   openFor,
   packageOf,
-  propertiesCalled,
   serverCalls,
   unseenAt,
 } from "../code/quickdraw";
+import { assignmentsTo, isSetBy, propertiesCalled } from "../code/settings";
 import {
   isFunction,
   type Option,

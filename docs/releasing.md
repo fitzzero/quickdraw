@@ -266,9 +266,8 @@ these are known, and left as they are. None was seen in an app. A note says noth
   its `default`.
 - **A `let` that holds `undefined`,** and a function that is bound with some of its arguments:
   `setupRedisAdapter.bind(null, io)`.
-- **The defaults of a function that merges them with what it gets,** when a note reads the
-  option by itself: `retries: all.retries` with `const all = { ...defaults, ...given }`. And
-  what the callers give, when quickdraw's call stands in the function itself.
+- **What the callers of a function give,** when quickdraw's call stands in the function itself:
+  `const start = ({ keyPrefix }) => setupRedisAdapter(io, { url, keyPrefix })`.
 - **A kit's method that is copied by hand** (`Object.assign({}, kit.list, { share: "all" })`),
   by a function that makes a function, or by its `handler` alone.
 - **ArkType's spread** (`type({ "...": base })`), for `rowless-methods`.

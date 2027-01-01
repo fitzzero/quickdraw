@@ -2,18 +2,10 @@
 // whatever name, so an app's own function of the same name is none of quickdraw's.
 
 import { isBuiltin } from "node:module";
-import {
-  type CallExpression,
-  type Identifier,
-  Node,
-  type PropertyAssignment,
-  type ShorthandPropertyAssignment,
-  type SourceFile,
-  SyntaxKind,
-} from "ts-morph";
+import { type CallExpression, type Identifier, Node, type SourceFile, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import type { Finding } from "../notes";
-import { callsOfOwn, functionOf, isAssigned, isOfCore, SETS } from "./changes";
+import { callsOfOwn, functionOf, isOfCore } from "./changes";
 import {
   declarationOf,
   exportedFrom,
@@ -35,16 +27,7 @@ import {
   parametersOf,
   propertyName,
 } from "./syntax";
-import {
-  nameIn,
-  onEveryPath,
-  type Option,
-  optionOf,
-  plain,
-  resultOf,
-  setTo,
-  textOf,
-} from "./values";
+import { onEveryPath, type Option, optionOf, plain, resultOf, setTo } from "./values";
 
 /** The sources that have one of `words` in them: the only ones worth walking through. */
 export function filesWith(app: UpgradeApp, ...words: readonly string[]): SourceFile[] {
@@ -196,6 +179,17 @@ function otherName(app: UpgradeApp, name: Identifier): string | undefined {
   return holderName(app, value);
 }
 
+/** Whether `value` is something of quickdraw's, or a variable that has it: `r` for `const r = resolver`. */
+function isCores(app: UpgradeApp, value: Node, depth = 3): boolean {
+  const declaration = Node.isIdentifier(value) ? declarationOf(app, value) : undefined;
+  const holder = Node.isBindingElement(declaration)
+    ? declaration.getParent().getParent()
+    : declaration;
+  const held = Node.isVariableDeclaration(holder) ? plain(holder.getInitializer()) : undefined;
+  const isName = Node.isIdentifier(held) || Node.isPropertyAccessExpression(held);
+  return isOfCore(app, value) || (isName && depth > 0 && isCores(app, held, depth - 1));
+}
+
 /** The name of what holds `value`: a variable, a member, a class's field, or the parameter that gets it. */
 function holderName(app: UpgradeApp, value: Node): string | undefined {
   const holder = value.getParent();
@@ -209,7 +203,7 @@ function holderName(app: UpgradeApp, value: Node): string | undefined {
   // an app hands to its functions, so only what is quickdraw's has another name there.
   const index = Node.isCallExpression(holder) ? holder.getArguments().indexOf(value) : -1;
   const taker =
-    Node.isCallExpression(holder) && index >= 0 && isOfCore(app, value)
+    Node.isCallExpression(holder) && index >= 0 && isCores(app, value)
       ? takerOf(app, holder, index)
       : holder;
   const own =
@@ -333,6 +327,10 @@ function originOfMember(
   name: string,
   depth: number,
 ): Origin {
+  // A file can take a member out of a module that takes it out of this one.
+  if (depth <= 0) {
+    return { name };
+  }
   const target = plain(owner);
   const declaration = Node.isIdentifier(target) ? declarationOf(app, target) : undefined;
   const source = importedBy(declaration);
@@ -353,6 +351,9 @@ function originOfDeclaration(
   declaration: Node | undefined,
   depth: number,
 ): Origin | undefined {
+  if (depth <= 0) {
+    return undefined;
+  }
   const source = importedBy(declaration);
   if (declaration !== undefined && source !== undefined) {
     return { name: source.name, source: { module: source.module, at: declaration } };
@@ -501,73 +502,6 @@ export function knowsQuickdraw(app: UpgradeApp, file: SourceFile): boolean {
         return from !== undefined && from !== file && hasImport(from);
       })
   );
-}
-
-/** Every property called `name` that an object of the app sets, `{ name }` included. */
-export function propertiesCalled(
-  app: UpgradeApp,
-  name: string,
-): (PropertyAssignment | ShorthandPropertyAssignment)[] {
-  return filesWith(app, name)
-    .flatMap((file) => [
-      ...file.getDescendantsOfKind(SyntaxKind.PropertyAssignment),
-      ...file.getDescendantsOfKind(SyntaxKind.ShorthandPropertyAssignment),
-    ])
-    .filter((property) => nameIn(app, property) === name);
-}
-
-/** Something that the code sets on an object that is there already. */
-export interface Assigned {
-  readonly node: Node;
-  /** What it's set to, `undefined` when that stands in no place of its own. */
-  readonly value: Node | undefined;
-}
-
-/** What one node sets as a member called `name`, if it does. */
-function assignedBy(app: UpgradeApp, node: Node, name: string): Assigned | undefined {
-  if (Node.isCallExpression(node)) {
-    // Object.defineProperty(options, "name", { value }), and Reflect.set(options, "name", value)
-    const [, key, given] = node.getArguments();
-    const callee = node.getExpression().getText();
-    const isSetter = SETS.has(callee) && callee !== "Reflect.deleteProperty";
-    const value = callee === "Reflect.set" ? given : setTo(optionOf(app, given, "value"));
-    return isSetter && textOf(app, key) === name ? { node, value } : undefined;
-  }
-  const key = Node.isElementAccessExpression(node)
-    ? textOf(app, node.getArgumentExpression())
-    : memberIn(node)?.name;
-  const parent = node.getParentOrThrow();
-  if (key !== name || !isAssigned(node)) {
-    return undefined;
-  }
-  if (Node.isBinaryExpression(parent)) {
-    const isPlain = /^(?:\?\?|\|\||&&)?=$/u.test(parent.getOperatorToken().getText());
-    return isPlain ? { node: parent, value: parent.getRight() } : undefined;
-  }
-  // ({ name: options.name } = given), and [options.name] = given
-  const isPattern = Node.isPropertyAssignment(parent) || Node.isArrayLiteralExpression(parent);
-  return isPattern ? { node: parent, value: undefined } : undefined;
-}
-
-/**
- * Every place that sets a member called `name`: `options.name = value`, in brackets and in a
- * pattern too, and `Object.defineProperty(options, "name", { value })`.
- */
-export function assignmentsTo(app: UpgradeApp, name: string): Assigned[] {
-  return filesWith(app, name)
-    .flatMap((file) => [
-      ...file.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression),
-      ...file.getDescendantsOfKind(SyntaxKind.ElementAccessExpression),
-      ...file.getDescendantsOfKind(SyntaxKind.CallExpression),
-    ])
-    .flatMap((it) => assignedBy(app, it, name) ?? []);
-}
-
-/** Whether the code shows that `option` is what `setter`, a property or an assignment, sets. */
-export function isSetBy(option: Option, setter: Node): boolean {
-  return option.state === "there"
-    ? option.node === setter
-    : option.state === "hidden" && option.by.includes(setter);
 }
 
 /**

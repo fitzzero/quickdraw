@@ -57,7 +57,6 @@ export {
   setTo,
   withOneValue,
 } from "./option";
-export { parameterOf } from "./parameters";
 export {
   isAnyFunction,
   isFunction,
@@ -74,13 +73,19 @@ function valueOfDeclaration(
   declaration: Node | undefined,
   depth: number,
 ): Node | undefined {
+  // A file can take a member out of a module that takes it out of this one.
+  if (depth <= 0) {
+    return undefined;
+  }
   if (Node.isVariableDeclaration(declaration)) {
     return isConst(declaration) ? valueOf(app, declaration.getInitializer(), depth - 1) : undefined;
   }
   if (Node.isBindingElement(declaration)) {
     // const { socket } = options
     const variable = declaration.getParent().getParent();
-    return Node.isVariableDeclaration(variable) && !declaration.getDotDotDotToken()
+    return Node.isVariableDeclaration(variable) &&
+      isConst(variable) &&
+      !declaration.getDotDotDotToken()
       ? valueOfMember(app, variable.getInitializer(), keyOf(declaration), depth - 1)
       : undefined;
   }
@@ -101,7 +106,8 @@ function valueOfMember(
   const target = plain(object);
   const from = Node.isIdentifier(target) ? wholeModule(bindingOf(target)) : undefined;
   if (target !== undefined && from !== undefined) {
-    return valueOfDeclaration(app, exportedFrom(app, target.getSourceFile(), from, name), depth);
+    const own = exportedFrom(app, target.getSourceFile(), from, name);
+    return valueOfDeclaration(app, own, depth - 1);
   }
   return valueOf(app, setTo(optionOf(app, object, name, undefined, depth)), depth - 1);
 }
@@ -153,7 +159,8 @@ function partOf(
   const whole = Node.isBindingElement(holder) ? holder.getParent().getParent() : undefined;
   return Node.isBindingElement(holder) &&
     holder.getDotDotDotToken() === undefined &&
-    Node.isVariableDeclaration(whole)
+    Node.isVariableDeclaration(whole) &&
+    isConst(whole)
     ? optionOf(app, whole.getInitializer(), keyOf(holder), from, depth - 1)
     : undefined;
 }
@@ -241,7 +248,9 @@ function heldBy(
     return holder === undefined ? MISSING : hidden(holder);
   }
   if (Node.isVariableDeclaration(holder)) {
-    return handedOn(app, holder.getInitializer(), from, depth - 1);
+    return isConst(holder)
+      ? handedOn(app, holder.getInitializer(), from, depth - 1)
+      : { ...hidden(holder), isSetLater: true };
   }
   if (isReassigned(app, holder)) {
     return { ...hidden(holder), isSetLater: true };

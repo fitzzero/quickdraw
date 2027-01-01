@@ -1,14 +1,8 @@
 // `allowCodespaces`, which `validateRedirectOrigin` ignores: it refuses a Codespace.
 
 import { Node } from "ts-morph";
-import {
-  assignmentsTo,
-  callsOf,
-  isOutside,
-  isSetBy,
-  propertiesCalled,
-  unseen,
-} from "../code/quickdraw";
+import { callsOf, isOutside, unseen } from "../code/quickdraw";
+import { assignmentsTo, isSetBy, propertiesCalled } from "../code/settings";
 import { optionOf, plain } from "../code/values";
 import type { UpgradeNote } from "../notes";
 

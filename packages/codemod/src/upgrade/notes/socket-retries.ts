@@ -3,15 +3,8 @@
 
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import {
-  assignmentsTo,
-  callsOf,
-  coreName,
-  filesWith,
-  isOutside,
-  propertiesCalled,
-  unseen,
-} from "../code/quickdraw";
+import { callsOf, coreName, filesWith, isOutside, unseen } from "../code/quickdraw";
+import { assignmentsTo, propertiesCalled } from "../code/settings";
 import { optionOf, placeOf, valueOf, withOneValue, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -74,6 +67,9 @@ export const socketRetries: UpgradeNote = {
   todo: "Take `retries` out of `socketOptions`: a connection with it is a `TypeError`. quickdraw sends a call again by itself where that is safe.",
   detect: (app) => {
     const found = handedOver(app).flatMap(({ place, options }): Finding[] => {
+      if (options === undefined) {
+        return [app.at(place, "built somewhere else: look for `retries` in it")];
+      }
       const option = optionOf(app, options, "retries");
       const isOn = option.state === "there" && !isOff(app, option.value);
       // What the call itself has on one side is refused there, whatever the other one is.

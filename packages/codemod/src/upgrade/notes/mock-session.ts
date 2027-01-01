@@ -9,7 +9,8 @@ import {
   SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { callsOf, filesWith, propertiesCalled } from "../code/quickdraw";
+import { callsOf, filesWith } from "../code/quickdraw";
+import { propertiesCalled } from "../code/settings";
 import { optionOf, plain, propertyName, resultOf, valueOf, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 

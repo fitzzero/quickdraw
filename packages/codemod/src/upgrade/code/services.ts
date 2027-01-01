@@ -6,13 +6,13 @@ import { type CallExpression, Node, type ObjectLiteralExpression } from "ts-morp
 import type { UpgradeApp } from "../app";
 import { laterOn } from "./changes";
 import { declarationOf } from "./names";
+import { canBeParameter } from "./parameters";
 import { callsOf, coreName, serviceCalls } from "./quickdraw";
 import {
   type Entered,
   nameIn,
   type Option,
   optionOf,
-  parameterOf,
   plain,
   type Setting,
   shownAs,
@@ -138,7 +138,7 @@ function partsOf(
   });
   // `{ ...handlers, ...methods }`, where `methods` is the function's parameter
   const isOpenAfter = (index: number): boolean =>
-    parts.slice(index + 1).some(({ hidden }) => hidden.some((it) => parameterOf(it) !== undefined));
+    parts.slice(index + 1).some(({ hidden }) => hidden.some(canBeParameter));
   // The last one of a name wins.
   const members = new Map(
     parts.flatMap((part, index) =>

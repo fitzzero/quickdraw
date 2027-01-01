@@ -414,7 +414,10 @@ function usesElsewhere(app: UpgradeApp, variable: Node, name: string): Node[] {
       const other = renamed(mention);
       const parent = mention.getParentOrThrow();
       if (other !== undefined) {
-        const isSame = followed(app, parent) === variable;
+        // `export { options as socket }` of what the file imports itself
+        const isOwn =
+          Node.isExportSpecifier(parent) && !parent.getExportDeclaration().hasModuleSpecifier();
+        const isSame = (isOwn ? declarationOf(app, mention) : followed(app, parent)) === variable;
         names.add(isSame ? other : word);
       } else if (isMemberFor(app, mention, variable)) {
         uses.push(parent);

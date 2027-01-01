@@ -4,7 +4,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { OpenApp } from "../src/upgrade/app";
-import { detect } from "../src/upgrade/edits";
+import { detect, guessedOnce } from "../src/upgrade/edits";
 import { NOTES, type UpgradeNote } from "../src/upgrade/notes";
 import { adminEditable } from "../src/upgrade/notes/admin-editable";
 import { adminServicesFields } from "../src/upgrade/notes/admin-services-fields";
@@ -85,6 +85,49 @@ resolver({ levelsFor });
   });
 });
 
+/** Modules can take their members from each other, and then no name leads anywhere. */
+describe("files that take their exports from each other", () => {
+  const names =
+    "admin, contract, createQuickdrawConnection, createServer, defineService, kit, options, resolver, setupRedisAdapter";
+  const use = `createServer(all.options);
+createServer({ services, socket: options, onCall: options.onCall });
+defineService(all.contract, { access: options, methods: { ...all.kit, list: options } });
+resolver(all.options);
+setupRedisAdapter(io, all.options);
+createQuickdrawConnection({ socketOptions: options });
+admin.contract(options);
+`;
+  const taken = (from: string): string => `import * as all from "${from}";
+import "@fitzzero/quickdraw-core/server";
+export const { ${names} } = all;
+${use}`;
+  const members = (from: string): string => `import * as all from "${from}";
+import "@fitzzero/quickdraw-core/server";
+${names
+  .split(", ")
+  .map((name) => `export const ${name} = all.${name};`)
+  .join("\n")}
+${use}`;
+
+  it("end for every note", () => {
+    for (const files of [
+      { "apps/api/src/a.ts": taken("./a") } as Files,
+      { "apps/api/src/a.ts": taken("./b"), "apps/api/src/b.ts": taken("./a") },
+      { "apps/api/src/a.ts": taken("./b"), "apps/api/src/b.ts": members("./a") },
+      { "apps/api/src/a.ts": members("./b"), "apps/api/src/b.ts": members("./a") },
+    ]) {
+      for (const note of NOTES) {
+        expect(() => note.detect(noteApp(files))).not.toThrow();
+        expect(() => edited(note, files, "apps/api/src/a.ts")).not.toThrow();
+      }
+    }
+    // The call is still asked about
+    expect(
+      hookReturnsQuery.detect(noteApp({ "apps/api/src/a.ts": taken("./a") })).length,
+    ).toBeGreaterThan(0);
+  });
+});
+
 /** What a call without one of its options is found by, whatever note asks. */
 describe("an option that a call doesn't have", () => {
   it("is found under every name that the function can have", () => {
@@ -119,6 +162,9 @@ import { resolver as strange } from "graphql-helpers";
       "const start = (make) => make({ levelsFor }); // here\nstart(resolver);",
       "function start(name, make) { return make({ levelsFor }); } // here\nstart(1, core.resolver);",
       "function start(this: void, make) { return make({ levelsFor }); } // here\nstart(resolver);",
+      "const own = resolver;\nconst start = (make) => make({ levelsFor }); // here\nstart(own);",
+      "const { resolver: own } = core;\nconst start = (make) => make({ levelsFor }); // here\nstart(own);",
+      "const own = core.resolver;\nconst again = own;\nconst start = (make) => make({ levelsFor }); // here\nstart(again);",
       "const start = (make = resolver) => make({ levelsFor }); // here",
       "const start = ({ make }) => make({ levelsFor }); // here\nstart({ make: resolver });",
       "const start = ({ make = resolver }) => make({ levelsFor }); // here",
@@ -134,6 +180,7 @@ import { resolver as strange } from "graphql-helpers";
       // None of these is quickdraw's
       "const make = strange;\nmake({ levelsFor });",
       "const start = (make) => make({ levelsFor });\nstart(strange);",
+      "const own = strange;\nconst start = (make) => make({ levelsFor });\nstart(own);",
       "const own = { make: strange, resolver };\nown.make({ levelsFor });",
       "const start = (make) => make({ levelsFor });\nrun(resolver, start);",
       "class Access { make = strange; start() { return this.make({ levelsFor }); } }",
@@ -759,6 +806,8 @@ export default 1;
     "apps/web/src/config.ts": config,
     "apps/web/src/barrel.ts": 'export { options as socket } from "./config";\n',
     "apps/web/src/all.ts": 'export * from "./config";\n',
+    // Without a `from`: of what the file imports itself
+    "apps/web/src/again.ts": 'import { options } from "./config";\nexport { options as again };\n',
     "apps/web/src/change.ts": `${change}\n`,
     ...more,
   });
@@ -777,6 +826,8 @@ export const App = () => <QuickdrawProvider socketOptions={${name}} />;${mark}
       'import { socket } from "./barrel";\nsocket.retries = 3;',
       'import { socket as own } from "./barrel";\nown.retries = 3;',
       'import { options } from "./all";\noptions.retries = 3;',
+      'import { again } from "./again";\nagain.retries = 3;',
+      'import { again as own } from "./again";\nown.retries = 3;',
       'const { options } = await import("./config");\noptions.retries = 3;',
       'const { options: own } = await import("./config");\nown.retries = 3;',
       'const config = await import("./config");\nconfig.options.retries = 3;',
@@ -826,6 +877,44 @@ const options = { allowed: [] };
       "[options.allowCodespaces].map(log);",
     ]) {
       expectPlaces(codespacesOrigin, `${head}${change}${call}`);
+    }
+    // The descriptors are nobody's options
+    expectPlaces(
+      codespacesOrigin,
+      `${head}Object.defineProperties(options, { allowCodespaces: { value: false } });${call}`,
+    );
+    const shared = `${head}const all = { allowCodespaces: { value: isDev } };
+Object.defineProperties(options, all); // here: has no effect
+`;
+    expectPlaces(codespacesOrigin, `${shared}${call}`);
+    const connect = (
+      change: string,
+      mark = " // here: built somewhere else: look for `retries` in it",
+    ): string =>
+      `import { createQuickdrawConnection } from "@fitzzero/quickdraw-core/client";
+const options = { url };
+${change}${mark}
+createQuickdrawConnection(options);
+`;
+    for (const change of [
+      "({ socketOptions: options.socketOptions } = env);",
+      "({ socket: options.socketOptions } = env);",
+      "[options.socketOptions] = all;",
+      'Object.defineProperty(options, "socketOptions", { get: () => env.SOCKET });',
+      'Reflect.defineProperty(options, "socketOptions", { value: env.SOCKET });',
+      "Object.defineProperties(options, { socketOptions: { get: () => env.SOCKET } });",
+    ]) {
+      expectPlaces(socketRetries, connect(change));
+    }
+    for (const value of ["{ retries: 3 }", "{ retries: 0 }"]) {
+      const mark = value.includes("3") ? " // here" : "";
+      for (const change of [
+        `Object.defineProperties(options, { socketOptions: { value: ${value} } });`,
+        `Object.defineProperty(options, "socketOptions", { value: ${value} });`,
+        `Reflect.set(options, "socketOptions", ${value});`,
+      ]) {
+        expectPlaces(socketRetries, connect(change, mark));
+      }
     }
     const recovery = (change: string): string => `${QD}const options = { services, socket: {} };
 ${change} // here
@@ -1270,6 +1359,19 @@ function options(given) { given.port = 1; return { services, db, onCall: given.o
 qd.createServer(options({ onCall: quiet }));
 `,
     );
+    // What is spread after the harmless one, in the call itself too
+    for (const use of [
+      "{ services, onCall: quiet, ...given }",
+      "{ services, ...defaults, ...given }",
+    ]) {
+      const [found] = hookReturnsQuery.detect(
+        noteApp(`const quiet = ${quiet};
+const defaults = { onCall: quiet, onCollectionRead: quiet, onCollectionReadStart: quiet };
+export const start = (given) => qd.createServer(${use});
+`),
+      );
+      expect(found?.line).toBe(3);
+    }
     // One value, however it gets there
     for (const use of [
       "options()",
@@ -1284,6 +1386,38 @@ qd.createServer(${use});
 `,
       );
     }
+  });
+
+  it("isn't what a `let` held first, when a pattern declares it", () => {
+    const set = (kind: string, body: string): string =>
+      `${kind} { redis, name } = { redis: { url, keyPrefix: "app" }, name: "app" };\n${body}`;
+    for (const [helper, use] of [
+      [set("let", "if (isProd) { redis = { url }; }"), "redis"],
+      [set("let", "if (isProd) { redis = { url }; }"), "{ url, ...redis }"],
+      [
+        `const make = () => { ${set("let", "if (isProd) { name = undefined; }")} return { url, keyPrefix: name }; };`,
+        "make()",
+      ],
+      [
+        `const make = () => { ${set("let", "if (isProd) { redis = { url }; }")} return redis; };`,
+        "make()",
+      ],
+    ] as const) {
+      expectPlaces(redisKeyPrefix, redis(helper, use, HIDDEN));
+      expectPlaces(
+        redisKeyPrefix,
+        redis(helper.replace("let {", "const {").replace(/if \(.*?; \}/u, ""), use),
+      );
+    }
+    expectPlaces(
+      socketRetries,
+      `let { retries } = { retries: 0 };
+if (isProd) { retries = 3; }
+createQuickdrawConnection({ url, socketOptions: { retries } }); // here
+const { retries: never } = { retries: 0 };
+createQuickdrawConnection({ url, socketOptions: { retries: never } });
+`,
+    );
   });
 
   it("is answered soon when functions lead to many others", () => {
@@ -1751,7 +1885,7 @@ platform.createServer({ modules, socket: presets.socket });
 ${code}
 `) as OpenApp;
       const notes = of.map((note) => ({ note, version: "5.0.1" }));
-      return detect(app, notes).flatMap(({ note, findings }) =>
+      return guessedOnce(detect(app, notes)).flatMap(({ note, findings }) =>
         findings.map(({ line, detail }) => `${note.id} ${String(line)} ${detail ?? ""}`),
       );
     };
@@ -2588,7 +2722,12 @@ const kit = crud.handlers(messageContract, { access: { get: { entry: "Read" }, u
       ["post: cached(method(custom(isMember), handler)),", "is `custom(...)`"],
       ["post: checked(handler, custom(isMember)),", "is `custom(...)`"],
       ["post: method(custom(isMember), handler, isOpen),", "unless a `rowless` that the code"],
-      ["post: open({ access: custom(isMember), ...outside }),", "unless a `rowless` that the code"],
+      [
+        "post: open({ access: custom(isMember), ...outside }),",
+        "stands where the code doesn't show it",
+      ],
+      ["post: open({ access: byRow, ...outside }),", "stands where the code doesn't show it"],
+      ["post: open({ ...outside, access: custom(isMember) }),", "unless a `rowless` that the code"],
       ["post: method(outside, handler),", "is `outside`, which the code doesn't show here"],
       ["post: method(...outside),", "stands where the code doesn't show it"],
     ]) {
@@ -2598,7 +2737,6 @@ const kit = crud.handlers(messageContract, { access: { get: { entry: "Read" }, u
       "post: method(custom(isMember), handler, true),",
       "post: method(byRow, handler),",
       "post: open({ access: custom(isMember), handler, rowless: true }),",
-      "post: open({ access: byRow, ...outside }),",
       "post: cached(method(custom(isMember), handler, true)),",
       "post: checked(handler),",
       "get: cached(kit.get),",
@@ -3011,6 +3149,9 @@ export const define = (methods, options) => qd.defineService(messageContract, { 
       ["...handlers, post, ...methods", "`post`, `get` of"],
       ["...handlers, post, ...options.methods", "`post`, `get` of"],
       ["...handlers, post, ...(methods ?? {})", "`post`, `get` of"],
+      ["...handlers, post, ...(isOwn && methods)", "`post`, `get` of"],
+      ["...handlers, post, ...(isOwn ? methods : {})", "`post`, `get` of"],
+      ["...handlers, post, ...(isOwn ? {} : options.methods)", "`post`, `get` of"],
       ["...handlers, ...methods, post", "`get` of"],
       ["...{ ...handlers, post, ...methods }", "`post`, `get` of"],
       ["post, ...methods, ...handlers", "`post` of"],
@@ -3739,6 +3880,66 @@ qd.defineService(taskContract, {
     expect(shares).toEqual(["all", "all", "all", "caller", "caller", "all"]);
   });
 
+  it("edits a `share` only where nothing after the kit's method can bring another handler", () => {
+    const code = (
+      method: string,
+      mark = "",
+    ): string => `import { crud } from "@fitzzero/quickdraw-core/server";
+import { outside } from "@acme/shared";
+import { taskContract } from "@project/shared";
+const kit = crud.handlers(taskContract, { access });
+const HANDLER = "handler";
+const handler = async () => ({ items: [] });
+const own = { handler };
+const wrap = (given) => ({ handler: given });
+export const define = (overrides, name) =>
+  qd.defineService(taskContract, { methods: { list: ${method} } });${mark}
+`;
+    const UNLESS = " // here: on `list`, if its `handler` is still the kit's";
+    for (const [method, mark] of [
+      // The app's own handler, however it gets there
+      ['{ ...kit.list, ...own, share: "all" }', ""],
+      ['{ ...kit.list, share: "all", ...own }', ""],
+      ['{ ...kit.list, ...{ ttlMs: 5, handler: async () => [] }, share: "all" }', ""],
+      ['{ ...kit.list, ...wrap(handler), share: "all" }', ""],
+      ['{ ...kit.list, [HANDLER]: handler, share: "all" }', ""],
+      ['{ ...kit.list, ...overrides, handler, share: "all" }', ""],
+      // Another method of the kit's takes its place, and that one may have it
+      ['{ ...kit.list, ...kit.get, share: "all" }', ""],
+      // What can bring one, or the kit's back
+      ['{ ...kit.list, ...overrides, share: "all" }', UNLESS],
+      ['{ ...kit.list, ...outside, share: "all" }', UNLESS],
+      ['{ ...kit.list, share: "all", ...overrides }', " // here: on `list`, if its `"],
+      ['{ ...kit.list, handler, ...overrides, share: "all" }', UNLESS],
+      ['{ ...kit.list, handler: own.handler, ...overrides, share: "all" }', UNLESS],
+      ['{ ...kit.list, ...(isLive ? own : {}), share: "all" }', UNLESS],
+      ['{ ...kit.list, ...(isLive ? { handler: kit.list.handler } : own), share: "all" }', UNLESS],
+      ['{ ...kit.list, ...(isLive ? own : { handler: kit.list.handler }), share: "all" }', UNLESS],
+      ['{ ...kit.list, [name]: handler, share: "all" }', UNLESS],
+      ['{ ...kit.list, handler: overrides.handler, share: "all" }', UNLESS],
+    ] as const) {
+      expectPlaces(kitShareAll, code(method, mark));
+      expect(edited(kitShareAll, code(method))).toBe(code(method));
+    }
+    for (const method of [
+      '{ ...kit.list, ...{ ttlMs: 5 }, share: "all" }',
+      '{ ...kit.list, ttlMs: 5, share: "all" }',
+      '{ ...overrides, ...own, ...kit.list, share: "all" }',
+      '{ ...kit.list, handler: kit.list.handler, share: "all" }',
+      '{ ...kit.list, ...{ handler: kit.list.handler }, share: "all" }',
+    ]) {
+      expectPlaces(kitShareAll, code(method, " // here: on `list`"));
+      expect(edited(kitShareAll, code(method))).toContain('share: "caller"');
+    }
+    // One that is set later
+    const later = `import { crud } from "@fitzzero/quickdraw-core/server";
+const kit = crud.handlers(taskContract, { access });
+const list = { ...kit.list, share: "all" };
+list.handler = async () => ({ items: [] });
+`;
+    expect(edited(kitShareAll, later)).toBe(later);
+  });
+
   it("writes `caller` there and nowhere else", () => {
     const shares = [...edited(kitShareAll, methods).matchAll(/share: ("\w+")/gu)].map(
       (match) => match[1],
@@ -4418,7 +4619,11 @@ createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : own });
 createQuickdrawConnection({ url, socketOptions: { ...{ retries: 0, ...own } } }); // here: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: { retries: 0, ...{ ...own, url } } }); // here: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: { ...own, retries: 0 } });
-createQuickdrawConnection({ url, socketOptions: { retries: 0, ...outside } });
+// What is spread after it can have another one, and what stands before it can't
+createQuickdrawConnection({ url, socketOptions: { retries: 0, ...outside } }); // here: may have another value
+createQuickdrawConnection({ url, socketOptions: { ...outside, retries: 0 } });
+createQuickdrawConnection({ url, socketOptions: { retries: 0, ...{ ackTimeout } } });
+export const connect = (given) => createQuickdrawConnection({ url, socketOptions: { ...none(), ...given } }); // here: may have another value
 `,
     });
   });

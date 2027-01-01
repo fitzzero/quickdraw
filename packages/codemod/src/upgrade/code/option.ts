@@ -156,7 +156,9 @@ export function oneOf(options: readonly Option[], isPartly: boolean): Option {
   const isSame = there.every(
     (it) => it.from === first.from && it.value?.getText() === first.value?.getText(),
   );
-  const isVarying = !isSame || there.some((it) => it.isVarying === true);
+  // What stands after it in an object, and isn't shown, can have another one: the last come first here.
+  const isOpen = options.slice(0, options.indexOf(first)).some(({ state }) => state === "hidden");
+  const isVarying = !isSame || isOpen || there.some((it) => it.isVarying === true);
   const isReplaced = isSetLater || first.isReplaced === true;
   return { ...first, isPartly, isEmptied, isUnseen, isVarying, isReplaced };
 }

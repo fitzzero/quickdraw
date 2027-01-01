@@ -15,17 +15,15 @@ import type { UpgradeApp } from "../app";
 import { usesOf } from "../code/changes";
 import { declarationOf, exportedFrom, importedBy, isCore, moduleOf } from "../code/names";
 import {
-  assignmentsTo,
   filesWith,
   isOutside,
   isQuickdraws,
-  isSetBy,
   packageOf,
-  propertiesCalled,
   serverCalls,
   unseen,
   unseenAt,
 } from "../code/quickdraw";
+import { assignmentsTo, isSetBy, propertiesCalled } from "../code/settings";
 import { isAnyFunction, isFunction, mentionsOf, wholeOf } from "../code/syntax";
 import { type Option, optionOf, within } from "../code/values";
 import type { UpgradeNote } from "../notes";

@@ -43,6 +43,19 @@ export function parameterOf(
   return Node.isParameterDeclaration(holder) ? holder : undefined;
 }
 
+/** Whether `node` can come to a parameter, on a side of a condition too: `isOwn && methods`, `isOwn ? methods : {}`. */
+export function canBeParameter(node: Node | undefined): boolean {
+  const value = plain(node);
+  if (Node.isConditionalExpression(value)) {
+    return [value.getWhenTrue(), value.getWhenFalse()].some(canBeParameter);
+  }
+  if (Node.isBinaryExpression(value)) {
+    const isAnd = value.getOperatorToken().getText() === "&&";
+    return canBeParameter(value.getRight()) || (!isAnd && canBeParameter(value.getLeft()));
+  }
+  return parameterOf(value) !== undefined;
+}
+
 /** The call that led into the function of `parameter`. */
 export function entryOf(
   parameter: ParameterDeclaration,

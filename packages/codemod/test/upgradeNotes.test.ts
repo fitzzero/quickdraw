@@ -275,6 +275,27 @@ describe("the edits of an upgrade", () => {
     expect(seen).toEqual([[place], [place]]);
   });
 
+  it("leave a guess of several notes as it was, with the names of the others", () => {
+    const guess = (id: string): UpgradeNote => ({
+      ...editable,
+      id,
+      detect: (app) => editable.detect(app).map((found) => ({ ...found, isGuess: true })),
+    });
+    const line =
+      "without `editable`; if it makes quickdraw's server, `editable` can be about it too";
+    // With an edit somewhere else, which has the notes look again, and without one
+    for (const edits of [[recovery], []]) {
+      for (const mode of [["--check"], []]) {
+        const root = formattedApp(`guess-${String(edits.length)}${mode.join("")}`);
+        const { out } = runUpgrade(root, mode, book(...edits, guess("share"), guess("editable")));
+        expect(out.split("\n").filter((text) => text.includes("`admin.contract`"))).toEqual([
+          expect.stringContaining(line),
+        ]);
+        expect(left(out)).toEqual(["share"]);
+      }
+    }
+  });
+
   it("can move the lines of what is left, once they are formatted", () => {
     const root = formattedApp("edits-lines");
     const long: UpgradeNote = {
