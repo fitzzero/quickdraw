@@ -19,12 +19,15 @@ const packageDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Real files, since the plugin reads what a page imports. Inside the package, which finds itself by its name. */
 const pagesDir = join(packageDir, "node_modules/.cache/page-size");
 
-/** What a page uses, and the most bytes that it may load. */
+/**
+ * What a page uses, and the most bytes that it may load. Leave some 30 bytes free: the package's version is in the
+ * client, and another one alone moves a page by a dozen, so a release could break the check.
+ */
 const PAGES = {
   row: [["holdEntity"], 37_500],
-  people: [["holdEntities"], 37_500],
+  people: [["holdEntities"], 37_600],
   list: [["holdCollection", "callData"], 40_000],
-  feed: [["holdStream", "callData"], 38_000],
+  feed: [["holdStream", "callData"], 38_100],
   writes: [["holdCollection", "mutationOf"], 44_500],
   form: [["holdEntity", "editsOf"], 50_500],
   asks: [["holdQuery"], 41_500],
