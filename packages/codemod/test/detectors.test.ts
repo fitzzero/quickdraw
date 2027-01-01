@@ -882,6 +882,7 @@ export const pages = [
   <QuickdrawProvider url="/" {...preset.socket}>{children}</QuickdrawProvider>, // here
   <QuickdrawProvider socketOptions={{}} {...preset} />, // here
   <QuickdrawProvider {...preset} socketOptions={{}} />,
+  <QuickdrawProvider {...preset} url="/" />, // here
   <QuickdrawProvider {...own} />,
   <QuickdrawProvider url="/" />,
   <Other {...preset} />,
@@ -1138,6 +1139,14 @@ const all = () => ({ ...config(), port });`,
       ["", '{ url, keyPrefix: isProd ? "app" : undefined }', DECIDES],
       ["", '{ url, keyPrefix: isProd && "app" }', DECIDES],
       ["", "{ url, keyPrefix: isProd ? env.NAME : undefined }", DECIDES],
+      ["", "{ url, ...(isProd ? { keyPrefix: env.NAME } : {}) }", DECIDES],
+      ["", "isProd ? { url, keyPrefix: env.NAME } : { url, keyPrefix: undefined }", DECIDES],
+      [
+        "",
+        'isProd ? { url, keyPrefix: env.NAME } : { url, keyPrefix: isOpen ? "a" : undefined }',
+        DECIDES,
+      ],
+      ["", 'isProd ? { url, keyPrefix: env.NAME } : { url, keyPrefix: "app" }', ""],
       ["", "{ url, keyPrefix: env.NAME || undefined }", DECIDES],
       ["", `{ ...${full}, ...(isProd ? { keyPrefix: undefined } : {}) }`, DECIDES],
       [`const options = isProd ? ${full} : ${bare};`, "options", DECIDES],
@@ -1880,6 +1889,35 @@ export const auth = {
     expectPlaces(loaderReadsPrimary, files);
     // A loader that servers share is named once, by the server that is sure to have an adapter.
     expect(said(files)).toEqual([LOOK, LOOK]);
+  });
+
+  it("is sure of a server by its own adapter, whatever else it has or the app installs", () => {
+    const auth = "auth: { authenticate, loadServiceAccess: load }";
+    const own = `qd.createServer({ services, cluster, socket: { adapter }, ${auth} }); // here: ${LOOK}\n`;
+    expectPlaces(loaderReadsPrimary, own);
+    expect(said(own)).toEqual([LOOK]);
+    // The other server has none, and the installed package is the first one's
+    const manifest = JSON.stringify({
+      name: "@project/api",
+      dependencies: { "@socket.io/redis-adapter": "1.0.0" },
+    });
+    expectPlaces(loaderReadsPrimary, {
+      [API]: `${own}qd.createServer({ services, ${auth} });\n`,
+      "apps/api/package.json": manifest,
+    });
+    // Only a package.json installs one
+    const alone = `qd.createServer({ services, ${auth} });\n`;
+    expectPlaces(loaderReadsPrimary, { [API]: alone, "docs/cluster.json": manifest });
+    expectPlaces(loaderReadsPrimary, {
+      [API]: alone.replace("\n", ` // here: ${DOUBT}\n`),
+      "apps/api/package.json": manifest,
+    });
+    // server.io!
+    const later = `const server = await qd.createServer({ services, ${auth} }); // here: ${LOOK}
+setupRedisAdapter(server.io!, { url });
+`;
+    const code = `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";\n${later}`;
+    expect(said(code)).toEqual([LOOK]);
   });
 
   it("follows an adapter that is set later to the server it goes on, and to no other one", () => {
@@ -3606,6 +3644,31 @@ qd.defineService(taskContract, {
     );
   });
 
+  it("knows which of the kits' methods depend on who asks", () => {
+    const methodOf = (kit: string, name: string, mark: string): string =>
+      `import { ${kit} } from "@fitzzero/quickdraw-core/server";
+import { taskContract } from "@project/shared";
+const kit = ${kit}.handlers(taskContract, { access });
+qd.defineService(taskContract, { methods: { ${name}: { ...kit.${name}, share: "all" } } });${mark}
+`;
+    for (const [kit, name] of [
+      ...[["crud", "list"] as const, ["crud", "getMany"] as const, ["search", "search"] as const],
+      ...[["sharing", "listShares"] as const, ["sharing", "listMembers"] as const],
+      ...[["admin", "adminList"] as const, ["admin", "adminGet"] as const],
+    ]) {
+      const code = methodOf(kit, name, ` // here: on \`${name}\``);
+      expectPlaces(kitShareAll, code);
+      expect(edited(kitShareAll, code)).toContain('share: "caller"');
+    }
+    for (const [kit, name] of [
+      ["crud", "get"],
+      ["admin", "adminMeta"],
+      ["admin", "adminSubscribers"],
+    ] as const) {
+      expectPlaces(kitShareAll, methodOf(kit, name, ""));
+    }
+  });
+
   it("leaves a `share` alone beside a handler of the app's own", () => {
     const code = `import { crud } from "@fitzzero/quickdraw-core/server";
 import { outside } from "@acme/shared";
@@ -3883,6 +3946,9 @@ new Server(http, make());`,
       `const make = () => (${options});${HERE}
 start(make);
 qd.createServer({ services, socket: make() });`,
+      `const make = () => (${options});${HERE}
+qd.createServer({ services, socket: make() });
+qd.createServer({ services, socket: keep(make) });`,
       `const make = () => { const own = ${options};${HERE}
   new Server(http, own);
   return own; };
@@ -3906,9 +3972,32 @@ qd.createServer({ services, socket });`,
 qd.createServer({ services, socket: make() });`,
       `const socket: { connectionStateRecovery: object } = ${options};${HERE}
 qd.createServer({ services, socket });`,
+      `import type { ServerOptions } from "socket.io";
+const socket: ServerOptions & { connectionStateRecovery: object } = ${options};${HERE}
+qd.createServer({ services, socket });`,
+      `import type { ServerOptions } from "socket.io";
+const socket: Partial<ServerOptions> & Own = ${options};${HERE}
+qd.createServer({ services, socket });`,
+      `const socket: object = ${options};${HERE}
+qd.createServer({ services, socket });`,
+      `qd.createServer({ services, socket: ${options} as Options });${HERE}`,
+      `qd.createServer({ services, socket: <Options>${options} });${HERE}`,
     ]) {
       expectPlaces(connectionRecovery, `${head}${code}\n`);
       expect(edited(connectionRecovery, `${head}${code}\n`)).toBe(`${head}${code}\n`);
+    }
+    // By another name, or as a member, also when it's quickdraw's server that gets it there
+    for (const own of [
+      'import { options as own } from "./app";\nqd.createServer({ services, socket: own });',
+      'import * as app from "./app";\nqd.createServer({ services, socket: app.options });',
+    ]) {
+      const files = {
+        [API]: `${head}export const options = ${options};
+qd.createServer({ services, socket: options });
+`,
+        "apps/api/src/own.ts": `${QD}${own}\n`,
+      };
+      expect(edited(connectionRecovery, files)).toBe(files[API]);
     }
     // Another file that has the whole module can take it by any name
     for (const own of [
@@ -3943,6 +4032,15 @@ qd.createServer({ services, socket: isLive ? make() : {} });`,
       `import type { ServerOptions } from "socket.io";
 const socket: Partial<ServerOptions> = ${options};
 qd.createServer({ services, socket });`,
+      `import type { ServerOptions } from "socket.io";
+const socket: Readonly<Omit<Pick<ServerOptions, "cors" | "pingInterval">, "cors">> = ${options};
+qd.createServer({ services, socket });`,
+      `import type { SocketOptions } from "@fitzzero/quickdraw-core/server";
+const socket = ${options} satisfies SocketOptions;
+qd.createServer({ services, socket });`,
+      `const socket: any = ${options};
+qd.createServer({ services, socket });`,
+      `qd.createServer({ services, socket: isLive && ${options} });`,
       `import * as config from "./config";
 export const socket = ${options};
 qd.createServer({ services, socket, port: config.port });`,
@@ -3954,6 +4052,13 @@ qd.createServer({ services, socket, port: config.port });`,
       };
       expect(edited(connectionRecovery, files)).not.toContain("connectionStateRecovery");
     }
+  });
+
+  it("takes nothing out but the option where the object has another name", () => {
+    const code = `${QD}const all = { io: { connectionStateRecovery: {} } };
+qd.createServer({ services, socket: all.io });
+`;
+    expect(edited(connectionRecovery, code).replaceAll(/\s+/gu, " ")).toContain("{ io: { } }");
   });
 
   it("is sure of it when only another part of `socket` is set later", () => {
@@ -4245,6 +4350,14 @@ createQuickdrawConnection({ url, socketOptions: isDev ? none() : outside }); // 
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : { retries: 3 } }); // here
 createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : { retries: 3 } }); // here: may have another value: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 3 } : { retries: 0 } }); // here
+createQuickdrawConnection({ url, socketOptions: either({ retries: 3 }, { retries: 0 }) }); // here: may have another value
+const later = { retries: 3 };
+if (isDev) { later.retries = 0; }
+createQuickdrawConnection({ url, socketOptions: later }); // here: built somewhere else: look for
+createQuickdrawConnection({ url, socketOptions: { retries: false } });
+createQuickdrawConnection({ url, socketOptions: { retries: null } });
+createQuickdrawConnection({ url, socketOptions: { retries: 0 } });
+createQuickdrawConnection({ url, socketOptions: { retries: undefined } });
 createQuickdrawConnection({ url, socketOptions: isDev ? { retries: 0 } : { retries: 0, ackTimeout } });
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : none() }); // here: look for \`retries\` in it
 createQuickdrawConnection({ url, socketOptions: isDev ? none() : { ackTimeout } });

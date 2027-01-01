@@ -51,7 +51,12 @@ function givenTo(app: UpgradeApp, declaration: Node | undefined): Node[] {
     return [];
   }
   const fn = parameter.getParent();
-  const index = isFunction(fn) ? fn.getParameters().indexOf(parameter) : -1;
+  const index = isFunction(fn)
+    ? fn
+        .getParameters()
+        .filter((it) => it.getName() !== "this")
+        .indexOf(parameter)
+    : -1;
   const given = index < 0 ? [] : callsOfOwn(app, fn).map((call) => call.getArguments()[index]);
   const preset = isPart ? declaration.getInitializer() : undefined;
   return [

@@ -130,8 +130,7 @@ function sharedElsewhere(app: UpgradeApp): Finding[] {
       const method = kitMethodIn(app, member)?.name;
       const detail = method === undefined ? undefined : refusalOf(method);
       const share = optionIn(app, member, "share");
-      const isVarying = share.state === "there" && share.isVarying === true;
-      const mode = isVarying ? undefined : textOf(app, setTo(share));
+      const mode = textOf(app, setTo(share));
       if (detail === undefined || mode === "caller" || share.state === "missing") {
         return [];
       }
