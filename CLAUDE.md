@@ -4,7 +4,7 @@
 fullstack services: contracts (`defineContract`), services
 (`qd.defineService`) with declared access and row policies, tracked Prisma
 writes that drive live entities, collections and change topics, kits
-(read/write, search, sharing, admin, presence and streams, auth routes),
+(read/write, search, sharing, admin, presence and streams, auth routes, push),
 Socket.IO, HTTP, MCP and in-process transports, and a typed React client over
 TanStack Query. The reference consumer is the template,
 `fitzzero/quickdraw-starter`, migrated to 5.0 on the release candidates. It was
@@ -83,12 +83,13 @@ before a server starts and the README's table of columns follow), `./server/expr
 `./server/mcp`, `./server/otel`, `./prisma`, `./prisma/postgres` (`openDatabase`, the
 only entry that loads `pg` and Prisma's adapter), `./client` (opens with
 `"use client"`), `./client/core` (the client without React or TanStack:
-the connection, calls, auth helpers, peer links and host mode, the live
-store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
+the connection, calls, auth helpers, the switch for notifications, peer links and
+host mode, the live store (`liveStoreOf`, `holdEntity`, `holdCollection`, `holdStream`), plus
 `./utils`; `./client` re-exports it), `./utils` (isomorphic:
 `createServerCaller`, cache keys, formatting), `./bundler` (`forPages`, for an
 app's build in Node: plugins that give each page only the client functions it
-uses, and only what the client reads of a contract), `./page` (what such a cut
+uses, and only what the client reads of a contract; `pushWorkerScript`, the push kit's
+service worker as text), `./page` (what such a cut
 contract is made with; only `forPages` imports it), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
 `./testing/mock` and `./testing/prisma`, with one tsup entry per export and
 shared chunks (`splitting`), an entry for each file that `src/client/core.ts`

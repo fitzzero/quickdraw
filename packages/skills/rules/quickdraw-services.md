@@ -516,6 +516,20 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   waits `limits.callTimeoutMs` plus 2 s, or its connection's `timeoutMs`.
   The statements of `prepare` and `onWrite` get the development checks a
   handler's do.
+- `push.contract()` with a whole service, `push.service(pushContract)`:
+  notifications for whoever doesn't have the app open.
+  `export const pushService = qd.defineService(pushContract, push.service(pushContract));`
+  goes into the app's `services`, and the table `PushSubscription` into its Prisma
+  schema (README, "Push kit"). Whoever should hear of something is told with
+  `push.send(ctx, { to, title, body, url, tag })`, once the write is stored and never
+  inside its transaction. It returns nothing: don't await it, and don't look first
+  whether somebody is online, since whoever has the app open gets none. `tag` is one
+  for each thing that it is about, so the next one takes the place of the last. Never
+  import `web-push`, keep the keys elsewhere than in `VAPID_PUBLIC_KEY`,
+  `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`, write a route for the service worker in an
+  app of `defineApp`'s, or hand the service to agents. A test gives the service a
+  `transport` of its own. `push.contract({ admin: true })` with `entity: push.entity`
+  has a list for an admin's page.
 
 ## Realtime
 

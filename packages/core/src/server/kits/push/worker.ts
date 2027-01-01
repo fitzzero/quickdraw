@@ -1,8 +1,9 @@
 // The service worker of an app with notifications, as text. A browser takes a
 // worker only from the app's own address, so an app has a file of its own there
-// (`public/sw.js`) with one line, which loads this text from the server:
+// (`public/sw.js`) with two lines, which load this text from the server:
 //
-//   importScripts(new URL("/api/push/sw.js", new URL(self.location.href).searchParams.get("apiUrl") || self.location.origin).href);
+//   const api = new URL(location.href).searchParams.get("apiUrl") || location.origin;
+//   importScripts(new URL("/api/push/sw.js", api).href);
 //
 // An app whose pages may load no script from another address writes the text
 // into that file when it's built (`pushWorkerScript` on `./bundler`).

@@ -442,6 +442,24 @@ contracts: "src/contracts" })` (esbuild, tsup) or `forPages.vite({ contracts:
   specification, `examples/godot` a GDScript client written from it, and
   `docs/clients.md` compares the ways in.
 
+## Notifications
+
+- The switch for notifications that come while no page is open is
+  `usePush(qd.push, { key })`, or without React
+  `pushOf(connection, { contract, key })`, made once for a page. Hand its `toggle`
+  (`{ on, onToggle }`) to the app's switch and its `sendTest` to a button, where `null`
+  means disabled, and show `wrong`, a whole sentence, beside them. `key` is the
+  server's `VAPID_PUBLIC_KEY`, as the web app's build gets it.
+- Never call `Notification.requestPermission()`, `pushManager` or
+  `navigator.serviceWorker.register()` yourself, ask for the permission as a page
+  loads, or store whether notifications are on: the browser knows that. A page that
+  only needs the service worker calls `registerServiceWorker(API_URL)`.
+- `public/sw.js` has the two lines of the README's push kit, and never code of your
+  own for `push`, `notificationclick` or `pushsubscriptionchange`.
+- Words of the app's own go into `why(error, attempt)`, with `whyOfPush` for the
+  rest. Where people share a browser, call `switchPushOff` before `signOut`: a
+  sign-out leaves notifications on.
+
 ## Do not
 
 - Do not use the socket (`socket.emit`, `socket.on`) or hand-written

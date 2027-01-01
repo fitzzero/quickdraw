@@ -2,6 +2,7 @@
 // a click goes, and how it tells the server of a browser's new address. Its text
 // runs beside other code of the app's own file, as `importScripts` runs it.
 
+import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { pushWorkerScript as forBuilds } from "../../../bundler";
@@ -206,5 +207,24 @@ describe("a browser with a new address", () => {
     const { fetch, give } = browser({}, `${APP}/sw.js`);
     await give("pushsubscriptionchange", { newSubscription: subscription("new") });
     expect(fetch.mock.calls[0]?.[0]).toBe(`${APP}/api/push/resubscribe`);
+  });
+});
+
+describe("the app's own file", () => {
+  // The README's, so the one that an app copies
+  const file = readFileSync(
+    new URL("../../../../test/readme/apps/web/public/sw.js", import.meta.url),
+    "utf8",
+  );
+
+  it.each([
+    ["the server that the page named", `?apiUrl=${encodeURIComponent(API)}&v=1`, API],
+    ["its own address, when that's where the server is", "?apiUrl=&v=1", APP],
+    ["its own address, when no page named a server", "", APP],
+  ])("loads the worker from %s", (_what, search, server) => {
+    const importScripts = vi.fn();
+    const location = new URL(`${APP}/sw.js${search}`);
+    runInContext(file, createContext({ importScripts, URL, location }));
+    expect(importScripts).toHaveBeenCalledExactlyOnceWith(`${server}/api/push/sw.js`);
   });
 });

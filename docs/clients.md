@@ -65,6 +65,7 @@ query no `watch`. The kits' lists have none.
 | see which services an admin may, and draw their pages      | `useAdminServices`, `adminOf`               | `holdAdminServices`, `adminScreenOf` |
 | know who is at the page                                    | `useQuickdraw`                              | `whoIsHere`                          |
 | offer the ways to sign in, and come back to the same page  | `waysToSignIn`, `signInUrl`                 | `waysToSignIn`, `signInUrl`          |
+| switch notifications on and off in this browser            | `usePush`                                   | `pushOf`                             |
 
 `whoIsHere(connection)` says in one word what a page shows: `is` is
 `"connecting"`, `"signed in"`, `"signed out"`, `"too old"` or `"somebody else"`.
@@ -74,6 +75,12 @@ in, it does. `signInUrl(id, { apiUrl, returnTo: location.href })` brings somebod
 back to the page they were on, with its query and hash. So an app needs no
 callback page and keeps nothing in `sessionStorage`. The README has a page with
 all of it.
+
+`pushOf(connection, { contract, key })` is the switch for notifications that come
+while no page is open. Its `current()` has the two fields that a drawn switch takes,
+`toggle: { on, onToggle }`, a `sendTest` for a button, and in `wrong` a sentence for
+a browser that can't have any, or for what went wrong. The contract and the table
+behind it are the README's push kit.
 
 Code that is no hook in a React page, such as a game loop, takes the page's live
 data instead of a live store: `const { live } = useQuickdraw()`. `channelOf`,

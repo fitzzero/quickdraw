@@ -6,6 +6,28 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Added
+
+- **Notifications come with the package.** Whoever wanted to tell people something while they
+  are away wrote some 750 lines for it. Now an app has the table `PushSubscription` in its
+  Prisma schema, a `public/sw.js` of two lines, and the call that says who hears of what:
+  `push.send(ctx, { to: memberIds, title, body, url, tag })`. Whoever has the app open gets
+  none. `qd.defineService(pushContract, push.service(pushContract))` is the service, with
+  `push.contract()` in the contract. It sends with the optional peer `web-push` once
+  `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` are set, forgets browsers that
+  are gone, and waits for what is on its way when the server ends. `push.deliver` says how
+  many browsers took it, and `push.contract({ admin: true })` has a list for an admin.
+- **The service worker comes from the server,** at `GET /api/push/sw.js`, so a new release
+  brings a new one by itself. It renews a browser's address at `POST /api/push/resubscribe`.
+  `defineApp` mounts both when a push service is among the `services`, and
+  `app.use(push.routes({ server, keys }))` does so in any other server. A build can write the
+  whole file with `pushWorkerScript()` from `./bundler`.
+- **The switch for notifications on a page.** `usePush(qd.pushService, { key })`, or
+  `pushOf(connection, { contract, key })` without React, gives a page `toggle: { on, onToggle }`,
+  `sendTest` for a button, and in `wrong` a sentence for a browser that can't have any, for
+  somebody who has blocked them or for what went wrong. `pushSupport`, `isPushOn`,
+  `switchPushOn`, `switchPushOff` and `registerServiceWorker` are there on their own, too.
+
 ### Fixed
 
 - **`useAdminServices` on a mock client takes a refusal as the typed client does.** A service
