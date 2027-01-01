@@ -6,12 +6,12 @@
 
 import { errorText, type Logger } from "../../contract/logger";
 import { originAllowlist } from "../auth/routes/origins";
-import type { ServerTracing } from "../observability/tracing";
 import type { AnyDefined, AppDatabase, BuiltApp } from "./app";
 import { createExpress, errorHandler, type IsAllowed } from "./express";
 import { resolveSignIn } from "./managedSignIn";
 import { Refusal } from "./problems";
-import { serverOptionsOf } from "./serverOptions";
+import { mountPush, pushProblems } from "./push";
+import { serverOptionsOf, type ServerTracing } from "./serverOptions";
 import {
   addressProblems,
   allowedOriginsFromEnv,
@@ -30,11 +30,16 @@ export interface AppParts {
 }
 
 /** How many proxies to believe. Throws with everything that is wrong with the settings a server is built by. */
-function trustProxyOf(signIn: GivenSignIn, logger: Logger): number | false {
+function trustProxyOf(
+  { services }: AnyDefined["definition"],
+  signIn: GivenSignIn,
+  logger: Logger,
+): number | false {
   const trustProxy = trustProxyFromEnv();
   const wrong = [
     ...addressProblems(),
     ...signInProblems(signIn),
+    ...pushProblems(services),
     ...("problem" in trustProxy ? [trustProxy.problem] : []),
   ];
   if ("problem" in trustProxy || wrong.length > 0) {
@@ -54,7 +59,7 @@ export async function buildApp(
   { database, signIn: given, logger, tracing }: AppParts,
 ): Promise<BuiltApp> {
   const { qd, definition } = defined;
-  const trustProxy = trustProxyOf(given, logger);
+  const trustProxy = trustProxyOf(definition, given, logger);
   const signIn = resolveSignIn(defined, database, logger, given);
   const allowedOrigins = Object.freeze([
     ...allowedOriginsFromEnv(),
@@ -99,7 +104,10 @@ export async function buildApp(
     },
     ...(tracing !== undefined && { tracing }),
   });
-  const running = { server, keys: auth.keys, allowedOrigins, database };
+  const { keys } = auth;
+  const { loadPrincipal } = signIn;
+  mountPush(express, definition.services, { server, keys, loadPrincipal, allowedOrigins, logger });
+  const running = { server, keys, allowedOrigins, database };
   try {
     await definition.routes?.(express, running);
     express.use(errorHandler(logger));

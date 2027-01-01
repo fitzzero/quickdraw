@@ -42,6 +42,7 @@ describe("the app's models", () => {
       | "session"
       | "project"
       | "projectMember"
+      | "pushSubscription"
       | "task"
       | "label"
       | "taskLabel"

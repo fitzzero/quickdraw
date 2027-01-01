@@ -8,7 +8,9 @@
 // - until all have started, `ready` holds both transports back where they ask
 //   who a caller is (`createServer`'s principal resolver);
 // - `stop` ends each service that did start, once its start is done, also
-//   when another one could not start.
+//   when another one could not start;
+// - what needs another service's start waits for it (`startOf`): all begin at
+//   once, so the first of them runs before the last one has begun.
 //
 // And what they hear of a user who was thrown out (`disconnectListener`).
 
@@ -91,12 +93,28 @@ async function stopOne(
   }
 }
 
-/** The starts of `services`, or `undefined` when none has an `onStart`: a server then waits for nothing. */
+/** The services of a dispatcher, by name. */
+type Services = ReadonlyMap<string, AnyService>;
+
+/** The starts of each server's services by name, by those services. */
+const STARTS = new WeakMap<Services, ReadonlyMap<string, Promise<unknown>>>();
+
+/**
+ * The start of the service `name` of a server: it rejects when that service could not start.
+ * `undefined` when nobody starts it: it has no `onStart`, or its dispatcher has no server.
+ */
+export function startOf(services: Services, name: string): Promise<unknown> | undefined {
+  return STARTS.get(services)?.get(name);
+}
+
+/** The starts of a dispatcher's services, or `undefined` when none has an `onStart`: a server then waits for nothing. */
 export function prepareStarts(
-  services: readonly AnyService[],
-  settings: StartSettings,
+  { run, registry }: Pick<Dispatcher, "run" | "registry">,
+  parts: Omit<StartSettings, "run">,
 ): Starts | undefined {
-  const starting = services.flatMap(({ name, onStart }) =>
+  const { services } = registry;
+  const settings: StartSettings = { ...parts, run };
+  const starting = [...services.values()].flatMap(({ name, onStart }) =>
     onStart === undefined ? [] : [{ name, onStart }],
   );
   if (starting.length === 0) {
@@ -110,6 +128,7 @@ export function prepareStarts(
     name,
     start: begun.then(async () => await startOne(name, onStart, settings)),
   }));
+  STARTS.set(services, new Map(started.map(({ name, start }) => [name, start])));
   const ready = Promise.all(started.map(async ({ start }) => await start)).then(() => undefined);
   ready.catch(() => undefined);
   return Object.freeze({

@@ -7,6 +7,9 @@ import { createCallLimiter } from "../express/rateLimit";
 import type { PipelineOptions } from "../pipeline/settings";
 import type { PrincipalOf, QuickdrawTypes } from "../types";
 
+// `build.ts` takes it from here, within its import budget.
+export type { ServerTracing } from "../observability/tracing";
+
 /** What an app may say of `createServer`'s options: all that `defineApp` doesn't fill in by itself. */
 export type AppServerOptions<T extends QuickdrawTypes = QuickdrawTypes> = Omit<
   PipelineOptions & ServerOnlyOptions<PrincipalOf<T>>,

@@ -4,6 +4,7 @@
 
 import { errorText } from "../../contract/logger";
 import type { AnyDefined } from "./app";
+import { pushProblems } from "./push";
 import { settingsProblems } from "./settings";
 import { signInProblems, type GivenSignIn } from "./signIn";
 
@@ -24,13 +25,14 @@ function ask(check: () => readonly (string | null)[]): readonly (string | null)[
  * its own there; `more` is what else is known to be wrong.
  */
 export function appProblems(
-  { database, problems = [] }: AnyDefined["definition"],
+  { database, services, problems = [] }: AnyDefined["definition"],
   signIn: () => GivenSignIn,
   more: readonly string[],
 ): string[] {
   return [
     settingsProblems,
     () => signInProblems(signIn()),
+    () => pushProblems(services),
     () => more,
     () => [database.problem?.() ?? null],
     ...problems.map((problem) => () => [problem(process.env)]),

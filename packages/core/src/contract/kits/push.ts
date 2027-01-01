@@ -89,7 +89,7 @@ export type PushDefOf<Name extends PushMethodName> = {
 }[Name];
 
 /** What `admin: true` stands for. */
-interface PushAdmin {
+export interface PushAdmin {
   readonly entity: typeof pushEntity;
   readonly filter: readonly ["userId"];
   readonly sort: readonly ["createdAt"];
