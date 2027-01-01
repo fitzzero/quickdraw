@@ -280,6 +280,38 @@ export type {
   AdminWrite,
 } from "./kits/admin/types";
 
+// The push kit's server half: notifications for whoever is away. Its contract half is `push.contract` on the
+// root export, and a page's half `pushOf` on ./client/core and `usePush` on ./client
+export { push } from "./kits/push/push";
+export {
+  MAX_SUBSCRIPTIONS_PER_USER,
+  PUSH_BODY_MAX_CHARS,
+  type PushMessage,
+  type PushNotificationPayload,
+  type PushSource,
+} from "./kits/push/send";
+export type { PushDatabase, PushSubscriptionTable } from "./kits/push/tables";
+export {
+  createWebPushTransport,
+  PUSH_TIMEOUT_MS,
+  PUSH_TTL_SECONDS,
+  PushRefusedError,
+  vapidProblems,
+  type PushTransport,
+  type WebPushTransportOptions,
+} from "./kits/push/transport";
+export type {
+  PushContract,
+  PushHandlerArgs,
+  PushImplementations,
+  PushMethodsOf,
+  PushServiceDefinition,
+  PushServiceOptions,
+  TestNotification,
+} from "./kits/push/types";
+export type { PushRoutes, PushRoutesOptions } from "./kits/push/routes";
+export { pushWorkerScript, type PushWorkerOptions } from "./kits/push/worker";
+
 // The seams later cards implement: tracked writes, "not modified" versions
 // and the completion record
 export {

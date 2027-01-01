@@ -79,6 +79,40 @@ export const task = defineContract("taskService", {
     );
   });
 
+  it("takes what only the server has out of the push kit, and keeps which methods it adds", async () => {
+    const code = `import { z } from "zod";
+import { defineContract, push } from "${CORE}";
+const device = z.object({ id: z.string() });
+export const whole = defineContract("pushService", {
+  describe: "Who hears of what.",
+  entity: push.entity,
+  methods: { ...push.contract({ admin: true, describe: { sendTestPush: "Tries it." } }) },
+});
+export const some = defineContract("deviceService", {
+  entity: device,
+  methods: {
+    ...push.contract({
+      test: false,
+      admin: { entity: device, filter: ["id"], sort: ["id"], expose: ["adminList"], describe: {} },
+    }),
+  },
+});`;
+    expect(short(code)).toMatchInlineSnapshot(
+      `"import { notHere as z } from "@fitzzero/quickdraw-core/page"; import { defineContract, push } from "@fitzzero/quickdraw-core/page"; const device = z(); export const whole = defineContract("pushService", { entity: push.entity, methods: { ...push.contract({ admin: true, }) }, }); export const some = defineContract("deviceService", { entity: device, methods: { ...push.contract({ test: false, admin: { expose: ["adminList"], }, }), }, });"`,
+    );
+    const { whole, some } = (await run(code)) as Record<string, AnyContract>;
+    expect(Object.keys(whole?.methods ?? {})).toEqual([
+      ...root.PUSH_METHODS,
+      ...root.PUSH_ADMIN_METHODS,
+    ]);
+    expect(whole?.entity).toBe(page.push.entity);
+    expect(Object.keys(some?.methods ?? {})).toEqual([
+      "subscribePush",
+      "unsubscribePush",
+      "adminList",
+    ]);
+  });
+
   it("a view whose row has the name of a schema", () => {
     const code = `${IMPORTS}
 const message = z.object({ id: z.string() });
@@ -243,9 +277,10 @@ export const game = defineContract("gameService", {
     ["the search kit", `search.contract({ item: z.string(), fields: ["title",], })`],
     ["the sharing kit", `sharing.contract({ mode: "acl", describe: { listShares: "Lists.", }, })`],
     ["the admin kit", `admin.contract({ expose: ["adminList",], entity: z.object({}), })`],
+    ["the push kit", `push.contract({ admin: { expose: ["adminList",], filter: ["a",], }, })`],
   ])("a comma behind the last option of %s", async (_what, made) => {
     const code = `import { z } from "zod";
-import { admin, crud, defineContract, mutation, query, search, sharing } from "${CORE}";
+import { admin, crud, defineContract, mutation, push, query, search, sharing } from "${CORE}";
 export const made = ${made};`;
     expect(short(code)).not.toMatch(/,\s*,|\{\s*,/u);
     expect((await run(code)).made).toBeTypeOf("object");

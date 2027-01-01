@@ -244,9 +244,9 @@ function attach(req: SessionRequest, session: RequestSession): void {
  * any cookie. {@link optionalSession} is the same check, refusing nothing.
  *
  * @example
- * app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, res) => {
+ * app.get("/api/projects/:id/export", requireSession(keys), (req, res) => {
  *   const { principal } = sessionOf(req);
- *   // await qd.caller(principal).pushService.subscribePush(req.body), then answer
+ *   // await qd.caller(principal).projectService.exportAll({ id: req.params.id }), then answer
  * });
  */
 export function requireSession<P extends Principal>(

@@ -164,6 +164,17 @@ describe.concurrent("startMcp", { timeout: TIMEOUT_MS }, () => {
     expect(await agent.ended).toBe(0);
   });
 
+  it("gives no agent the app's notifications, also when the app says so itself", async () => {
+    const settings = { APP: "people", DATABASE: "here", PUSH: "yes", MCP_USER_ID: "ada" };
+    const agents = [client(settings), client({ ...settings, WITHOUT: "pushService" })];
+    for (const agent of agents) {
+      const { tools } = await agent.ask("tools/list");
+      expect((tools as { name: string }[]).map(({ name }) => name)).toEqual(["aboutService_me"]);
+      agent.end();
+      expect(await agent.ended).toBe(0);
+    }
+  });
+
   /** A database that nobody answers at, and an app that opens it only to look at its schema. */
   const UNANSWERED = {
     APP: "people",

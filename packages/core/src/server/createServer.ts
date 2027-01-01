@@ -701,7 +701,7 @@ function startServer<const S extends readonly AnyService[]>(
   const calls = trackCalls(created);
   const { dispatcher } = calls;
   listenForLeaves(created as Dispatcher, { room: options.onRoomLeave, host: options.onHostLeave });
-  const starts = prepareStarts(options.services, { run: created.run, db: options.db, logger });
+  const starts = prepareStarts(created, { db: options.db, logger });
   // Both transports' `authenticate`, which warns once in development when it throws anything
   // but a QuickdrawError (`authenticate-threw`). The one place both pass before anything of a
   // service runs, so nobody gets in before every service has started.

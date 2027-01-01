@@ -244,6 +244,30 @@ export {
   type AdminWritable,
   type SubscriberLevel,
 } from "./contract/kits/adminSchemas";
+// The push kit's contract half: notifications for whoever is away; its server half is `push.service` on ./server, and
+// its client half `pushOf` on ./client/core and `usePush` on ./client.
+export {
+  PUSH_ADMIN_METHODS,
+  PUSH_METHODS,
+  push,
+  type PushAdminMethodName,
+  type PushAdminOptions,
+  type PushContractOptions,
+  type PushDefOf,
+  type PushMethodName,
+  type PushMethods,
+  type PushSendTest,
+  type PushSubscribe,
+  type PushUnsubscribe,
+} from "./contract/kits/push";
+export { PUSH_SERVICE_HOSTS, isPushServiceUrl } from "./contract/kits/pushHosts";
+export type {
+  PushDone,
+  PushSubscriptionInput,
+  PushSubscriptionRow,
+  TestPushResult,
+  UnsubscribePushInput,
+} from "./contract/kits/pushSchemas";
 export type { KitSchema } from "./contract/kits/schemas";
 export type {
   ChannelInputOf,

@@ -29,6 +29,7 @@ import {
   type ListSort,
 } from "./crudList";
 import {
+  emptyInput,
   idJson,
   invalid,
   isId,
@@ -453,19 +454,7 @@ export function adminPageOutput<Item>(entity: StandardSchemaV1): KitSchema<Admin
 
 /** `adminMeta`'s input: nothing, or `{}`. */
 export function adminMetaInput(): KitSchema<AdminMetaInput | undefined, undefined> {
-  return kitSchema<AdminMetaInput | undefined, undefined>(
-    (input) => {
-      if (input === undefined) {
-        return { value: undefined };
-      }
-      if (!isRecord(input)) {
-        return invalid("Expected nothing, or {}");
-      }
-      const issues = unknownKeys(input, []);
-      return issues.length > 0 ? { issues } : { value: undefined };
-    },
-    { input: () => objectJson({}) },
-  );
+  return emptyInput();
 }
 
 const STRING: JsonSchema = Object.freeze({ type: "string" });

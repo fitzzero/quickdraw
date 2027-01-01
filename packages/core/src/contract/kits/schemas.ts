@@ -106,6 +106,23 @@ export function nested(
   }));
 }
 
+/** The input of a method that needs none: nothing, or `{}`. */
+export function emptyInput(): KitSchema<Readonly<Record<string, never>> | undefined, undefined> {
+  return kitSchema<Readonly<Record<string, never>> | undefined, undefined>(
+    (input) => {
+      if (input === undefined) {
+        return { value: undefined };
+      }
+      if (!isRecord(input)) {
+        return invalid("Expected nothing, or {}");
+      }
+      const issues = unknownKeys(input, []);
+      return issues.length > 0 ? { issues } : { value: undefined };
+    },
+    { input: () => objectJson({}) },
+  );
+}
+
 /** The JSON Schema of a row id. */
 export function idJson(): JsonSchema {
   return { type: "string", minLength: 1 };

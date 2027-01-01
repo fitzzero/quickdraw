@@ -8,6 +8,7 @@ export {
   crud,
   defineContract,
   mutation,
+  push,
   query,
   search,
   sharing,

@@ -3,17 +3,18 @@
 // `DATABASE=here` its database is in this very process, and Ada is in it.
 // Without, it is the one of `DATABASE_URL`, where nobody ever answers.
 // `LACKS` is a model that its Prisma schema doesn't have, `WITHOUT` a service
-// that no agent gets, and `DATABASE_END` how long the database's end takes.
+// that no agent gets, and `DATABASE_END` how long the database's end takes. With
+// `PUSH` it has a push service.
 // Whatever happens to the database is a line of the log.
 
 import { z } from "zod";
 import { PrismaClient } from "../../../../test/prisma/generated/client";
 import { createTestDatabase } from "../../../../test/prisma/setup";
-import { defineContract, query } from "../../../index";
+import { defineContract, push as pushContractHalf, query } from "../../../index";
 import { trackPrisma, type Tracked } from "../../../prisma";
 import { withoutModel, withSchemaText } from "../../../prisma/__tests__/withSchemaText";
 import { openDatabase } from "../../../prisma/postgres";
-import { initQuickdraw } from "../../index";
+import { initQuickdraw, push } from "../../index";
 import { tick } from "../../__tests__/fixtures";
 import { createServerLogger, defineApp } from "../index";
 
@@ -28,6 +29,11 @@ const qd = initQuickdraw<{ db: Tracked<PrismaClient> }>();
 const aboutService = qd.defineService(about, {
   methods: { me: { access: "authenticated", handler: ({ ctx }) => ctx.principal } },
 });
+
+const pushContract = defineContract("pushService", {
+  methods: { ...pushContractHalf.contract() },
+});
+const pushService = qd.defineService(pushContract, push.service(pushContract));
 
 /** A database with Ada, who may moderate, and a session of hers that is long over. */
 async function openHere() {
@@ -65,7 +71,7 @@ export const app = defineApp(qd, {
       logger.info("the database is closed");
     },
   },
-  services: [aboutService],
+  services: process.env.PUSH === undefined ? [aboutService] : [aboutService, pushService],
   signIn: { with: ["google", "demo"] },
   // A name that is none is refused as the tools are made, and here it may be one
   ...(process.env.WITHOUT !== undefined && {

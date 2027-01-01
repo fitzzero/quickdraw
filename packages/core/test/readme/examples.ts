@@ -141,7 +141,11 @@ export function sourceOf(file: string, region: string | undefined): string | und
     .join("\n");
 }
 
-const LANGUAGES: Readonly<Record<string, string>> = { ".tsx": "tsx", ".prisma": "prisma" };
+const LANGUAGES: Readonly<Record<string, string>> = {
+  ".tsx": "tsx",
+  ".js": "js",
+  ".prisma": "prisma",
+};
 
 /** The fence language a source file's examples use. */
 export function langOf(file: string): string {

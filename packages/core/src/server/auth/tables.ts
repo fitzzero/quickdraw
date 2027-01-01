@@ -9,6 +9,8 @@
 //
 // Nothing here names a relation: an app calls its own as it likes.
 
+import type { Table } from "../../prisma/neededTables";
+
 // The type that the schema has to give each column. One with a `?` has to hold
 // null, since that's stored when nobody knows the value. Any other may. Whoever
 // only reads a column takes it either way.
@@ -49,15 +51,6 @@ export const USER_COLUMNS = {
   grants: ["id", "email", "emailVerified", "serviceAccess"],
   demoUsers: ["id", "email", "name", "image"],
 } as const;
-
-type TypeName<Type> = Type extends `${infer Name}?` ? Name : Type;
-
-/** A table with `Columns`, as Prisma's client lists them: `prisma.session.fields`. */
-interface Table<Columns> {
-  readonly fields: {
-    readonly [Name in keyof Columns]: { readonly typeName: TypeName<Columns[Name]> };
-  };
-}
 
 /** A table in which a new row needs no more than `Row`: whatever else it has holds null, or a default. */
 interface Fillable<Row> {

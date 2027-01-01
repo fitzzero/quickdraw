@@ -166,7 +166,7 @@ type GrantsProblem<O> =
     : unknown;
 
 /** The check of `expose`, and of `filter`, `sort` and `editable` against the entity that the option types alone cannot state. */
-type AdminChecks<O> = O extends { readonly entity: infer Entity }
+export type AdminChecks<O> = O extends { readonly entity: infer Entity }
   ? Problem<"filter", Exclude<FieldsIn<O, "filter">, ScalarFieldOf<RowOf<Entity>>>> &
       Problem<"sort", Exclude<FieldsIn<O, "sort">, ScalarFieldOf<RowOf<Entity>>>> &
       EditableProblem<Exclude<FieldsIn<O, "editable">, AdminWritable<RowOf<Entity>>>> &

@@ -19,7 +19,7 @@ single hand-written event.
   entities and collections, optimistic mutations, one invalidation
   coordinator.
 - **Kits**: read/write, search, sharing and membership, admin, presence and
-  streams, auth routes.
+  streams, auth routes, and notifications for whoever is away.
 - **A server in one file**: its name, its database, its services and how one
   signs in. The settings and what is wrong with them, headers, limits, logs,
   traces and an end in the right order come with the package.
@@ -46,7 +46,7 @@ entries you import need.
 | Entry                                   | Needs                                                                                                                                                                                                                            |
 | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.` (contracts, errors, protocol types) | a Standard Schema library: Zod 4.2 or later where JSON Schema is needed                                                                                                                                                          |
-| `./server`, `./server/mcp`              | `socket.io`; an Express 4 or 5 app (or none) for the HTTP transport                                                                                                                                                              |
+| `./server`, `./server/mcp`              | `socket.io`; an Express 4 or 5 app (or none) for the HTTP transport; `web-push` 3 or 4 for [notifications](#push-kit)                                                                                                            |
 | `./server/app`                          | `express` 4 or 5, `express-rate-limit`, `socket.io`; for traces also `@opentelemetry/api`, `@opentelemetry/sdk-trace-node`, `@opentelemetry/exporter-trace-otlp-proto`, `@opentelemetry/resources` and `@prisma/instrumentation` |
 | `./server/auth`                         | `express-rate-limit` for its default sign-in limits                                                                                                                                                                              |
 | `./server/express`                      | `express-rate-limit`                                                                                                                                                                                                             |
@@ -390,6 +390,7 @@ model User {
   ownedProjects Project[]
   memberships   ProjectMember[]
   assigned      Task[]
+  browsers      PushSubscription[]
 }
 
 // somebody's account at Google, GitHub or another provider, with the tokens it gave
@@ -1162,7 +1163,7 @@ client; apply it last.
   flushes before it returns. A write made outside any unit of work flushes
   on its own on the next tick, with a development warning. Inside a
   handler `qd.run` joins the handler's unit; background work the reply does
-  not wait for (a push sent after a message, pruning what it reports dead)
+  not wait for (a mail sent after a message, and the note that it went out)
   runs in `qd.run(fn, { detached: true })`, a unit of its own that flushes
   when `fn` settles (catch what the promise rejects with: nothing awaits it).
   Before any server exists (a seed at boot, before `createServer`),
@@ -2137,7 +2138,8 @@ Nothing happens yet, and no setting is read, so any file may import it.
    protect a page (`helmet`'s), which pages may ask from another address (`cors`'),
    JSON up to 100 KB (`server: { http: { maxBodyBytes } }` says another limit),
    `/health`, `/api`, and the sign-in's [routes](#auth-routes-kit).
-5. It makes the server. Without a word in `server`, a signed-in user has one
+5. It makes the server, and mounts the two addresses of a [push service](#push-kit)
+   among the `services`. Without a word in `server`, a signed-in user has one
    budget across all their pages, an agent is never counted, calls over HTTP are
    limited, and the log has the methods' numbers once a minute
    (`callStats: { top: 200 }`) and says when the server hangs (`stallWatchdog`).
@@ -2190,7 +2192,8 @@ await startMcp(() => import("./app"));
 Everything that anybody writes goes to stderr, since stdout carries the protocol.
 The agent acts for the person whose id is in `MCP_USER_ID`, with their grants and
 the kind `"agent"`, or without it for nobody. `mcp` in `defineApp` says which
-services and methods it doesn't get, and which tools the app adds
+services and methods it doesn't get (a [push service](#push-kit) it never does), and
+which tools the app adds
 (`tools: ({ tool, database, ends }) => [tool({ … })]`): `tool` gives a handler's
 `arguments` the types of its `inputSchema`, and `ends` goes off when the session
 does. Services don't start there, and what an agent writes, an open page sees when
@@ -5393,7 +5396,7 @@ export function SignOut() {
 }
 ```
 
-An app's own REST route (a service worker's renewal, a webhook) signs the
+An app's own REST route (a file to download, an upload) signs the
 user in with `requireSession` and calls the services in process, so the
 method's validation, access check and tracked writes are a socket call's.
 `sessionOf(req)` gives the route `{ userId, sessionId, principal }`, typed,
@@ -5493,6 +5496,210 @@ somebody may do (`ADMIN_EMAILS` and `SERVICE_DEFAULT_ACCESS`, then their row),
 `listDemoUsers(prisma)` whom the mock shows, `prismaDevCredentials(prisma)` a socket by a
 user's id alone, `withFreeName(prisma, name, create)` a name for a guest that nobody has,
 and `safeImageUrl(url)` a picture's address, or `null` unless it is an `https:` one.
+
+### Push kit
+
+Notifications for whoever doesn't have the app open (Web Push; design: section 12.7).
+An app has the table, two lines that load the service worker, and says who hears of
+what. The rest comes with the kit: who has which browsers, sending, a browser that is
+gone, the service worker, and the switch on a page.
+
+The table is in the app's own Prisma schema, with the other side of its relation in
+`User` (`browsers PushSubscription[]`). Another column has to have a default or to hold
+null. Without `entity` in the contract it needs no `createdAt` and no `updatedAt`. What
+is missing, TypeScript says, or the server as it starts:
+
+<!-- example: ../prisma/schema.prisma#push -->
+
+```prisma
+// a browser in which somebody wants notifications
+model PushSubscription {
+  id        String   @id @default(cuid())
+  userId    String
+  // the address at the browser's push service: whoever asks again with it is the same browser
+  endpoint  String   @unique
+  p256dh    String
+  auth      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+```
+
+Its contract, in the shared package:
+
+<!-- example: packages/shared/src/kits/push.ts -->
+
+```ts
+import { defineContract, push } from "@fitzzero/quickdraw-core";
+
+export const pushContract = defineContract("pushService", {
+  describe: "The browsers in which somebody wants notifications.",
+  // what an admin's screen shows of them; without `admin` it can go, too
+  entity: push.entity,
+  methods: {
+    // subscribePush, unsubscribePush and sendTestPush, and for admins a list that they can delete from
+    ...push.contract({ admin: true }),
+  },
+});
+```
+
+The service, and what somebody hears:
+
+<!-- example: apps/api/src/services/kits/push.ts#service -->
+
+```ts
+import { push, type PushSource } from "@fitzzero/quickdraw-core/server";
+
+// one of the app's services, like any other
+export const pushService = qd.defineService(pushContract, push.service(pushContract));
+
+/** Tells somebody that they have a task: a handler calls it with its own `ctx`, once the task is stored. */
+export function tellAssignee(
+  ctx: PushSource,
+  task: { readonly id: string; readonly projectId: string; readonly title: string },
+  assigneeId: string,
+): void {
+  // returns at once; whoever has the app open gets none, they see it there
+  push.send(ctx, {
+    to: assigneeId,
+    title: "You have a new task",
+    body: task.title,
+    // where a click goes
+    url: `/projects/${task.projectId}`,
+    // the next one about this task takes its place
+    tag: `task-${task.id}`,
+  });
+}
+```
+
+The web app's `public/sw.js`. A browser takes a service worker from the pages' own
+address alone, so this file loads the kit's from the server. A new release of the package
+brings a new one by itself:
+
+<!-- example: apps/web/public/sw.js -->
+
+```js
+// the page says where the server is, as it registers this file
+const api = new URL(location.href).searchParams.get("apiUrl") || location.origin;
+importScripts(new URL("/api/push/sw.js", api).href);
+```
+
+And the switch on a page:
+
+<!-- example: apps/web/src/components/kits/PushSwitch.tsx#component -->
+
+```tsx
+import { usePush } from "@fitzzero/quickdraw-core/client";
+
+export function PushSwitch() {
+  const { toggle, sendTest, wrong } = usePush(qd.push, {
+    // the server's VAPID_PUBLIC_KEY, as the web app's build gets it
+    key: process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY,
+  });
+  return (
+    <fieldset>
+      <label>
+        <input
+          type="checkbox"
+          checked={toggle.on}
+          // while it's under way, and where there can be none
+          disabled={toggle.onToggle === null}
+          onChange={(event) => toggle.onToggle?.(event.target.checked)}
+        />
+        Notifications
+      </label>
+      <p>{wrong ?? "When somebody gives you a task."}</p>
+      <button type="button" disabled={sendTest === null} onClick={() => sendTest?.()}>
+        Send a test
+      </button>
+    </fieldset>
+  );
+}
+```
+
+Without React, `pushOf` on `./client/core` gives a page the same:
+
+<!-- example: apps/web/src/components/kits/showPush.ts#switch -->
+
+```ts
+import { pushOf, type QuickdrawConnection } from "@fitzzero/quickdraw-core/client/core";
+
+/** Ties a page's switch, its sentence and its button to the notifications. Returns what lets go of them. */
+export function showPush(
+  connection: QuickdrawConnection,
+  box: HTMLInputElement,
+  text: HTMLElement,
+  test: HTMLButtonElement,
+) {
+  const bell = pushOf(connection, { contract: pushContract, key: PUSH_KEY });
+  const draw = (): void => {
+    const { toggle, sendTest, wrong } = bell.current();
+    box.checked = toggle.on;
+    box.disabled = toggle.onToggle === null;
+    box.onchange = () => toggle.onToggle?.(box.checked);
+    text.textContent = wrong ?? "When somebody gives you a task.";
+    test.disabled = sendTest === null;
+    test.onclick = sendTest;
+  };
+  draw();
+  return bell.subscribe(draw);
+}
+```
+
+- **The keys** say to a push service whose notifications these are. Add `web-push` to the
+  server, and make a pair once: `bunx web-push generate-vapid-keys`. They go into
+  `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and into `VAPID_SUBJECT` an address of
+  whoever runs the app, such as `mailto:ops@example.com`. The web app's build gets the
+  public one, too. Without all three nobody gets notifications, and the log says so once.
+  With one or two of them, or with keys that are no pair, the server doesn't start. Keep
+  them: with others a browser gets nothing until somebody switches it off and on again.
+- **`push.send(ctx, message)` returns at once.** No reply and no transaction waits for a
+  push service, and what goes wrong is one line in the log. So call it once the write is
+  stored. `ctx` is a handler's, that of `qd.run` or of `onStart`, or else `qd` or the
+  server itself. `await push.deliver(ctx, message)` does the same and says how many
+  browsers took it. A server that ends waits for those on their way. A process without one,
+  such as `startMcp`'s, sends none.
+- **Who gets it:** `to` is one user's id, or many. Whoever has the app open gets none, on
+  whichever node they are, unless the message says `evenWhenOpen: true`. Somebody has up to
+  50 browsers, and one more takes the place of the oldest. One that its push service
+  doesn't know any more is deleted. One that was switched on a moment ago gets its first
+  notification after two seconds: push services need that long to know it.
+- **What it shows:** `title` and `body`, each up to 140 characters. A click goes to `url`, a
+  page of the app, in the window that shows it already or in a new one. The pictures are
+  `/web-app-manifest-192x192.png` and, in Android's status bar, `/favicon-96x96.png`,
+  unless the service says otherwise (`push.service(pushContract, { icon: "/logo.png", badge: null })`),
+  or a message does.
+- **What the switch says:** `toggle` is `{ on, onToggle }`, and `onToggle` is `null` while
+  nobody can move it. `wrong` is a sentence: why there can be none here, or what went wrong
+  with the last press. `why` has an app's own words for that, and `onError` and `onTest`
+  are for a toast. An iPhone or iPad has notifications only for an app on the home screen,
+  which needs a web app manifest, and `wrong` says so there. Both functions register the
+  service worker. `registerServiceWorker(apiUrl)` does so on the other pages, where an app
+  wants that.
+- **A sign-out leaves them on.** The browser goes on showing what the person gets who
+  switched them on there. It's the next person's once they open the page with the switch:
+  that tells the server of the browser each time, also when the server has lost it. Where
+  people share a browser, switch them off before the sign-out:
+  `await switchPushOff({ unsubscribePush: (input) => qd.push.unsubscribePush.call(input) })`.
+- **The server has two addresses for the service worker.** `GET /api/push/sw.js` is its
+  text, and at `POST /api/push/resubscribe` it brings a browser's new address, as whoever
+  is signed in there. `defineApp` mounts both. Any other server does so behind its CORS
+  middleware: `app.use(push.routes({ server, keys: { sessions, jwtSecret } }))`.
+- **A `Content-Security-Policy` can forbid the line in `sw.js`,** when it lets no script in
+  from the server's address. Then the web app's build writes the whole file:
+  `writeFileSync("public/sw.js", pushWorkerScript())`, with the function from `./bundler`.
+- **The server posts to the address that a browser names,** so it stores only those of the
+  browsers' push services (`PUSH_SERVICE_HOSTS`). `hosts: ["push.example.com"]` adds one,
+  and the log names the host of a browser that was refused.
+- **It's for people alone:** for principals of the kind `"user"`, as quickdraw's own sign-in
+  makes them. An app that authenticates by itself returns `{ userId, kind: "user" }`. No
+  agent gets at anybody's browsers, not even an administrator's. `kinds` admits others.
+- **A test says what sends:** `push.service(pushContract, { transport: async ({ endpoint }, payload) => { … } })`
+  gets each browser with the notification as JSON, and nobody asks for the keys.
+- **With more methods in the service:** `{ ...push.service(pushContract), methods: { ...push.handlers(pushContract), mute } }`.
 
 ## Testing
 
@@ -6447,27 +6654,27 @@ bunx @fitzzero/quickdraw-codemod v5 .
 
 ## Package exports
 
-| Export              | Holds                                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                                                                            |
-| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                                                                              |
-| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                                                                                 |
-| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), people in the app's own tables (`upsertOAuthUser`, `prismaSessions`, `createGrantsLoader`, `withFreeName`), `issueSession`, `liveSession`, JWT, cookie and origin helpers                                           |
-| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                                                                                   |
-| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                                                                    |
-| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                                                                           |
-| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                                                                      |
-| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                                                                    |
-| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                                                                                |
-| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, `whoIsHere`, auth helpers (`waysToSignIn`, `signInUrl` and more), peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils` |
-| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`, `safeImageUrl`                                                                                                                                                                                                                                                                      |
-| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                                                                       |
-| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract                                                                                                                                                                                                                          |
-| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                                                                               |
-| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                                                                      |
-| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                                                                    |
-| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                                                                     |
-| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                                                                     |
+| Export              | Holds                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `.`                 | `defineContract`, `query`, `mutation`, `nullable`, `listOf`, `via`, the kits' contract halves, inference types, `QuickdrawError`, error codes, `ACCESS_LEVELS` and `isAccessLevel`, protocol types, room and topic names, `consoleLogger` and `createConsoleLogger`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                        |
+| `./server`          | `initQuickdraw`, `createServer`, `createDispatcher`, `createHttpRouter`, policies, `custom`, the kits' handlers, `requireRow`, `nextOrdinal`, `storageOf`, dev warnings, the Redis adapter, the socket rate limiter, env and encryption helpers                                                                                                                                                                                                                          |
+| `./server/app`      | `defineApp`, `startMcp`: a server in one file; `createServerLogger`, and for routes of the app's own `validateRequest` and `rawBodyOf`; `apiUrl`, `allowedOriginsFromEnv` and other settings                                                                                                                                                                                                                                                                             |
+| `./server/auth`     | `createAuthRoutes`, `socketAuth`, `bearerAuth`, `requireSession` and `sessionOf`, `optionalSession` and `optionalSessionOf`, providers (`google`, `discord`, `github`, `mock`, `guest`), people in the app's own tables (`upsertOAuthUser`, `prismaSessions`, `createGrantsLoader`, `withFreeName`), `issueSession`, `liveSession`, JWT, cookie and origin helpers                                                                                                       |
+| `./server/express`  | Express rate limits: `createAuthLimiter`, `createAuthStatusLimiter`, `createCallLimiter`, `createPublicApiLimiter`, `createWebhookLimiter`                                                                                                                                                                                                                                                                                                                               |
+| `./server/mcp`      | `createMcpRegistry`, `describeTools`, `createMcpStdioServer`, `createMcpHttpRouter`, `bootstrapMcpServer`                                                                                                                                                                                                                                                                                                                                                                |
+| `./server/otel`     | `otelOnCall`, `otelOnCollectionRead`, `otelOnFlush`, `otelTracing`                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `./prisma`          | `trackPrisma`, `isUnknownOutcome`, `isTaken`, `storageOf`, the types `Tracked` and `TrackedTransaction`                                                                                                                                                                                                                                                                                                                                                                  |
+| `./prisma/postgres` | `openDatabase`: an app's PostgreSQL, tracked and not, on a line that never waits for ever                                                                                                                                                                                                                                                                                                                                                                                |
+| `./client`          | `createQuickdrawClient`, `QuickdrawProvider`, `useQuickdraw`, `usePresence`, `useJoin`, `useAdminServices`, `adminOf`, `placeholderFromSession`, `usePush`, `liveDataOf`, the coordinator; everything in `./client/core`                                                                                                                                                                                                                                                 |
+| `./client/core`     | without React or TanStack: `createQuickdrawConnection`, `callMethod`, `callData`, `whyOf`, `newId`, `whoIsHere`, auth helpers (`waysToSignIn`, `signInUrl` and more), notifications (`pushOf`, `registerServiceWorker` and more), peer links, host mode, a live store (`liveStoreOf`, `mutationOf`, `holdEntity`, `holdEntities`, `holdQuery`, `holdSearch`, `holdAdminServices`, `adminScreenOf`, `holdJoin`, `channelOf`, `onEvent` and more); everything in `./utils` |
+| `./utils`           | `createServerCaller`, cache keys (`methodKey`, `entityKey`, `collectionKey`), formatting, navigation, `parseJWTPayload`, `safeImageUrl`                                                                                                                                                                                                                                                                                                                                  |
+| `./page`            | what a contract is made with in a page: `forPages` writes this import, and nobody else                                                                                                                                                                                                                                                                                                                                                                                   |
+| `./bundler`         | for an app's build: `forPages.esbuild()` gives each page only the client functions it uses, and with `contracts`, as `forPages.vite` does, only what the client reads of a contract; `pushWorkerScript()` is the [push kit](#push-kit)'s service worker                                                                                                                                                                                                                  |
+| `./parser`          | the JSON-only Socket.IO parser                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| `./testing`         | `createTestApp`, `testServer`, `describeAccessMatrix`, `snapshotAccessMatrix`, `expectBudget`, `createRecordingSink`, `DevWarningError`                                                                                                                                                                                                                                                                                                                                  |
+| `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                                                                                                                                 |
+| `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                                                                                                                                 |
 
 [Clients](https://github.com/fitzzero/quickdraw/blob/main/docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

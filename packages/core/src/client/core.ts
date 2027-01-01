@@ -49,6 +49,29 @@ export {
   type WhoIsHere,
   type WhoIsHereOptions,
 } from "./whoIsHere";
+// Notifications that come while no page is open (RFC 0003 section 12.7): the app's service worker, and switching them
+// on and off in this browser. A file of its own, so that a page which only registers the worker loads no switch.
+export {
+  isPushOn,
+  PushError,
+  pushSupport,
+  registerServiceWorker,
+  switchPushOff,
+  switchPushOn,
+  type PushReason,
+  type PushServer,
+  type PushSupport,
+} from "./browserPush";
+// The switch for them on a page, and in a sentence why there are none here or what went wrong.
+export {
+  pushOf,
+  whyOfPush,
+  type LivePush,
+  type PushAttempt,
+  type PushOptions,
+  type PushSnapshot,
+  type PushTarget,
+} from "./pushOf";
 
 // The connection and calls.
 export {

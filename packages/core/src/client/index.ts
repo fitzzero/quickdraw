@@ -129,6 +129,8 @@ export {
   type UseJoinOptions,
   type UseJoinResult,
 } from "./join";
+// The switch for notifications in this browser (RFC 0003 section 12.7): `usePush(qd.pushService, { key })`.
+export { usePush, type PushMembers } from "./usePush";
 export { SEARCH_DEBOUNCE_MS } from "./live/searchResults";
 export type {
   SearchMember,
