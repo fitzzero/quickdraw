@@ -262,8 +262,8 @@ these are known, and left as they are. None was seen in an app. A note says noth
   app's writes out: `{ keyPrefix: "app", ...outside }`. Or a function of it that takes a
   value away or hands the same object back: `clean(options)`.
 - **A change** by a function with rest parameters, by a name in brackets that a `const` of
-  another file holds, in a loop over keys, in a JavaScript file, or to what a file exports as
-  its `default`.
+  another file holds, in a loop over keys, in a JavaScript file, to what a file exports as
+  its `default`, or under a name that a pattern exports: `export const { socket } = options`.
 - **A `let` that holds `undefined`,** and a function that is bound with some of its arguments:
   `setupRedisAdapter.bind(null, io)`.
 - **What the callers of a function give,** when quickdraw's call stands in the function itself:
@@ -292,6 +292,16 @@ And these get a word, though there is nothing to do:
 An edit is another matter: one in the wrong place is worse than silence, because the
 workflow that upgrades apps can merge it by itself. So `connection-recovery` edits only what
 goes right into a server that is surely quickdraw's, and names every other place.
+
+`kit-share-all` writes `"caller"` unless it sees something take the method on, which can
+give it a handler of the app's own. It doesn't see:
+
+- a function or a loop that gets all the methods at once: `withOwn(all)`, `Object.entries(all)`
+- a function, a class's field or `Object.freeze` that holds them
+- a method that another file has from `export const { list } = all`, or from an `import * as`
+  in brackets or by a pattern
+
+Such an edit is safe, but the app then shares less than it could.
 
 An app's own patch of a quickdraw package (`bun patch`) needs no note.
 `upgrade` lists each one that is bound to another version than the new one, whatever the
