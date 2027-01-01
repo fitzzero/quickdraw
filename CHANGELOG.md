@@ -13,6 +13,21 @@ places of that change in an app, or makes the edit.
   And a stub that refused is asked again once `$session`, or a `$Provider`'s `session`, gives
   the user another grant on the service or names another user. Before, `refresh()` skipped it
   for good.
+- **`quickdraw-codemod upgrade` edits only what surely is quickdraw's.** It takes
+  `connectionStateRecovery` out of an object that goes right into a server of quickdraw's.
+  Before, it also did that where the app's own Socket.IO server could get the same object,
+  where a class or a parameter of the app's has a `createServer` too, and where a type
+  demands the option. Now it names these places.
+- **`upgrade` says less often that nothing is left when something is.** It finds quickdraw's
+  functions under a name that the app gives them (a `const`, a parameter, a class's field,
+  `bind`), and through a file with `export * from "@fitzzero/quickdraw-core/server"`. It asks
+  about an option that a condition leaves out or changes in the call itself, that a default
+  or a function's caller can replace, that another file sets under another name or that is
+  set without `=`, and about another package's object that the app hands on.
+- **`upgrade` asks less about what isn't quickdraw's.** A call that only may make a server of
+  quickdraw's gets one line instead of up to three. An `onCall` in a file without anything of
+  quickdraw's gets none, and a kit's `share: "all"` beside a handler of the app's own stays as
+  it is.
 
 ## [5.11.0] - 2026-12-31
 

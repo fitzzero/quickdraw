@@ -249,6 +249,51 @@ build) runs all notes on the template as it was at 5.0.0, and compares the place
 those that its upgrade took. With a repository and a commit it tries any other app,
 and prints how often each note came up.
 
+### What the notes don't see
+
+Each way to write code that a note follows costs code that every later note depends on. So
+these are known, and left as they are. None was seen in an app. A note says nothing about:
+
+- **A server or a service through a function that picks it:** `pick(qd)(contract, { ... })`,
+  a company's function that starts quickdraw's server under a name of its own, and
+  `defineService` out of an object with two sides.
+- **Something of another package's** that comes by a computed name (`presets[env]`), from one
+  of two `return`s, or in a class. Or that stands behind an option that a function of the
+  app's writes out: `{ keyPrefix: "app", ...outside }`. Or a function of it that takes a
+  value away or hands the same object back: `clean(options)`.
+- **A change** by a function with rest parameters, by a name in brackets that a `const` of
+  another file holds, in a loop over keys, in a JavaScript file, or to what a file exports as
+  its `default`.
+- **A `let` that holds `undefined`,** and a function that is bound with some of its arguments:
+  `setupRedisAdapter.bind(null, io)`.
+- **The defaults of a function that merges them with what it gets,** when a note reads the
+  option by itself: `retries: all.retries` with `const all = { ...defaults, ...given }`. And
+  what the callers give, when quickdraw's call stands in the function itself.
+- **A kit's method that is copied by hand** (`Object.assign({}, kit.list, { share: "all" })`),
+  by a function that makes a function, or by its `handler` alone.
+- **ArkType's spread** (`type({ "...": base })`), for `rowless-methods`.
+- **A route that is built up** (`app.route("/mcp").post(handler)`), and a router whose path a
+  function chooses, when the own route has no "mcp" in it, for `own-mcp-route`.
+- **`cluster` that is set later** on options which a function makes, without an adapter in
+  sight, and the second of two servers when only the first one is recognised, for
+  `loader-reads-primary`.
+
+And these get a word, though there is nothing to do:
+
+- an input of `zod/v3`, which quickdraw can't read and never refuses, and a helper that hands
+  `rowless` on only if it's given (`rowless-methods`)
+- two functions that call each other and both get the options, and a default that makes sure
+  of a value which the caller may leave out (`redis-key-prefix`)
+- an app on one server whose server isn't recognised: an adapter's package in a build's
+  config or in a mock, only its types, or any other library's `.adapter(x)`
+  (`loader-reads-primary`)
+- a script called `develop` or `server` that sets `NODE_ENV=development`: it isn't counted
+  (`dev-sign-in-env`)
+
+An edit is another matter: one in the wrong place is worse than silence, because the
+workflow that upgrades apps can merge it by itself. So `connection-recovery` edits only what
+goes right into a server that is surely quickdraw's, and names every other place.
+
 An app's own patch of a quickdraw package (`bun patch`) needs no note.
 `upgrade` lists each one that is bound to another version than the new one, whatever the
 release has in it.
