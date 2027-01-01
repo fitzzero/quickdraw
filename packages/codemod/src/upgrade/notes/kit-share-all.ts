@@ -12,7 +12,7 @@ import {
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
 import { laterSet } from "../code/changes";
-import { kitMethodIn, kitMethodOf } from "../code/kits";
+import { isTakenOn, kitMethodIn, kitMethodOf } from "../code/kits";
 import { firstOf } from "../code/names";
 import { coreName } from "../code/quickdraw";
 import { definedIn, membersOf, servicesOf } from "../code/services";
@@ -118,6 +118,12 @@ function handlerAfter(app: UpgradeApp, spread: SpreadAssignment): Owner {
   return firstOf(after.toReversed(), (it) => handlerIn(app, it)) ?? "kit";
 }
 
+/** The objects that are methods of a service as they stand there. */
+function methodsIn(app: UpgradeApp): Set<Node | undefined> {
+  const members = servicesOf(app).flatMap(({ call }) => definedIn(app, call, "methods").members);
+  return new Set(members.map((it) => shownAs(app, it).value));
+}
+
 /** A `share: "all"` beside something that is spread, and why it's refused or may be. */
 interface Shared {
   readonly property: PropertyAssignment | ShorthandPropertyAssignment;
@@ -127,6 +133,7 @@ interface Shared {
 }
 
 function sharedMethods(app: UpgradeApp): Shared[] {
+  const methods = methodsIn(app);
   return propertiesCalled(app, "share")
     .filter((property) => textOf(app, writtenValue(property)) === "all")
     .flatMap((property) => {
@@ -135,7 +142,10 @@ function sharedMethods(app: UpgradeApp): Shared[] {
       const found = spreads.flatMap((it): Shared[] => {
         const spread = it.getExpression();
         const method = kitMethodOf(app, spread)?.name;
-        const handler = handlerAfter(app, it);
+        const own = handlerAfter(app, it);
+        // The server sees the object itself, or another one that it's a part of.
+        const isOpen = own === "kit" && !methods.has(object) && isTakenOn(app, object);
+        const handler = isOpen ? "hidden" : own;
         const isClear = handler === "app" || (method === undefined && isShown(app, spread));
         const detail =
           method === undefined

@@ -336,6 +336,23 @@ export function exportedFrom(
   return firstOf(moduleFiles(app, from, module), (file) => exportedBy(app, file, name, seen));
 }
 
+/** The files of the app that `module`, as `from` names it, can be, with those that they hand on whole. */
+export function modulesIn(
+  app: UpgradeApp,
+  from: SourceFile,
+  module: string,
+  seen: Set<SourceFile> = new Set(),
+): SourceFile[] {
+  for (const file of moduleFiles(app, from, module).filter((it) => !seen.has(it))) {
+    seen.add(file);
+    file
+      .getExportDeclarations()
+      .flatMap(wholeIn)
+      .forEach((it) => modulesIn(app, file, it, seen));
+  }
+  return [...seen];
+}
+
 /**
  * The modules that `module`, as `from` names it, hands on whole: those of each
  * `export * from "..."`, through the app's other files. What a barrel has from a package

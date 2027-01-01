@@ -186,6 +186,8 @@ import { resolver as strange } from "graphql-helpers";
       "class Access { make = strange; start() { return this.make({ levelsFor }); } }",
       "{ const resolver = strange;\n  resolver({ levelsFor }); }",
       "const a = b;\nconst b = a;\na({ levelsFor });",
+      "const own = { make: own.make };\nown.make({ levelsFor });",
+      "class Access { make = this.make; start() { return this.make({ levelsFor }); } }",
       // What is bound already isn't among what the call gives
       'const make = resolver.bind(null, { levelsFor, reads: "none" });\nmake();',
     ]) {
@@ -1438,6 +1440,51 @@ const optionsOf = () => ({ url, keyPrefix: name0(1) });`;
   return it;
 }`;
     expectPlaces(redisKeyPrefix, redis(resolve, "{ url, keyPrefix: resolve(config.prefix) }"));
+  });
+
+  it("is answered soon when a function calls itself in many places and hands its parameter on", () => {
+    const calls = (call: string): string =>
+      Array.from({ length: 30 }, (_, kind) => `    case "k${String(kind)}": return ${call};`).join(
+        "\n",
+      );
+    const page = `import { QuickdrawProvider } from "@fitzzero/quickdraw-core/client";
+export function renderNode(node, parts) {
+  switch (node.type) {
+${calls("<p>{node.children.map((it) => renderNode(it, parts))}</p>")}
+    default: return <parts.Text {...node.props} />;
+  }
+}
+`;
+    const api = `import { initQuickdraw, resolver, setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
+import { createQuickdrawConnection } from "@fitzzero/quickdraw-core/client";
+import { outside } from "@acme/shared";
+const qd = initQuickdraw();
+function visit(node, make) {
+  switch (node.type) {
+${calls("visit(node, make)")}
+    default: return make({ levelsFor }); // here
+  }
+}
+visit(root, resolver);
+function connect(node, options) {
+  switch (node.type) {
+${calls("connect(node, options)")}
+    default: return createQuickdrawConnection(options);
+  }
+}
+connect(root, outside);
+qd.defineService(contract, { access: policy, methods: { post: { access: visit(node, custom), handler } } });
+qd.createServer({ services, onCall: (record) => visit(record, save) });
+`;
+    const files = { [WEB]: page, [API]: api };
+    const began = performance.now();
+    for (const note of NOTES) {
+      note.detect(noteApp(files));
+    }
+    // It takes a few hundred milliseconds. A search that goes to a place again takes minutes.
+    expect(performance.now() - began).toBeLessThan(20_000);
+    expectPlaces(resolverReads, files);
+    expect(socketRetries.detect(noteApp(files))).toHaveLength(1);
   });
 
   it("is a doubt then for each note that asks for something missing", () => {
@@ -3931,6 +3978,50 @@ export const define = (overrides, name) =>
       expectPlaces(kitShareAll, code(method, " // here: on `list`"));
       expect(edited(kitShareAll, code(method))).toContain('share: "caller"');
     }
+    // The object that has it is no method by itself: another one takes it on
+    const around = (
+      rest: string,
+    ): string => `import { crud, initQuickdraw } from "@fitzzero/quickdraw-core/server";
+const qd = initQuickdraw();
+const kit = crud.handlers(taskContract, { access });
+const own = async () => ({ items: [] });
+const mine = (method) => ({ ...method, handler: own });
+const as = (method) => method;
+${rest}
+`;
+    const DOUBT = " // here: on `list`, if its `handler` is still the kit's";
+    const define = (list: string): string =>
+      `qd.defineService(taskContract, { methods: { list: ${list} } });`;
+    for (const taken of [
+      `const cached = { ...kit.list, share: "all" };${DOUBT}\n${define("{ ...cached, handler: own }")}`,
+      `const cached = { ...kit.list, share: "all" };${DOUBT}\nconst same = cached;\n${define("{ ...same, handler: own }")}`,
+      `const all = { list: { ...kit.list, share: "all" } };${DOUBT}\n${define("{ ...all.list, handler: own }")}`,
+      `const cached = { ...kit.list, share: "all" };${DOUBT}\n${define("mine(cached)")}`,
+      `const cached = isLive ? { ...kit.list, share: "all" } : {};${DOUBT}\n${define("{ ...cached, handler: own }")}`,
+      `const make = () => ({ ...kit.list, share: "all" });${DOUBT}\n${define("{ ...make(), handler: own }")}`,
+      `${define('mine({ ...kit.list, share: "all" })')}${DOUBT}`,
+      `export const method = new Method({ ...kit.list, share: "all" });${DOUBT}`,
+      `const cached = { ...kit.list, share: "all" };${DOUBT}\nlog(cached.share);\n${define("{ ...cached, handler: own }")}`,
+      `const a = isLive ? { ...kit.list, share: "all" } : b;${DOUBT}\nconst b = a;\n${define("{ ...b, handler: own }")}`,
+      `const a = b;\nconst b = a;\nconst cached = [{ ...kit.list, share: "all" }];${DOUBT}`,
+    ]) {
+      const found = kitShareAll.detect(noteApp(around(taken)));
+      expect(found.map(({ detail }) => detail)).toContain(DOUBT.slice(" // here: ".length));
+      expect(edited(kitShareAll, around(taken))).toBe(around(taken));
+    }
+    for (const taken of [
+      `const cached = { ...kit.list, share: "all" };\n${define("cached")}`,
+      `const make = () => ({ ...kit.list, share: "all" });\n${define("make()")}`,
+      define('as({ ...kit.list, share: "all" })'),
+      // Another member is taken on, or only something of it is read
+      `const all = { list: { ...kit.list, share: "all" }, get: kit.get };\n${define("{ ...all.get, handler: own }")}`,
+      `const cached = { ...kit.list, share: "all" };\nlog(cached.share);\nexport { cached };`,
+      // One service has it as it is, whatever else takes it
+      `const cached = { ...kit.list, share: "all" };\n${define("cached")}\n${define("{ ...cached, handler: own }")}`,
+      `export const methods = { list: { ...kit.list, share: "all" } };`,
+    ]) {
+      expect(edited(kitShareAll, around(taken))).toContain('share: "caller"');
+    }
     // One that is set later
     const later = `import { crud } from "@fitzzero/quickdraw-core/server";
 const kit = crud.handlers(taskContract, { access });
@@ -4252,6 +4343,7 @@ qd.createServer({ services, socket: options });
       'import * as app from "./app";\nnew Server(http, app["options"]);',
       'import * as app from "./app";\nObject.values(app).forEach((it) => new Server(http, it));',
       'const load = () => import("./app");',
+      'export * as config from "./app";',
     ]) {
       const files = {
         [API]: `${head}export const options = ${options};${HERE}
@@ -5127,6 +5219,31 @@ export const db = trackPrisma(make());
     ]) {
       expectPlaces(hookReturnsQuery, { ...other, [API]: `${head}\n${hook} // here\n` });
     }
+    // Through the app's own files too
+    const barrels = {
+      "apps/api/src/core.ts": 'export * from "@fitzzero/quickdraw-core/server";\n',
+      "apps/api/src/all.ts": 'export * from "./core";\n',
+      "apps/api/src/types.ts":
+        'export type { CallRecord } from "@fitzzero/quickdraw-core/server";\n',
+    };
+    for (const head of [
+      'import type { CallRecord } from "./core";',
+      'import type { CallRecord } from "./all";',
+      'import type { CallRecord } from "./types";',
+      'import * as core from "./core";',
+      'import * as core from "./all";',
+      'import * as types from "./types";',
+      'import * as own from "./db";',
+      'export * from "@fitzzero/quickdraw-core/server";',
+    ]) {
+      const files = { ...other, ...barrels, [API]: `${head}\n${hook} // here\n` };
+      expectPlaces(hookReturnsQuery, files);
+    }
+    expectPlaces(hookReturnsQuery, {
+      ...other,
+      ...barrels,
+      [API]: `import * as env from "./env";\n${hook}\n`,
+    });
     // The services beside it say as much
     expectPlaces(
       hookReturnsQuery,

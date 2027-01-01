@@ -127,7 +127,7 @@ function reach(use: Node): { readonly top: Node; readonly path: Path } {
 }
 
 /** Whether `parent` can come to `node` itself: `node ?? {}`, `isOn ? node : other`. */
-function isChoice(parent: Node | undefined, node: Node): parent is Node {
+export function isChoice(parent: Node | undefined, node: Node): parent is Node {
   return (
     (Node.isConditionalExpression(parent) && parent.getCondition() !== node) ||
     (Node.isBinaryExpression(parent) &&

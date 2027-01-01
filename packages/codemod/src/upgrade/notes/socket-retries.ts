@@ -3,7 +3,7 @@
 
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { callsOf, coreName, filesWith, isOutside, unseen } from "../code/quickdraw";
+import { callsOf, elementsOf, filesWith, isOutside, unseen } from "../code/quickdraw";
 import { assignmentsTo, propertiesCalled } from "../code/settings";
 import { optionOf, placeOf, valueOf, withOneValue, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
@@ -31,24 +31,17 @@ function handedOver(app: UpgradeApp): { place: Node; options: Node | undefined }
 
 /** What is spread into the provider, where nothing after it sets the option: `<QuickdrawProvider {...preset} />`. */
 function spreadIn(app: UpgradeApp): { place: Node; options: Node }[] {
-  return filesWith(app, "{...")
-    .flatMap((file) => [
-      ...file.getDescendantsOfKind(SyntaxKind.JsxOpeningElement),
-      ...file.getDescendantsOfKind(SyntaxKind.JsxSelfClosingElement),
-    ])
-    .filter((it) => it.getAttributes().some((attribute) => Node.isJsxSpreadAttribute(attribute)))
-    .filter((it) => coreName(app, it.getTagNameNode()) === "QuickdrawProvider")
-    .flatMap((element) => {
-      const attributes = element.getAttributes();
-      const own = attributes.findLastIndex(
-        (it) => Node.isJsxAttribute(it) && it.getNameNode().getText() === NAME,
+  return elementsOf(app, "QuickdrawProvider").flatMap((element) => {
+    const attributes = element.getAttributes();
+    const own = attributes.findLastIndex(
+      (it) => Node.isJsxAttribute(it) && it.getNameNode().getText() === NAME,
+    );
+    return attributes
+      .slice(own + 1)
+      .flatMap((it) =>
+        Node.isJsxSpreadAttribute(it) ? [{ place: it, options: it.getExpression() }] : [],
       );
-      return attributes
-        .slice(own + 1)
-        .flatMap((it) =>
-          Node.isJsxSpreadAttribute(it) ? [{ place: it, options: it.getExpression() }] : [],
-        );
-    });
+  });
 }
 
 /** Whether `retries` leaves Socket.IO's own ones off, as `0` does. */

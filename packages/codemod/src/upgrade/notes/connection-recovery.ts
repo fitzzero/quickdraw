@@ -77,7 +77,12 @@ function isTakenWhole(app: UpgradeApp, holder: VariableDeclaration): boolean {
       .getDescendantsOfKind(SyntaxKind.CallExpression)
       .filter((it) => /^(?:import|require)$/u.test(it.getExpression().getText()))
       .flatMap((it) => it.getArguments()[0] ?? []);
+    // export * as config from "./config"
+    const isHandedOn = file
+      .getExportDeclarations()
+      .some((it) => it.getNamespaceExport() !== undefined && isHolder(file, moduleOf(it)));
     return (
+      isHandedOn ||
       spaces.some((name) => mentionsOf(file, name.getText()).some(isWhole)) ||
       loaded.some((it) => Node.isStringLiteral(it) && isHolder(file, it.getLiteralValue()))
     );
