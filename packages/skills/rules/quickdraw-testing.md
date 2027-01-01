@@ -300,8 +300,9 @@ test("shows a task that somebody else adds", async ({ open, seeded, server }) =>
   `open(who)` without a path, and then `page.goto`. Never open a page that nobody looks at.
 - `database` in the config may name a package's export, `"@project/db/testing"`.
 - A script that builds and then runs the tests starts each command with
-  `await runWatched("turbo", ["run", "build"])`, which gives its exit code. The command
-  ends with the script, also when somebody kills it. Never write that by hand.
+  `await runWatched("turbo", ["run", "build"])`, which gives its exit code, and never 0
+  once the script got a Ctrl+C or a `kill`. The command ends with the script, also when
+  somebody kills it. Never write that by hand.
 - The server has no rate limits, neither quickdraw's nor those under `server`. A limiter
   in the app's own `routes` counts across all tests of a worker: switch it off with a
   setting in `env`.

@@ -32,7 +32,10 @@ export async function runKept(
     detached: true,
     stdio: ["inherit", "inherit", "inherit", "ipc"],
   });
+  // The first signal. None ends the script itself while `handOn` listens
+  let told: NodeJS.Signals | undefined;
   const handOn = (signal: NodeJS.Signals): void => {
+    told ??= signal;
     child.kill(signal);
   };
   for (const signal of HANDED_ON) {
@@ -42,7 +45,9 @@ export async function runKept(
     return await new Promise<number>((done, fail) => {
       child.once("error", fail);
       child.once("exit", (code, signal) => {
-        done(code ?? 128 + (signal === null ? 0 : constants.signals[signal]));
+        const own = code ?? 128 + (signal === null ? 0 : constants.signals[signal]);
+        // `turbo` says 0 when it was told to end, and the script would go on as after a good build
+        done(own === 0 && told !== undefined ? 128 + constants.signals[told] : own);
       });
     });
   } finally {

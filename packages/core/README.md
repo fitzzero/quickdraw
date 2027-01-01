@@ -6328,7 +6328,9 @@ by a `SIGKILL`, the command ends with all that it started: with a `SIGTERM`, and
 later with a `SIGKILL`. What is left of it once the command itself has ended goes the same
 way, before the exit code comes. A program that leaves its group of processes, as a daemon does, goes
 on. A `SIGINT`, `SIGTERM` or `SIGHUP` to the script goes to the command, and the script gets
-its exit code. It works on Linux and macOS.
+its exit code. When that is 0, as `turbo`'s is after a Ctrl+C, the script gets 128 and the
+number of the first signal instead: 130, 143 or 129. So the script above starts no tests
+then. It works on Linux and macOS.
 
 The server counts nobody, since every test comes from the same address: it has none of
 quickdraw's limits for sign-ins, calls and sockets, and none that the app gives under
