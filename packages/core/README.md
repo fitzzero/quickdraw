@@ -5698,6 +5698,8 @@ export function showPush(
 - **It's for people alone:** for principals of the kind `"user"`, as quickdraw's own sign-in
   makes them. An app that authenticates by itself returns `{ userId, kind: "user" }`. No
   agent gets at anybody's browsers, not even an administrator's. `kinds` admits others.
+  `startMcp` leaves the whole service out all the same, whatever `kinds` says, with the
+  methods that an app has added to it: a method for agents belongs in another service.
 - **A test says what sends:** `push.service(pushContract, { transport: async ({ endpoint }, payload) => { … } })`
   gets each browser with the notification as JSON, and nobody asks for the keys.
 - **With more methods in the service:** `{ ...push.service(pushContract), methods: { ...push.handlers(pushContract), mute } }`.

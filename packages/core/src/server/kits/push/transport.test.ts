@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as webPush4 from "web-push";
 import {
   createWebPushTransport,
+  isHopeless,
   PushRefusedError,
   vapidProblems,
   type PushTransport,
@@ -196,11 +197,33 @@ describe("a push", () => {
     });
   });
 
-  it("isn't made for a browser whose keys are none", async () => {
-    const send = await made();
-    await expect(
-      send({ endpoint: "http://127.0.0.1:9/", keys: { p256dh: "AAAA", auth: "AAAA" } }, "{}"),
-    ).rejects.toThrow("p256dh value should be 65 bytes long");
+  describe.each(VERSIONS)("with web-push %s", (_version, webPush) => {
+    const failureOf = async (endpoint: string, its: typeof keys): Promise<unknown> => {
+      vi.mocked(loadWebPush).mockResolvedValueOnce(webPush);
+      const send = await made();
+      return await send({ endpoint, keys: its }, "{}").then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    };
+    const offCurve = browser.getPublicKey();
+    offCurve.writeUInt8(offCurve.readUInt8(64) ^ 1, 64);
+
+    it.each([
+      ["are too short", { p256dh: "AAAA", auth: "AAAA" }],
+      ["are no point of the curve", { ...keys, p256dh: offCurve.toString("base64url") }],
+      ["have a secret of 15 bytes", { ...keys, auth: auth.subarray(0, 15).toString("base64url") }],
+    ])("isn't made for a browser whose keys %s, and never will be", async (_what, its) => {
+      const error = await failureOf("http://127.0.0.1:9/", its);
+      expect(error).toMatchObject({ name: "BrowserKeysError" });
+      expect(isHopeless(error)).toBe(true);
+    });
+
+    it("that fails for another reason is no fault of the browser's keys", async () => {
+      const error = await failureOf("nowhere", keys);
+      expect(error).toBeInstanceOf(Error);
+      expect(isHopeless(error)).toBe(false);
+    });
   });
 });
 
