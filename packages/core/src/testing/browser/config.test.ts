@@ -2,13 +2,12 @@
 // app doesn't say, and what ends with a run.
 
 import { spawn } from "node:child_process";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { pathToFileURL } from "node:url";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildConfig, PRINTS_PORT } from "./buildConfig";
 import { applyEnv, freePort, webUrl } from "./env";
 import globalSetup from "./globalSetup";
@@ -364,44 +363,96 @@ describe("the watchdog", () => {
     }
   };
 
-  it("ends the web server with the run, through whatever stands between", async () => {
-    const watchdog = pathToFileURL(fileURLToPath(new URL("watchdog.ts", import.meta.url))).href;
-    const forever = "setInterval(() => {}, 1000);";
+  const WATCHDOG = new URL("watchdog.ts", import.meta.url).href;
+  const NODE = `"${process.execPath}"`;
+  const STAYS = "setInterval(() => {}, 1000);";
+
+  /**
+   * Starts a run that starts `command` as Playwright does, and gives a function that kills it.
+   * Nobody asks how the run ended, so it stays as a zombie, unless the shell before it `waits`.
+   * All of them hold one pipe, which closes once the last of them has ended: where nobody reaps
+   * orphans, a look at their pids would still find them.
+   */
+  async function startRun(command: string, { waits = false, imports = [WATCHDOG] } = {}) {
+    const nodeOptions = imports.map((url) => `--import=${url}`).join(" ");
     write({
+      "run.mjs": `import { spawn } from "node:child_process";
+        console.log(process.pid);
+        const env = { ...process.env, NODE_OPTIONS: ${JSON.stringify(nodeOptions)},
+          QD_BROWSER_PARENT_PID: String(process.pid) };
+        spawn(${JSON.stringify(command)}, { shell: true, stdio: "inherit", env }); ${STAYS}`,
       // A server that starts another process, as a package's script does
-      "web.mjs": `import { spawn } from "node:child_process"; import { writeFileSync } from "node:fs";
-        const child = spawn(process.execPath, ["-e", ${JSON.stringify(forever)}], { stdio: "ignore" });
-        writeFileSync(${JSON.stringify(at("pids"))}, process.pid + " " + child.pid); ${forever}`,
+      "web.mjs": `import { spawn } from "node:child_process";
+        spawn(process.execPath, ["server.mjs"], { stdio: "inherit" }); ${STAYS}`,
+      "server.mjs": `console.log("ready"); ${STAYS}`,
     });
-    const run = spawn(process.execPath, ["-e", forever], { stdio: "ignore" });
-    const gone = once(run, "exit");
-    const web = spawn(`"${process.execPath}" web.mjs; true`, {
-      shell: true,
+    // `sleep` takes the shell's place, and never asks about a child
+    const line = `${NODE} run.mjs & ${waits ? "wait; " : ""}exec sleep 60 >/dev/null`;
+    const holder = spawn("sh", ["-c", line], {
       cwd: root,
-      stdio: "ignore",
-      env: {
-        ...process.env,
-        NODE_OPTIONS: `--import=${watchdog}`,
-        QD_BROWSER_PARENT_PID: String(run.pid),
-      },
+      detached: true,
+      stdio: ["ignore", "pipe", "ignore"],
     });
-    const pids = await vi.waitFor(() => {
-      const found = readFileSync(at("pids"), "utf8").split(" ").map(Number);
-      expect(found).toHaveLength(2);
-      return found;
+    // It leads the group that all the others are in
+    onTestFinished(() => {
+      process.kill(-Number(holder.pid), "SIGKILL");
+    });
+    let output = "";
+    let isClosed = false;
+    holder.stdout.setEncoding("utf8").on("data", (text: string) => {
+      output += text;
+    });
+    holder.stdout.once("close", () => {
+      isClosed = true;
+    });
+    await vi.waitFor(() => {
+      expect(output).toContain("ready");
     }, 10_000);
-    try {
-      expect(pids.map(isThere)).toEqual([true, true]);
-      run.kill("SIGKILL");
-      await gone;
+    const run = Number.parseInt(output, 10);
+    return async () => {
+      process.kill(run, "SIGKILL");
+      // It looks once a second. The rest is for a busy computer
       await vi.waitFor(() => {
-        expect(pids.map(isThere)).toEqual([false, false]);
+        expect(isClosed).toBe(true);
       }, 5000);
-    } finally {
-      web.kill();
-      for (const pid of pids.filter(isThere)) {
-        process.kill(pid);
-      }
-    }
+      return isThere(run) ? "a zombie" : "gone";
+    };
+  }
+
+  it("ends the web server with the run, through whatever stands between", async () => {
+    const kill = await startRun(`${NODE} web.mjs; true`, { waits: true });
+    expect(await kill()).toBe("gone");
+  }, 20_000);
+
+  it.runIf(process.platform === "linux")(
+    "ends it also when nobody reaps the run",
+    async () => {
+      const kill = await startRun(`${NODE} web.mjs; true`);
+      expect(await kill()).toBe("a zombie");
+    },
+    20_000,
+  );
+
+  it("ends what the run itself started, where no file says what a process does", async () => {
+    write({
+      "noProc.mjs": `import fs from "node:fs"; import { syncBuiltinESMExports } from "node:module";
+        const read = fs.readFileSync;
+        fs.readFileSync = (path, ...rest) => {
+          if (String(path).startsWith("/proc/")) throw new Error("not here");
+          return read(path, ...rest);
+        };
+        syncBuiltinESMExports();`,
+    });
+    const kill = await startRun(`exec ${NODE} server.mjs`, {
+      imports: [urlAt("noProc.mjs"), WATCHDOG],
+    });
+    expect(await kill()).toBe("a zombie");
+  }, 20_000);
+
+  it("leaves a server alone that outlives its launcher, while the run goes on", async () => {
+    // Ready only once the watchdog has looked without the launcher
+    write({ "late.mjs": `setTimeout(() => console.log("ready"), 1500); ${STAYS}` });
+    const kill = await startRun(`${NODE} late.mjs & sleep 0.5`, { waits: true });
+    expect(await kill()).toBe("gone");
   }, 20_000);
 });

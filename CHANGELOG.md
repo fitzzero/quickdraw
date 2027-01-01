@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **The web server of the browser tests ends in a container, too.** In many containers nobody
+  clears away a process that somebody killed. Playwright then stayed in the list of processes
+  as a zombie. Its web server took it for alive, and kept its port and its memory. Now the web
+  server ends within about a second, as it does elsewhere.
+
 ## [5.13.0] - 2027-01-01
 
 ### Behavior changes
