@@ -34,6 +34,7 @@ import {
   keyOf,
   type Named,
   onlyReturnOf,
+  parametersOf,
   plain,
   propertyName,
   returnedBy,
@@ -293,11 +294,7 @@ function heldBy(
   } else if (Node.isParameterDeclaration(holder)) {
     entry = entryOf(holder, from);
     const fn = entry?.fn;
-    const index =
-      fn
-        ?.getParameters()
-        .filter((it) => it.getName() !== "this")
-        .indexOf(holder) ?? 0;
+    const index = fn === undefined ? 0 : parametersOf(fn).indexOf(holder);
     const before = entry?.call.getArguments().slice(0, index + 1) ?? [];
     const isCounted = !holder.isRestParameter() && !before.some((it) => Node.isSpreadElement(it));
     own =

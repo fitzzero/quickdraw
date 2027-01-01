@@ -118,6 +118,7 @@ import { resolver as strange } from "graphql-helpers";
       // A parameter: what the function gets, or its default
       "const start = (make) => make({ levelsFor }); // here\nstart(resolver);",
       "function start(name, make) { return make({ levelsFor }); } // here\nstart(1, core.resolver);",
+      "function start(this: void, make) { return make({ levelsFor }); } // here\nstart(resolver);",
       "const start = (make = resolver) => make({ levelsFor }); // here",
       "const start = ({ make }) => make({ levelsFor }); // here\nstart({ make: resolver });",
       "const start = ({ make = resolver }) => make({ levelsFor }); // here",
@@ -134,6 +135,7 @@ import { resolver as strange } from "graphql-helpers";
       "const make = strange;\nmake({ levelsFor });",
       "const start = (make) => make({ levelsFor });\nstart(strange);",
       "const own = { make: strange, resolver };\nown.make({ levelsFor });",
+      "const start = (make) => make({ levelsFor });\nrun(resolver, start);",
       "class Access { make = strange; start() { return this.make({ levelsFor }); } }",
       "{ const resolver = strange;\n  resolver({ levelsFor }); }",
       "const a = b;\nconst b = a;\na({ levelsFor });",
@@ -142,6 +144,11 @@ import { resolver as strange } from "graphql-helpers";
     ]) {
       expectPlaces(resolverReads, `${head}${code}\n`);
     }
+    expectPlaces(resolverReads, {
+      "apps/api/src/start.ts":
+        "export function start(make) { return make({ levelsFor }); } // here\n",
+      [API]: `${head}import { start } from "./start";\nstart(resolver);\n`,
+    });
     // In another file, and as a part of a kit
     expectPlaces(redisKeyPrefix, {
       "apps/api/src/redis.ts": `import { setupRedisAdapter } from "@fitzzero/quickdraw-core/server";
@@ -192,6 +199,19 @@ make({ entity, editable: [] });
         `export * from "@acme/shared";\n${everything}`,
         'import { resolver } from "./core";\nresolver({ levelsFor }); // here\n',
       ],
+      [
+        `${everything}import { resolver } from "@fitzzero/quickdraw-core/server";\nexport const make = resolver;\n`,
+        'import * as core from "./core";\ncore.make({ levelsFor }); // here\n',
+      ],
+      // Something else of quickdraw's says nothing about this name
+      [
+        'export { owner } from "@fitzzero/quickdraw-core/server";\n',
+        'import { resolver } from "./core";\nresolver({ levelsFor });\n',
+      ],
+      [
+        `${everything}export const resolver = (options) => options;\n`,
+        'import * as core from "./core";\ncore.resolver({ levelsFor });\n',
+      ],
       // The app's own one counts before all that the file hands on
       [
         `${everything}export const resolver = (options) => options;\n`,
@@ -236,7 +256,7 @@ custom({ ...base, levelsFor }); // here
 import { shared } from "@acme/shared";
 export const policy = (options: Options) => resolver(options); // here: look inside
 export const spread = resolver({ levelsFor, ...shared }); // here: built outside of the call
-export const either = resolver(isStrict ? { levelsFor } : { levelsFor, reads: "none" }); // here: a condition decides about \`reads\`
+export const either = resolver(isStrict ? { levelsFor } : { levelsFor, reads: "none" }); // here: \`reads\` can have more than one value here
 let later = { levelsFor };
 export const changing = resolver(later); // here: look inside
 // Written out beside the spread, so it's there whatever that holds
@@ -852,6 +872,7 @@ import fixed from "./preset.json";
       `validateRedirectOrigin(origin, { ...handed.origins });${LOOK}`,
       `validateRedirectOrigin(origin, fixed);${LOOK}`,
       `validateRedirectOrigin(origin, { ...fixed, allowed: [] });${LOOK}`,
+      `const start = (given) => { const { origins } = given; return validateRedirectOrigin(origin, origins); };${LOOK}\nstart(preset);`,
       // Nothing of another package's gets there
       `const start = (options) => ${check};\nstart({ allowed: [] });`,
       `const start = (options = {}) => ${check};\nstart(given);`,
@@ -1130,7 +1151,7 @@ const all = () => ({ ...config(), port });`,
   it("may be missing for a condition in the call itself, or in a `const`, too", () => {
     const [bare, full] = ["{ url }", '{ url, keyPrefix: "app" }'];
     const some = '...(isProd ? { keyPrefix: "app" } : {})';
-    const DECIDES = " // here: a condition decides about `keyPrefix`";
+    const DECIDES = " // here: `keyPrefix` can have more than one value here, or none";
     for (const [helper, use, mark] of [
       ["", `isProd ? ${full} : ${bare}`, DECIDES],
       ["", `isProd ? ${bare} : ${full}`, DECIDES],
@@ -1159,6 +1180,15 @@ const all = () => ({ ...config(), port });`,
       [`const good = () => (${full});`, `isProd ? ${full} : isOpen ? good() : ${bare}`, DECIDES],
       [`const config = isProd ? { redis: ${full} } : { redis: ${bare} };`, "config.redis", DECIDES],
       [`const config = isProd ? { redis: ${bare} } : { redis: ${full} };`, "config.redis", HIDDEN],
+      [`const all = { url, ${some} };`, "{ url, keyPrefix: all.keyPrefix }", DECIDES],
+      [
+        "const all = { ...(isProd ? { keyPrefix: env.NAME } : {}) };",
+        "{ url, keyPrefix: all.keyPrefix }",
+        DECIDES,
+      ],
+      ["const all = { url };", "{ url, keyPrefix: all.keyPrefix }", DECIDES],
+      [`const all = ${full};`, "{ url, keyPrefix: all.keyPrefix }", ""],
+      ["const all = { keyPrefix: env.NAME };", "{ url, keyPrefix: all.keyPrefix }", ""],
       ["", `isProd ? ${full} : ${full}`, ""],
       ["", `isProd ? ${full} : { url, keyPrefix: "other" }`, ""],
       ["", '{ url, keyPrefix: isProd ? "a" : "b" }', ""],
@@ -1232,6 +1262,14 @@ qd.createServer(options(${given}));
 `,
       );
     }
+    // Only something else of what it gets is set
+    expectPlaces(
+      hookReturnsQuery,
+      `const quiet = ${quiet};
+function options(given) { given.port = 1; return { services, db, onCall: given.onCall }; }
+qd.createServer(options({ onCall: quiet }));
+`,
+    );
     // One value, however it gets there
     for (const use of [
       "options()",
@@ -1381,7 +1419,7 @@ const optionsOf = ({ url, keyPrefix }) => ({ url, keyPrefix });`;
       ["{ ...optionsOf({ url }), ...defaults }", ""],
       [
         "{ ...defaults, ...(isProd ? { keyPrefix: undefined } : {}) }",
-        " // here: a condition decides",
+        " // here: can have more than one value",
       ],
       ["{ ...defaults, ...{ url } }", ""],
       ["{ keyPrefix: undefined, ...shared }", HIDDEN],
@@ -1708,11 +1746,11 @@ platform.createServer({ modules, socket: presets.socket });
   });
 
   it("is asked about once when another package's call only may make it", () => {
-    const hitsOf = (code: string): string[] => {
+    const hitsOf = (code: string, of: readonly UpgradeNote[] = NOTES): string[] => {
       const app = noteApp(`import { createServer, options, platform } from "@acme/shared";
 ${code}
 `) as OpenApp;
-      const notes = NOTES.map((note) => ({ note, version: "5.0.1" }));
+      const notes = of.map((note) => ({ note, version: "5.0.1" }));
       return detect(app, notes).flatMap(({ note, findings }) =>
         findings.map(({ line, detail }) => `${note.id} ${String(line)} ${detail ?? ""}`),
       );
@@ -1731,9 +1769,13 @@ ${code}
     const [own, ...more] = hitsOf(`${redis}createServer({ services, ...options });`);
     expect(own).not.toContain("can be about it too");
     expect(more).toHaveLength(2);
+    for (const shown of ["auth: {}", "socket: {}", "onCall: log"]) {
+      expect(hitsOf(`${redis}createServer({ ${shown}, ...options });`).join()).not.toContain("too");
+    }
     // One note alone names no other
-    const [alone, ...rest] = hitsOf("createServer({ ...options, onCall: log, socket: {} });");
-    expect([alone, ...rest].join()).not.toContain("can be about it too");
+    const [alone, ...rest] = hitsOf("createServer(options);", [hookReturnsQuery]);
+    expect(rest).toEqual([]);
+    expect(alone).toMatch(/^hook-returns-query 2 .*look inside$/u);
   });
 
   it("is never what a library makes that is known to have no quickdraw", () => {
@@ -2970,6 +3012,7 @@ export const define = (methods, options) => qd.defineService(messageContract, { 
       ["...handlers, post, ...options.methods", "`post`, `get` of"],
       ["...handlers, post, ...(methods ?? {})", "`post`, `get` of"],
       ["...handlers, ...methods, post", "`get` of"],
+      ["...{ ...handlers, post, ...methods }", "`post`, `get` of"],
       ["post, ...methods, ...handlers", "`post` of"],
     ] as const) {
       const files = define(methods);
@@ -3628,6 +3671,7 @@ const kit = crud.handlers(taskContract, { access });
 const lasting = { share: "all", ttlMs: 5_000 } as const;
 const handler = async () => ({ items: [], nextCursor: null });
 const logged = (method) => ({ ...method, ...lasting, handler: (args) => method.handler(args) });
+const live = () => ({ ...kit.list, share: isLive ? "all" : "caller" });
 qd.defineService(taskContract, {
   methods: {
     list: { ...kit.list, ...lasting, handler }, // here: on \`list\`, if its \`handler\` is still the kit's
@@ -3638,6 +3682,7 @@ qd.defineService(taskContract, {
     count: { ...kit.list, ...(isLive ? { share: "caller" } : lasting) }, // here: if its \`share\` is
     recent: { ...kit.list, ...(isLive ? { share: "caller" } : {}) },
     first: { ...kit.get, ...lasting, handler },
+    last: live(), // here: on \`list\`, if its \`share\` is
   },
 });
 `,
@@ -4585,6 +4630,7 @@ export const useSession = (isKnown: boolean) => ({ userId, isKnown });
       "createMockClient(contracts).$session({ isKnown: false });",
       "render(<mock.$Provider session={{ isKnown: false }} />);",
       "const isKnown = false;\ncreateMockClient(contracts, { session: { isKnown } });",
+      "const signedOut = () => ({ userId, isKnown: false });\ncreateMockClient(contracts, { session: signedOut() });",
     ]) {
       const files = { "apps/web/src/a.test.tsx": `${mock}createMockClient(contracts);\n${code}\n` };
       expect(mockSession.detect(noteApp(files))).toHaveLength(1);

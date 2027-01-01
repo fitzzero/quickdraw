@@ -26,7 +26,15 @@ import {
   sourcesOf,
   wholeModule,
 } from "./names";
-import { isAround, isFunction, keyOf, memberIn, mentionsOf, propertyName } from "./syntax";
+import {
+  isAround,
+  isFunction,
+  keyOf,
+  memberIn,
+  mentionsOf,
+  parametersOf,
+  propertyName,
+} from "./syntax";
 import {
   nameIn,
   onEveryPath,
@@ -51,12 +59,7 @@ function givenTo(app: UpgradeApp, declaration: Node | undefined): Node[] {
     return [];
   }
   const fn = parameter.getParent();
-  const index = isFunction(fn)
-    ? fn
-        .getParameters()
-        .filter((it) => it.getName() !== "this")
-        .indexOf(parameter)
-    : -1;
+  const index = isFunction(fn) ? parametersOf(fn).indexOf(parameter) : -1;
   const given = index < 0 ? [] : callsOfOwn(app, fn).map((call) => call.getArguments()[index]);
   const preset = isPart ? declaration.getInitializer() : undefined;
   return [
@@ -166,6 +169,12 @@ export function coreName(
   return isSame ? coreName(app, boundIn(value), isFrom, depth - 1) : undefined;
 }
 
+/** The parameter that gets the argument `index` of `call`, in a function of the app's own. */
+function takerOf(app: UpgradeApp, call: CallExpression, index: number): Node | undefined {
+  const fn = functionOf(app, plain(call.getExpression()));
+  return fn && parametersOf(fn)[index];
+}
+
 /** What else the code calls the thing that `name` stands for here: `start` for `createServer`, in the forms of `namesOf`. */
 function otherName(app: UpgradeApp, name: Identifier): string | undefined {
   const parent = name.getParent();
@@ -196,7 +205,7 @@ function otherName(app: UpgradeApp, name: Identifier): string | undefined {
   const index = Node.isCallExpression(holder) ? holder.getArguments().indexOf(value) : -1;
   const taker =
     Node.isCallExpression(holder) && index >= 0 && isOfCore(app, value)
-      ? functionOf(app, plain(holder.getExpression()))?.getParameters()[index]
+      ? takerOf(app, holder, index)
       : holder;
   const own =
     Node.isVariableDeclaration(taker) ||
@@ -590,9 +599,9 @@ export function unseen(option: string): string {
   return `its options are built outside of the call, so \`${option}\` may be there: look inside`;
 }
 
-/** The same for an option that the call itself has, or a `const`, and that a condition can leave out or change. */
+/** The same for an option that the call itself has, or a `const`, though a condition can leave it out or change it. */
 function chosen(option: string): string {
-  return `a condition decides about \`${option}\`: look at both sides`;
+  return `\`${option}\` can have more than one value here, or none: look at each`;
 }
 
 /** Why `option`, called `name`, isn't sure to be there, or to have one value. */

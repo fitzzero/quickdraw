@@ -29,6 +29,7 @@ import {
   isFunction,
   keyOf,
   mentionsOf,
+  parametersOf,
   plain,
   propertyName,
   wholeOf,
@@ -314,7 +315,7 @@ function changesIn(
   }
   const fn = functionOf(app, callee);
   if (fn !== undefined) {
-    const parameter = fn.getParameters().filter((it) => it.getName() !== "this")[index];
+    const parameter = parametersOf(fn)[index];
     return parameter === undefined || parameter.isRestParameter()
       ? []
       : toPart(changesBy(app, parameter, isMade), keys).map((it) => ({ ...it, node: call }));
