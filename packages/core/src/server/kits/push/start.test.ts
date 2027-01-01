@@ -161,40 +161,57 @@ describe("the keys", () => {
     const { app, logger } = await start(t.h().db, {});
     const asked = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
     await t.browserOf("ada", "laptop");
-    // This browser's keys are made up, so nothing leaves the server
+    // This browser's keys are made up, so nothing leaves the server, now or later
     await expect(app.as(person("ada")).pushService.sendTestPush()).resolves.toEqual({ sent: 0 });
     expect(asked).not.toHaveBeenCalled();
-    expect(logger.at("warn")[0]?.meta).toMatchObject({ failed: 1 });
+    expect(await t.stored()).toEqual([]);
+    expect(logger.at("warn")).toEqual([]);
+    expect(logger.at("info").at(-1)?.meta).toMatchObject({ sent: 0, failed: 0, forgotten: 1 });
   });
 
-  /** Gives the server keys, and Ada a browser with real ones, which is as new as can be. */
-  async function startWithNewBrowser() {
+  /** The laptop, with keys that a push can be encrypted for. */
+  const realBrowser = () => ({
+    ...subscriptionOf("laptop"),
+    keys: {
+      p256dh: createECDH("prime256v1").generateKeys("base64url"),
+      auth: Buffer.alloc(16, "a").toString("base64url"),
+    },
+  });
+
+  /** What Google's push service says, to a browser that it knows too. */
+  const gone = async () => await Promise.resolve(new Response(null, { status: 410 }));
+
+  /** The waits between the pushes pass a hundred times faster, and nothing else. */
+  function hurry(): void {
+    const { setTimeout: wait } = globalThis;
+    const faster = (run: () => void, ms = 0) => wait(run, ms > 2000 ? ms : ms / 100);
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(faster as typeof setTimeout);
+  }
+
+  /** A server with keys. */
+  async function startWithKeys() {
     const { publicKey, privateKey } = webPush.generateVAPIDKeys();
     vi.stubEnv("VAPID_PUBLIC_KEY", publicKey);
     vi.stubEnv("VAPID_PRIVATE_KEY", privateKey);
     vi.stubEnv("VAPID_SUBJECT", "mailto:push@example.com");
-    const { app, logger } = await start(t.h().db, {});
+    return await start(t.h().db, {});
+  }
+
+  /** A server with keys, and Ada's browser with real ones, which is as new as can be. */
+  async function startWithNewBrowser() {
+    const { app, logger } = await startWithKeys();
     const ada = app.as(person("ada"));
-    const keys = {
-      p256dh: createECDH("prime256v1").generateKeys("base64url"),
-      auth: Buffer.alloc(16, "a").toString("base64url"),
-    };
-    await ada.pushService.subscribePush({ ...subscriptionOf("laptop"), keys });
+    await ada.pushService.subscribePush(realBrowser());
     return { app, logger, ada };
   }
 
   it("send with patience to a browser that has just been switched on, and nobody forgets it", async () => {
-    // Google's push service says it to a browser that it knows, too
-    const gone = async () => await Promise.resolve(new Response(null, { status: 410 }));
     const asked = vi
       .spyOn(globalThis, "fetch")
       .mockImplementationOnce(gone)
       .mockResolvedValueOnce(new Response(null))
       .mockImplementation(gone);
-    // The waits between the pushes pass a hundred times faster, and nothing else
-    const { setTimeout: wait } = globalThis;
-    const faster = (run: () => void, ms = 0) => wait(run, ms > 2000 ? ms : ms / 100);
-    vi.spyOn(globalThis, "setTimeout").mockImplementation(faster as typeof setTimeout);
+    hurry();
     const { logger, ada } = await startWithNewBrowser();
     await expect(ada.pushService.sendTestPush()).resolves.toEqual({ sent: 1 });
     expect(asked).toHaveBeenCalledTimes(2);
@@ -206,6 +223,23 @@ describe("the keys", () => {
       reasons: { "The push service doesn't know the new browser yet": 1 },
     });
     expect(await t.stored()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the same person has no patience: once gone, it's forgotten", "ada", 1, 0],
+    ["somebody else has patience, as with a new one", "bo", 4, 1],
+  ])("send to a stored browser, and after a visit of %s", async (_what, who, pushes, left) => {
+    const asked = vi.spyOn(globalThis, "fetch").mockImplementation(gone);
+    hurry();
+    const { endpoint, keys } = realBrowser();
+    // As an earlier process left it
+    await t.h().prisma.pushSubscription.create({ data: { userId: "ada", endpoint, ...keys } });
+    const { app } = await startWithKeys();
+    const { pushService } = app.as(person(who));
+    await pushService.subscribePush({ endpoint, keys });
+    await expect(pushService.sendTestPush()).resolves.toEqual({ sent: 0 });
+    expect(asked).toHaveBeenCalledTimes(pushes);
+    expect(await t.stored()).toHaveLength(left);
   });
 
   it("have no patience once the server closes: what waits goes out at once", async () => {

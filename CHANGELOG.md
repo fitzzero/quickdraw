@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Fixed
+
+- **A browser that nothing can be encrypted for is forgotten.** `subscribePush` stores any
+  text as a browser's keys. When `p256dh` was no point of the curve P-256, or `auth` was
+  shorter than 16 bytes, each notification to that browser failed with a warning in the log,
+  and its row stayed. Now the first notification deletes the row. A `transport` of the app's
+  own gets every browser as before.
+- **A browser is new once, and not at each visit.** A page with the switch for notifications
+  names its browser to the server each time it opens, and the browser then counted as new for
+  a minute. A test to an address that was gone took five seconds to fail after each visit, and
+  the row stayed. Now only a browser that the server doesn't have yet, or has as somebody
+  else's, is new.
+
 ## [5.11.1] - 2027-01-01
 
 ### Added

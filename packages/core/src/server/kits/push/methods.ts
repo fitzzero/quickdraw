@@ -70,6 +70,13 @@ export function pushHandlers({ model, hosts, testNotification }: MethodSettings)
         });
       }
       const table = pushTableOf(db, model);
+      // A page with the switch names its browser at each visit. Only an address that is new here, or
+      // was somebody else's, may be one that its push service has just given out
+      const [known] = await table.findMany({
+        where: { endpoint },
+        select: { userId: true },
+        take: 1,
+      });
       const row = { userId, p256dh: keys.p256dh, auth: keys.auth };
       // The address is the browser. One that asks again keeps its row, and one where somebody else
       // is signed in now is theirs from here on
@@ -79,7 +86,9 @@ export function pushHandlers({ model, hosts, testNotification }: MethodSettings)
         update: row,
         select: { id: true },
       });
-      newcomersOf(ctx)?.add(endpoint);
+      if (known?.userId !== userId) {
+        newcomersOf(ctx)?.add(endpoint);
+      }
       await keepToLimit(table, userId, endpoint);
       return DONE;
     },
