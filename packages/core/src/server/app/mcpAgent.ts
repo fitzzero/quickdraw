@@ -29,7 +29,11 @@ export async function agentOf(
   return { ...agent, serviceAccess: agent.serviceAccess ?? (await signIn.grants(userId)) };
 }
 
-/** The names of the services whose methods no agent gets as tools: a push belongs to a person's browser. */
+/**
+ * The names of the services whose methods no agent gets as tools: a push
+ * belongs to a person's browser. The push service is left out as a whole, with
+ * the methods that the app added to it, whatever its `kinds` say.
+ */
 export function notForAgents(services: readonly AnyService[]): string[] {
   return services.filter((service) => pushFactsOf(service) !== undefined).map(({ name }) => name);
 }

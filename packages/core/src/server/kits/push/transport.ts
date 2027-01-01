@@ -13,6 +13,7 @@
 import { createECDH } from "node:crypto";
 import { errorText } from "../../../contract/logger";
 import type { PushSubscriptionInput } from "../../../contract/kits/pushSchemas";
+import { areBrowserKeys, BrowserKeysError } from "./browserKeys";
 import { loadWebPush } from "./webPushPeer";
 
 /** How long a push service keeps a push for a browser that isn't there, in seconds: a day. */
@@ -24,7 +25,9 @@ export const PUSH_TIMEOUT_MS = 10_000;
 /**
  * Sends one payload to one browser. An error whose `statusCode` is 404 or 410
  * says that the push service doesn't know this browser any more: the kit then
- * forgets it. Any other error is a push that didn't arrive.
+ * forgets it. Any other error is a push that didn't arrive, but for one of the
+ * kit's own transport: it says that the browser's keys are none
+ * (`browserKeys.ts`), and the kit forgets that browser too.
  */
 export type PushTransport = (
   subscription: PushSubscriptionInput,
@@ -47,6 +50,10 @@ export const isGone = (error: unknown): boolean => {
   const { statusCode } = (error ?? {}) as { readonly statusCode?: unknown };
   return statusCode === 404 || statusCode === 410;
 };
+
+/** Whether `error` says that no push will ever reach the browser, so the kit forgets it: it's gone, or its keys are none. */
+export const isHopeless = (error: unknown): boolean =>
+  isGone(error) || error instanceof BrowserKeysError;
 
 /** The settings with the server's keys. The browser gets the public one, in the web app's build. */
 const VAPID_SETTINGS = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"] as const;
@@ -128,8 +135,16 @@ export async function createWebPushTransport({
     throw new Error("VAPID_PUBLIC_KEY isn't the public key of VAPID_PRIVATE_KEY");
   }
   const options = { TTL: ttlSeconds, vapidDetails: { subject, publicKey, privateKey } };
+  const requestFor = (subscription: PushSubscriptionInput, payload: string) => {
+    try {
+      return generateRequestDetails(subscription, payload, options);
+    } catch (error) {
+      // It also throws for what is no browser's fault, and nobody is forgotten for that
+      throw areBrowserKeys(subscription.keys) ? error : new BrowserKeysError(error);
+    }
+  };
   return async (subscription, payload) => {
-    const request = generateRequestDetails(subscription, payload, options);
+    const request = requestFor(subscription, payload);
     const response = await fetch(request.endpoint, {
       method: request.method,
       headers: Object.entries(request.headers).map(([name, value]): [string, string] => [

@@ -1973,7 +1973,9 @@ const pushTable = {
     return { id: where.endpoint };
   },
   findMany: async ({ where }) =>
-    [...browsers.values()].filter(({ userId }) => where.userId.in?.includes(userId)),
+    [...browsers.values()].filter(({ userId, endpoint }) =>
+      where.userId === undefined ? endpoint === where.endpoint : where.userId.in?.includes(userId),
+    ),
   deleteMany: async () => ({ count: 0 }),
 };
 const pushes = core.defineContract("pushService", {

@@ -24,6 +24,8 @@
 // - `sortable` and `filterable` are the fields the contract declares for
 //   `adminList`. 4.1 marked every field but JSON ones sortable, and sorted by
 //   whatever a caller sent;
+// - `nullable` is whether the entity schema takes `null` for the field, `id`
+//   and the timestamps too, so a form knows what to send for an emptied one;
 // - `fieldOverrides` changes the rest, but cannot make `id` or a timestamp
 //   editable; `showInForm: false` keeps a field out of a generic form;
 // - `editable` (finding R1.4 of the 5.0.0 review), or the list
@@ -68,6 +70,7 @@ const OVERRIDE_KEYS: readonly string[] = Object.freeze([
   "type",
   "label",
   "required",
+  "nullable",
   "editable",
   "showInTable",
   "showInForm",
@@ -256,7 +259,7 @@ function overrideProblem(override: UnknownRecord): string | undefined {
     return `has an unknown key "${unknownKey}"; the keys are ${OVERRIDE_KEYS.join(", ")}`;
   }
   const { type, label, enumValues, relationService } = override;
-  const flags = ["required", "editable", "showInTable", "showInForm"].filter(
+  const flags = ["required", "nullable", "editable", "showInTable", "showInForm"].filter(
     (key) => override[key] !== undefined && typeof override[key] !== "boolean",
   );
   if (flags.length > 0) {
@@ -380,13 +383,14 @@ function derived(
 ): Omit<AdminFieldConfig, "sortable" | "filterable"> {
   const fixed = Object.hasOwn(DEFAULT_FIELDS, field.name) ? DEFAULT_FIELDS[field.name] : undefined;
   if (fixed !== undefined) {
-    return fixed;
+    return { ...fixed, nullable: field.nullable };
   }
   return {
     name: field.name,
     type: field.type,
     label: labelOf(field.name),
     required: field.required,
+    nullable: field.nullable,
     editable: !ADMIN_NEVER_WRITABLE.includes(field.name),
     showInTable: field.type !== "json",
     ...(field.enumValues === undefined ? {} : { enumValues: field.enumValues }),

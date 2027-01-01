@@ -4029,13 +4029,16 @@ export function AdminTasks() {
   `fieldOverrides` entry with `editable: true`, that names a relation of the
   model fails when the service is defined.
 - `adminMeta()` returns `{ serviceName, displayName, fields }`, one
-  `{ name, type, label, required, editable, showInTable, sortable, filterable, enumValues?, relationService?, kind?, showInForm? }`
+  `{ name, type, label, required, nullable, editable, showInTable, sortable, filterable, enumValues?, relationService?, kind?, showInForm? }`
   per field: `type` is
   `string`, `number`, `boolean`, `date` (an ISO string with a date format),
   `enum` or `json` from the field's JSON Schema, and `relation` by override;
-  `sortable` and `filterable` are the declared fields (`filterable` is
-  optional in the `AdminFieldConfig` type, default `false`, so field
-  configurations written for 4.x still type); `id` and the
+  `nullable` is whether a write takes `null`: `required: false` is also said
+  of an optional field and of one with a default, which refuse it, so a form
+  sends `null` for an emptied field only when it is `nullable`;
+  `sortable` and `filterable` are the declared fields (`filterable` and
+  `nullable` are optional in the `AdminFieldConfig` type, default `false`, so
+  field configurations written without them still type); `id` and the
   timestamps come first and are not editable; a relation of the model (a
   field a projection selects with a nested `select`) is `editable: false`;
   `acl`, `serviceAccess` and `service_access` are hidden, and so is the
@@ -5698,6 +5701,8 @@ export function showPush(
 - **It's for people alone:** for principals of the kind `"user"`, as quickdraw's own sign-in
   makes them. An app that authenticates by itself returns `{ userId, kind: "user" }`. No
   agent gets at anybody's browsers, not even an administrator's. `kinds` admits others.
+  `startMcp` leaves the whole service out all the same, whatever `kinds` says, with the
+  methods that an app has added to it: a method for agents belongs in another service.
 - **A test says what sends:** `push.service(pushContract, { transport: async ({ endpoint }, payload) => { … } })`
   gets each browser with the notification as JSON, and nobody asks for the keys.
 - **With more methods in the service:** `{ ...push.service(pushContract), methods: { ...push.handlers(pushContract), mute } }`.

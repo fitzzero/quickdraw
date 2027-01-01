@@ -4,6 +4,43 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Behavior changes
+
+- **`adminMeta` says which fields take `null`.** Each field has `nullable`. A form could go
+  only by `required: false`, which is also said of an optional field and of one with a
+  default, and those refuse `null`. Now a form sends `null` for an emptied field when it is
+  `nullable`, and for no other one. A `fieldOverrides` entry can set it, and the entity's
+  schema still checks each write. The API pages of `quickdraw-docs` have the key too, so an
+  app that commits them writes them again, as `quickdraw-codemod upgrade` does. (note: none,
+  only a test that compares a whole field finds the key, and the test says so)
+- **The admin kit knows a schema that has a name.** With
+  `const status = z.enum(["open", "done"]).meta({ id: "Status" })`, the kit took a field
+  `status.default("open")` for JSON, and one with `.describe(...)`, `.optional()` or
+  `.readonly()` too. `filter` and `sort` refused it. Now it is an enum in `adminMeta`, with
+  its values and a column in the table, and it is `required` when the schema says so. (note:
+  none, what an app's `fieldOverrides` say of such a field still holds)
+
+### Fixed
+
+- **A browser that nothing can be encrypted for is forgotten.** `subscribePush` stores any
+  text as a browser's keys. When `p256dh` was no point of the curve P-256, or `auth` was
+  shorter than 16 bytes, each notification to that browser failed with a warning in the log,
+  and its row stayed. Now the first notification deletes the row. A `transport` of the app's
+  own gets every browser as before.
+- **A browser is new once, and not at each visit.** A page with the switch for notifications
+  names its browser to the server each time it opens, and the browser then counted as new for
+  a minute. A test to an address that was gone took five seconds to fail after each visit, and
+  the row stayed. Now only a browser that the server doesn't have yet, or has as somebody
+  else's, is new.
+- **`upgrade` leaves more to a person, and misses less.** `quickdraw-codemod upgrade` changed a
+  kit's `share: "all"` to `"caller"` although the app put its own handler beside the method
+  later, when it took the method by a pattern (`const { list } = all`), in brackets
+  (`all["list"]`) or under another name. Now it names the place and changes nothing. It reads
+  `kit["list"]` as `kit.list`. And it finds an option that `Object.defineProperties(options, all)`
+  sets when `all` stands in another file.
+
 ## [5.11.1] - 2027-01-01
 
 ### Added

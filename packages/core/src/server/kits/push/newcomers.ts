@@ -6,8 +6,15 @@
 // and goes out again when it hears "gone". That answer makes nobody forget the
 // browser while it's new: the switch on the page would go on saying "on".
 //
-// Each server remembers its own new browsers, in memory and for a minute. That's
-// enough, since the person has a page open there, and nobody else sends to them.
+// Each server remembers its own new browsers, in memory and for a minute. One
+// server needs no more. Of several nodes, only the one that stored a browser
+// knows that it's new. While the person has a page open, no other node sends
+// to them, unless a message goes out all the same (`evenWhenOpen`). But
+// somebody can switch notifications on and close the page at once, or their
+// service worker brings a new address with no page open. A push from another
+// node within the first seconds can then get lost, or hear "gone", and that
+// node forgets the browser. Its next visit to the page with the switch stores
+// it again (`tellServer` in `../../../client/pushOf.ts`).
 
 import { settingsOf } from "../../dispatcher";
 import type { PipelineSettings } from "../../pipeline/settings";
@@ -26,7 +33,7 @@ const AGAIN_MS = 1000;
 
 /** The new browsers of one server. */
 export interface Newcomers {
-  /** Somebody has just switched notifications on in the browser at `endpoint`. */
+  /** The browser at `endpoint` is new here, or was somebody else's. */
   add(endpoint: string): void;
   /** `send`, with the patience that a new browser needs. */
   patient(send: PushTransport): PushTransport;

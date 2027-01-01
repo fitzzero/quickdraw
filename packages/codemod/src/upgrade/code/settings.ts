@@ -13,11 +13,18 @@ import { filesWith } from "./quickdraw";
 import { memberIn } from "./syntax";
 import { nameIn, type Option, optionOf, setTo, textOf, valueOf, within } from "./values";
 
-/** The objects that say how to define properties, `{ name: { value } }`: nothing has these as its options. */
-function descriptorsIn(app: UpgradeApp): Set<Node | undefined> {
-  const calls = filesWith(app, "defineProperties(")
+/** What a file has that sets properties by a list, which can stand in another file with their names. */
+const DEFINES = "defineProperties(";
+
+/**
+ * The objects that say how to define `name`, `{ name: { value } }`: nothing has these as its
+ * options. Only those whose call `assignmentsTo` names.
+ */
+function descriptorsIn(app: UpgradeApp, name: string): Set<Node | undefined> {
+  const calls = filesWith(app, DEFINES)
     .flatMap((file) => file.getDescendantsOfKind(SyntaxKind.CallExpression))
-    .filter((it) => it.getExpression().getText() === "Object.defineProperties");
+    .filter((it) => it.getExpression().getText() === "Object.defineProperties")
+    .filter((it) => assignedBy(app, it, name) !== undefined);
   return new Set(calls.map((it) => valueOf(app, it.getArguments()[1])));
 }
 
@@ -26,7 +33,7 @@ export function propertiesCalled(
   app: UpgradeApp,
   name: string,
 ): (PropertyAssignment | ShorthandPropertyAssignment)[] {
-  const descriptors = descriptorsIn(app);
+  const descriptors = descriptorsIn(app, name);
   return filesWith(app, name)
     .flatMap((file) => [
       ...file.getDescendantsOfKind(SyntaxKind.PropertyAssignment),
@@ -79,7 +86,7 @@ function assignedBy(app: UpgradeApp, node: Node, name: string): Assigned | undef
  * pattern too, and `Object.defineProperty(options, "name", { value })`.
  */
 export function assignmentsTo(app: UpgradeApp, name: string): Assigned[] {
-  return filesWith(app, name)
+  return filesWith(app, name, DEFINES)
     .flatMap((file) => [
       ...file.getDescendantsOfKind(SyntaxKind.PropertyAccessExpression),
       ...file.getDescendantsOfKind(SyntaxKind.ElementAccessExpression),

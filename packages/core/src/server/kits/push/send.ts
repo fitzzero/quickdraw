@@ -10,10 +10,11 @@
 // agent's tools over stdio, a script with a dispatcher) both do nothing.
 //
 // A browser that its push service doesn't know any more (404 or 410) is
-// forgotten, and so is a stored address that is no push service's. What else
-// goes wrong is one line in the log for each call, with how often and why. No
-// push goes out a second time, but to a browser that is so new that its push
-// service may not know it yet (`newcomers.ts`).
+// forgotten. So is one whose stored keys are none (`browserKeys.ts`), and a
+// stored address that is no push service's. What else goes wrong is one line in
+// the log for each call, with how often and why. No push goes out a second time,
+// but to a browser that is so new that its push service may not know it yet
+// (`newcomers.ts`).
 
 import { errorText, type Logger } from "../../../contract/logger";
 import { isPushServiceUrl } from "../../../contract/kits/pushHosts";
@@ -24,7 +25,7 @@ import { startOf } from "../../starts";
 import type { MaybePromise } from "../../types";
 import { pushServiceIn } from "./served";
 import type { PushTable, StoredRow } from "./tables";
-import { isGone, type PushTransport } from "./transport";
+import { isHopeless, type PushTransport } from "./transport";
 
 /** The log's category for all that the push kit says. */
 export const CATEGORY = "quickdraw.push";
@@ -257,7 +258,7 @@ async function sendTo(
       return false;
     } catch (error) {
       tally.note(reasonOf(error));
-      isOver = isGone(error);
+      isOver = isHopeless(error);
     }
   } else {
     // Stored before its host was asked about, or the host isn't in the list any more
