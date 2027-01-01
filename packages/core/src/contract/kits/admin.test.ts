@@ -239,6 +239,44 @@ describe("the writes' input", () => {
     expect(adminSpecOf(all.adminUpdate)?.editable).toBeUndefined();
   });
 
+  it("takes null for exactly the fields that say nullable, also of a schema with a name", async () => {
+    const stage = z.enum(["open", "done"]).meta({ id: "AdminTestStage" });
+    const entity = z.object({
+      id: z.string(),
+      named: stage,
+      defaulted: stage.default("open"),
+      described: stage.describe("Where it stands"),
+      optional: stage.optional(),
+      emptied: stage.nullable(),
+      both: z.intersection(stage, z.string()),
+      count: z.number().default(0),
+      note: z.string().nullish(),
+      details: z.json(),
+    });
+    const kit = admin.contract({ entity, filter: ["defaulted"], sort: ["described"] });
+    const fields = (adminSpecOf(kit.adminUpdate)?.fields ?? []).filter(({ name }) => name !== "id");
+    expect(
+      Object.fromEntries(
+        fields.map((field) => [field.name, [field.type, field.required, field.nullable]]),
+      ),
+    ).toEqual({
+      named: ["enum", true, false],
+      defaulted: ["enum", false, false],
+      described: ["enum", true, false],
+      optional: ["enum", false, false],
+      emptied: ["enum", false, true],
+      both: ["json", true, false],
+      count: ["number", false, false],
+      note: ["string", false, true],
+      details: ["json", false, true],
+    });
+    expect(fields.find(({ name }) => name === "defaulted")?.enumValues).toEqual(["open", "done"]);
+    for (const { name, nullable } of fields) {
+      const result = await validate(kit.adminUpdate.input, { id: "t1", data: { [name]: null } });
+      expect([name, result.issues === undefined]).toEqual([name, nullable]);
+    }
+  });
+
   it("refuses an editable list that names no writable field of the entity", () => {
     const bad = (editable: unknown) => () =>
       admin.contract({ entity: task, editable: editable as never });

@@ -146,7 +146,9 @@ export type AdminFieldOf<C extends AnyContract> = keyof EntityOf<C> & string;
  * and `filterable` follow the contract's declared fields; `editable` may be
  * turned off, and on for any field but `id` and the timestamps;
  * `showInForm: false` keeps a field out of a generic form (the grants
- * field of an app with a grants editor of its own). `kind` is the kit's.
+ * field of an app with a grants editor of its own). `required` and
+ * `nullable` tell a form what to send; the entity schema still checks each
+ * write. `kind` is the kit's.
  */
 export type AdminFieldOverride = Partial<
   Pick<
@@ -154,6 +156,7 @@ export type AdminFieldOverride = Partial<
     | "type"
     | "label"
     | "required"
+    | "nullable"
     | "editable"
     | "showInTable"
     | "showInForm"

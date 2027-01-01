@@ -16,6 +16,8 @@
 // | `type: "object"` or `"array"`, a union holding  | `json`                |
 // |   one, or no type at all (`z.json()`, `{}`)     |                       |
 // | a union of other types                          | `string`, as in 4.1   |
+// | `allOf` of one (a schema with a name, beside a  | that one's            |
+// |   default or a description), of several         | `json`                |
 //
 // `null` in a union or a type list makes the field nullable. A field is
 // required when the schema requires it, it is not nullable and it has no
@@ -50,6 +52,13 @@ export interface AdminFieldConfig {
   readonly label: string;
   /** Whether the field is required for creation. */
   readonly required: boolean;
+  /**
+   * Whether the field takes `null`. A generic form sends `null` for an emptied field only
+   * then: `required: false` is also said of an optional field and of one with a default,
+   * which refuse it. `adminMeta` always says; optional (default `false`) so field
+   * configurations written without it still type.
+   */
+  readonly nullable?: boolean;
   /** Whether `adminCreate` and `adminUpdate` may write it (never `id` or the timestamps). */
   readonly editable: boolean;
   /** Whether to show the field as a table column. */
@@ -235,7 +244,7 @@ function shapeOf(node: unknown, defs: Defs, depth = 0): Shape {
   }
   if (resolved.type === undefined) {
     // No type at all (`z.unknown()`, `z.any()`): any JSON value, null among them.
-    return JSON_SHAPE;
+    return Array.isArray(resolved.allOf) ? allOfShape(resolved.allOf, defs, depth) : JSON_SHAPE;
   }
   return {
     type: typeShape(resolved.type, resolved.format),
@@ -252,6 +261,19 @@ function unionShape(members: readonly unknown[], defs: Defs, depth: number): Sha
     return { ...shapes[0], nullable: nullable || shapes[0].nullable };
   }
   return mixedShape(shapes, nullable || shapes.some((shape) => shape.nullable));
+}
+
+/**
+ * The shape of `allOf`. One member is the field: Zod writes a schema that has a name
+ * (`.meta({ id })`) like that beside a default or a description, and for `.optional()`.
+ * Several are JSON, which takes `null` when each of them does.
+ */
+function allOfShape(members: readonly unknown[], defs: Defs, depth: number): Shape {
+  const shapes = members.map((member) => shapeOf(member, defs, depth + 1));
+  const [only] = shapes;
+  return only !== undefined && shapes.length === 1
+    ? only
+    : { type: "json", nullable: shapes.every((shape) => shape.nullable) };
 }
 
 /** The object schema a JSON Schema document describes, following one top-level `$ref`. */

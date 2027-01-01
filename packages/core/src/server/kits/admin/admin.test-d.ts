@@ -208,8 +208,8 @@ describe("admin.contract({ grants: true })", () => {
 });
 
 describe("AdminFieldConfig", () => {
-  test("takes a 4.x field configuration, which has no filterable", () => {
-    // A 4.x story or config literal: every 4.1 field but no `filterable`, which 5.0 added.
+  test("takes a 4.x field configuration, which has no filterable and no nullable", () => {
+    // A 4.x story or config literal: every 4.1 field, without the later `filterable` and `nullable`.
     const legacy = {
       name: "title",
       type: "string",
@@ -221,6 +221,7 @@ describe("AdminFieldConfig", () => {
     } as const;
     expectTypeOf(legacy).toExtend<AdminFieldConfig>();
     expectTypeOf<AdminFieldConfig["filterable"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<AdminFieldConfig["nullable"]>().toEqualTypeOf<boolean | undefined>();
   });
 
   test("says what the grants field holds, and whether a form shows a field (finding F5.5)", () => {
@@ -376,7 +377,7 @@ describe("admin.handlers", () => {
       },
       displayName: "Tasks",
       hiddenFields: ["details"],
-      fieldOverrides: { title: { label: "Name" } },
+      fieldOverrides: { title: { label: "Name", nullable: false } },
     });
     expectTypeOf(made.adminGet.access).toEqualTypeOf<{ readonly entry: "Admin" }>();
     expectTypeOf(made.adminList.access).toEqualTypeOf<{ readonly service: "Admin" }>();

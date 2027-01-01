@@ -30,6 +30,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "ID",
             "name": "id",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": false,
@@ -40,6 +41,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Created At",
             "name": "createdAt",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": true,
@@ -50,6 +52,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Updated At",
             "name": "updatedAt",
+            "nullable": false,
             "required": true,
             "showInTable": false,
             "sortable": false,
@@ -60,6 +63,7 @@ describe("adminMeta", () => {
             "filterable": true,
             "label": "Project Id",
             "name": "projectId",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": false,
@@ -70,6 +74,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Title",
             "name": "title",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": true,
@@ -85,6 +90,7 @@ describe("adminMeta", () => {
             "filterable": true,
             "label": "Status",
             "name": "status",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": false,
@@ -95,6 +101,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Ordinal",
             "name": "ordinal",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": true,
@@ -105,6 +112,7 @@ describe("adminMeta", () => {
             "filterable": true,
             "label": "Pinned",
             "name": "pinned",
+            "nullable": false,
             "required": true,
             "showInTable": true,
             "sortable": false,
@@ -115,6 +123,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Details",
             "name": "details",
+            "nullable": true,
             "required": false,
             "showInTable": false,
             "sortable": false,
@@ -125,6 +134,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Assignee Id",
             "name": "assigneeId",
+            "nullable": true,
             "required": false,
             "showInTable": true,
             "sortable": false,
@@ -135,6 +145,7 @@ describe("adminMeta", () => {
             "filterable": false,
             "label": "Notes",
             "name": "notes",
+            "nullable": true,
             "required": false,
             "showInTable": true,
             "sortable": false,
@@ -195,6 +206,7 @@ describe("adminMeta", () => {
             title: { label: "Name", editable: false },
             details: { showInTable: true },
             assigneeId: { type: "relation", relationService: "userService" },
+            notes: { nullable: false },
           },
         }),
         get: { access: { entry: "Read" }, handler: () => null as never },
@@ -218,6 +230,11 @@ describe("adminMeta", () => {
     expect(fields.find((field) => field.name === "assigneeId")).toMatchObject({
       type: "relation",
       relationService: "userService",
+      nullable: true,
+    });
+    expect(fields.find((field) => field.name === "notes")).toMatchObject({
+      nullable: false,
+      required: false,
     });
     await expect(
       administrator.adminUpdate({ id: board.t1, data: { title: "Renamed" } }),
@@ -305,7 +322,7 @@ describe("the entity schema", () => {
     );
   });
 
-  it("gives nullable, defaulted and union fields their types, and their required flags", async () => {
+  it("gives nullable, defaulted and union fields their types, and their required and nullable flags", async () => {
     const entity = z.object({
       id: z.string(),
       due: z.iso.date().nullable(),
@@ -330,17 +347,20 @@ describe("the entity schema", () => {
       .as(as(kit.board().ed, { shapeService: "Admin" }))
       .shapeService.adminMeta();
     const kinds = Object.fromEntries(
-      meta.fields.map((field) => [field.name, [field.type, field.required, field.enumValues]]),
+      meta.fields.map((field) => [
+        field.name,
+        [field.type, field.required, field.nullable, field.enumValues],
+      ]),
     );
     expect(kinds).toEqual({
-      id: ["string", true, undefined],
-      due: ["date", false, undefined],
-      size: ["enum", true, ["S", "M"]],
-      mixed: ["string", true, undefined],
-      tags: ["json", true, undefined],
-      count: ["number", false, undefined],
-      label: ["string", false, undefined],
-      anything: ["json", false, undefined],
+      id: ["string", true, false, undefined],
+      due: ["date", false, true, undefined],
+      size: ["enum", true, false, ["S", "M"]],
+      mixed: ["string", true, false, undefined],
+      tags: ["json", true, false, undefined],
+      count: ["number", false, false, undefined],
+      label: ["string", false, false, undefined],
+      anything: ["json", false, true, undefined],
     });
   });
 });
