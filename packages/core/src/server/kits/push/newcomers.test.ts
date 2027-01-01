@@ -9,6 +9,7 @@ import { PushRefusedError, type PushTransport } from "./transport";
 const browserAt = (endpoint: string) => ({ endpoint, keys: { p256dh: "key", auth: "secret" } });
 const LAPTOP = browserAt("https://fcm.googleapis.com/fcm/send/laptop");
 const PHONE = browserAt("https://fcm.googleapis.com/fcm/send/phone");
+const TABLET = browserAt("https://web.push.apple.com/tablet");
 
 const NOT_YET = "The push service doesn't know the new browser yet";
 
@@ -49,14 +50,17 @@ describe("a push to a new browser", () => {
     const patient = newcomers.patient(send);
     newcomers.add(LAPTOP.endpoint);
     await vi.advanceTimersByTimeAsync(500);
-    const pushes = [patient(LAPTOP, "{}"), patient(PHONE, "{}")];
+    newcomers.add(PHONE.endpoint);
+    const pushes = [LAPTOP, PHONE, TABLET].map((browser) => patient(browser, "{}"));
     await vi.advanceTimersByTimeAsync(1499);
     expect(asked).toEqual([500]);
     await vi.advanceTimersByTimeAsync(1);
-    await Promise.all(pushes);
     expect(asked).toEqual([500, 2000]);
+    await vi.advanceTimersByTimeAsync(500);
+    await Promise.all(pushes);
+    expect(asked).toEqual([500, 2000, 2500]);
     await patient(LAPTOP, "{}");
-    expect(asked).toEqual([500, 2000, 2000]);
+    expect(asked).toEqual([500, 2000, 2500, 2500]);
   });
 
   it.each([

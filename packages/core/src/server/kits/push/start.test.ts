@@ -167,11 +167,23 @@ describe("the keys", () => {
     expect(logger.at("warn")[0]?.meta).toMatchObject({ failed: 1 });
   });
 
-  it("send with patience to a browser that has just been switched on, and nobody forgets it", async () => {
+  /** Gives the server keys, and Ada a browser with real ones, which is as new as can be. */
+  async function startWithNewBrowser() {
     const { publicKey, privateKey } = webPush.generateVAPIDKeys();
     vi.stubEnv("VAPID_PUBLIC_KEY", publicKey);
     vi.stubEnv("VAPID_PRIVATE_KEY", privateKey);
     vi.stubEnv("VAPID_SUBJECT", "mailto:push@example.com");
+    const { app, logger } = await start(t.h().db, {});
+    const ada = app.as(person("ada"));
+    const keys = {
+      p256dh: createECDH("prime256v1").generateKeys("base64url"),
+      auth: Buffer.alloc(16, "a").toString("base64url"),
+    };
+    await ada.pushService.subscribePush({ ...subscriptionOf("laptop"), keys });
+    return { app, logger, ada };
+  }
+
+  it("send with patience to a browser that has just been switched on, and nobody forgets it", async () => {
     // Google's push service says it to a browser that it knows, too
     const gone = async () => await Promise.resolve(new Response(null, { status: 410 }));
     const asked = vi
@@ -183,13 +195,7 @@ describe("the keys", () => {
     const { setTimeout: wait } = globalThis;
     const faster = (run: () => void, ms = 0) => wait(run, ms > 2000 ? ms : ms / 100);
     vi.spyOn(globalThis, "setTimeout").mockImplementation(faster as typeof setTimeout);
-    const { app, logger } = await start(t.h().db, {});
-    const ada = app.as(person("ada"));
-    const keys = {
-      p256dh: createECDH("prime256v1").generateKeys("base64url"),
-      auth: Buffer.alloc(16, "a").toString("base64url"),
-    };
-    await ada.pushService.subscribePush({ ...subscriptionOf("laptop"), keys });
+    const { logger, ada } = await startWithNewBrowser();
     await expect(ada.pushService.sendTestPush()).resolves.toEqual({ sent: 1 });
     expect(asked).toHaveBeenCalledTimes(2);
     await expect(ada.pushService.sendTestPush()).resolves.toEqual({ sent: 0 });
@@ -200,6 +206,17 @@ describe("the keys", () => {
       reasons: { "The push service doesn't know the new browser yet": 1 },
     });
     expect(await t.stored()).toHaveLength(1);
+  });
+
+  it("have no patience once the server closes: what waits goes out at once", async () => {
+    const asked = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+    const { app } = await startWithNewBrowser();
+    const began = performance.now();
+    const sent = push.deliver(app.server, { to: "ada", title: "Bye", evenWhenOpen: true });
+    await app.close();
+    await expect(sent).resolves.toBe(1);
+    expect(asked).toHaveBeenCalledOnce();
+    expect(performance.now() - began).toBeLessThan(1500);
   });
 });
 

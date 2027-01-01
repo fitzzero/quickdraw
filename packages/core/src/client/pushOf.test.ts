@@ -329,6 +329,8 @@ describe("a press on the switch", () => {
     const gone = switchIn(browser);
     await account.listen();
     await banner.listen();
+    // One of two that listen has gone
+    (await banner.listen())();
     (await gone.listen())();
     await press(account.bell, true);
     await vi.waitFor(() => {
