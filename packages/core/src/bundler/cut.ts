@@ -23,6 +23,7 @@ const MAKERS: ReadonlySet<string> = new Set([
   "admin",
   "search",
   "sharing",
+  "push",
 ]);
 
 /** What becomes of an option that no page reads. */
@@ -62,6 +63,7 @@ export const NOT_READ = {
   "admin.contract": never("entity", "filter", "sort", "editable", "describe"),
   "sharing.contract": never("describe"),
   "search.contract": never("entity", "fields", "describe"),
+  "push.contract": { ...never("describe"), admin: never("entity", "filter", "sort", "describe") },
 } as const satisfies Rules;
 
 /** What goes, from where to where, and what comes in its place. Of two at one place, the one that ends something is first. */

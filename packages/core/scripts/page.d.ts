@@ -7,6 +7,7 @@ export {
   listOf,
   mutation,
   nullable,
+  push,
   query,
   search,
   sharing,
