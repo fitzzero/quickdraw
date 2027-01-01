@@ -34,6 +34,12 @@ places of that change in an app, or makes the edit.
   a minute. A test to an address that was gone took five seconds to fail after each visit, and
   the row stayed. Now only a browser that the server doesn't have yet, or has as somebody
   else's, is new.
+- **`upgrade` leaves more to a person, and misses less.** `quickdraw-codemod upgrade` changed a
+  kit's `share: "all"` to `"caller"` although the app put its own handler beside the method
+  later, when it took the method by a pattern (`const { list } = all`), in brackets
+  (`all["list"]`) or under another name. Now it names the place and changes nothing. It reads
+  `kit["list"]` as `kit.list`. And it finds an option that `Object.defineProperties(options, all)`
+  sets when `all` stands in another file.
 
 ## [5.11.1] - 2027-01-01
 

@@ -1,13 +1,13 @@
 // The kits' methods in an app's code. `...crud.handlers(task, { access })` spreads all
-// that the kit made, and an app takes a single one as `kit.get`, as
-// `{ ...kit.get, ttlMs }` or out of a pattern, `const { get } = kit`.
+// that the kit made, and an app takes a single one as `kit.get` or
+// `kit["get"]`, as `{ ...kit.get, ttlMs }` or out of a pattern, `const { get } = kit`.
 
-import { type CallExpression, Node } from "ts-morph";
+import { type BindingElement, type CallExpression, Node, type VariableDeclaration } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { isChoice, usesOf } from "./changes";
+import { boxOf, reach, usesOf } from "./changes";
 import { declarationOf, firstOf } from "./names";
 import { coreName } from "./quickdraw";
-import { isAround, propertyName, wholeOf } from "./syntax";
+import { keyOf, memberIn } from "./syntax";
 import {
   optionOf,
   passedTo,
@@ -105,8 +105,9 @@ export function kitMethodOf(
   if (depth === 0) {
     return undefined;
   }
-  if (Node.isPropertyAccessExpression(value)) {
-    const [owner, name] = [value.getExpression(), value.getName()];
+  const member = memberIn(value);
+  if (member !== undefined) {
+    const { owner, name } = member;
     // Or an object of the app's own has it: `{ read: kit.get }`
     return (
       memberOf(app, owner, name, half) ??
@@ -148,34 +149,63 @@ export function kitMethodIn(app: UpgradeApp, setting: Setting, depth = 6): KitMe
   );
 }
 
+/** What `holder` calls the object that has the method at `keys`, and the keys that are left from there. */
+function namedBy(
+  holder: VariableDeclaration | BindingElement,
+  keys: readonly string[],
+): { readonly name: Node; readonly left: readonly string[] }[] {
+  const names = holder.getNameNode();
+  if (!Node.isObjectBindingPattern(names)) {
+    return [{ name: holder, left: keys }];
+  }
+  const [key, ...left] = keys;
+  return names.getElements().flatMap((it) => {
+    // const { get, ...rest } = all: `rest` has the others under the same names
+    if (it.getDotDotDotToken() !== undefined) {
+      return [{ name: it, left: keys }];
+    }
+    // const { [name]: method } = all: it can be any of them
+    const name = it.getPropertyNameNode();
+    const own = Node.isStringLiteral(name) ? name.getLiteralValue() : keyOf(it);
+    const isIt = key !== undefined && (own === key || Node.isComputedPropertyName(name));
+    return isIt ? namedBy(it, left) : [];
+  });
+}
+
 /**
  * Whether something takes the object that `node` stands for as a part of another one: a
  * spread, a list, or a function that gets or gives it. For one that a `const` holds, itself
- * or as a member, that goes for each place that names it.
+ * or as a member, that goes for each place that names it. With `keys`, it's about the object
+ * that these names lead to from `node`: `["list"]` for the `list` of `all`.
  */
-export function isTakenOn(app: UpgradeApp, node: Node, seen: Set<Node> = new Set()): boolean {
-  let whole = node;
-  for (let around = node.getParent(); isAround(around) || isChoice(around, whole); ) {
-    whole = around;
-    around = whole.getParent();
-  }
-  const parent = whole.getParent();
-  if (parent === undefined || seen.has(parent)) {
+export function isTakenOn(
+  app: UpgradeApp,
+  node: Node,
+  keys: readonly string[] = [],
+  seen: Set<Node> = new Set(),
+): boolean {
+  // By the use, not by what holds it: `{ first: cached, second: cached }` has the object twice.
+  if (seen.has(node)) {
     return false;
   }
-  seen.add(parent);
+  seen.add(node);
+  const { box, keys: outer } = boxOf(node);
+  const path = [...outer, ...keys];
+  const parent = box.getParent();
   if (Node.isVariableDeclaration(parent)) {
-    return usesOf(app, parent).some((use) => isTakenOn(app, use, seen));
+    return namedBy(parent, path).some(({ name, left }) =>
+      usesOf(app, name).some((use) => {
+        const { top, path: taken } = reach(use);
+        const isOnTheWay =
+          taken.length <= left.length &&
+          taken.every((key, index) => [undefined, left[index]].includes(key));
+        return isOnTheWay && isTakenOn(app, top, left.slice(taken.length), seen);
+      }),
+    );
   }
-  if (Node.isPropertyAssignment(parent) || Node.isShorthandPropertyAssignment(parent)) {
-    // const methods = { list: { ... } }, and then { ...methods.list }
-    const name = propertyName(parent);
-    const holder = wholeOf(parent).getParent();
-    return (Node.isVariableDeclaration(holder) ? usesOf(app, holder) : []).some((use) => {
-      const member = use.getParent();
-      const isIt = Node.isPropertyAccessExpression(member) && member.getName() === name;
-      return isIt && isTakenOn(app, member, seen);
-    });
+  if (path.length > 0) {
+    // `{ ...all }` has the same methods
+    return Node.isSpreadAssignment(parent) && isTakenOn(app, parent, path, seen);
   }
   return (
     Node.isSpreadAssignment(parent) ||
@@ -183,6 +213,6 @@ export function isTakenOn(app: UpgradeApp, node: Node, seen: Set<Node> = new Set
     Node.isReturnStatement(parent) ||
     Node.isArrowFunction(parent) ||
     ((Node.isCallExpression(parent) || Node.isNewExpression(parent)) &&
-      parent.getExpression() !== whole)
+      parent.getExpression() !== box)
   );
 }

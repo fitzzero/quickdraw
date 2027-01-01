@@ -889,6 +889,27 @@ const options = { allowed: [] };
 Object.defineProperties(options, all); // here: has no effect
 `;
     expectPlaces(codespacesOrigin, `${shared}${call}`);
+    // Or they stand in another file, and the one with the call doesn't have the name
+    const listed = (file: string, list: string): Files => ({
+      [API]: file,
+      "apps/api/src/all.ts": `export const all = ${list};\n`,
+    });
+    const defines = (mark: string): string =>
+      `import { all } from "./all";\n${head}Object.defineProperties(options, all);${mark}${call}`;
+    expectPlaces(
+      codespacesOrigin,
+      listed(defines(" // here: has no effect"), "{ allowCodespaces: { value: isDev } }"),
+    );
+    expectPlaces(codespacesOrigin, listed(defines(""), "{ allowCodespaces: { value: false } }"));
+    // What is added to them can be another value for it, so the list is named itself
+    expectPlaces(
+      codespacesOrigin,
+      `${head}const all = {
+  allowCodespaces: { value: isDev }, // here: doesn't show whether it goes to
+};
+Object.assign(all, more);
+Object.defineProperties(options, all);${call}`,
+    );
     const connect = (
       change: string,
       mark = " // here: built somewhere else: look for `retries` in it",
@@ -917,6 +938,11 @@ createQuickdrawConnection(options);
       ]) {
         expectPlaces(socketRetries, connect(change, mark));
       }
+      // In another file it's named there, where the value stands
+      expectPlaces(socketRetries, {
+        [API]: `import { all } from "./all";\n${connect("Object.defineProperties(options, all);", "")}`,
+        "apps/api/src/all.ts": `export const all = { socketOptions: { value: ${value} } };${mark}\n`,
+      });
     }
     const recovery = (change: string): string => `${QD}const options = { services, socket: {} };
 ${change} // here
@@ -2646,6 +2672,7 @@ const make = () => kit;`;
       "get: taken,",
       "get: read,",
       "get: lists.read,",
+      'get: kit["get"],',
       "get: make().get,",
       "...make(),",
       // The last one wins, which is the kit's
@@ -3815,6 +3842,8 @@ qd.defineService(taskContract, {
     recent: { ...kit.list, ttlMs: 5_000 },
     first: kit.list,
     count: { ...outside, access, handler },
+    last: { ...kit["list"], ...lasting }, // here: on \`list\`; it comes from what is spread here
+    other: { ...kit["get"], ...lasting },
   },
 });
 `,
@@ -3974,10 +4003,12 @@ export const define = (overrides, name) =>
       '{ ...overrides, ...own, ...kit.list, share: "all" }',
       '{ ...kit.list, handler: kit.list.handler, share: "all" }',
       '{ ...kit.list, ...{ handler: kit.list.handler }, share: "all" }',
+      '{ ...kit["list"], share: "all" }',
     ]) {
       expectPlaces(kitShareAll, code(method, " // here: on `list`"));
       expect(edited(kitShareAll, code(method))).toContain('share: "caller"');
     }
+    expectPlaces(kitShareAll, code('{ ...kit["get"], share: "all" }'));
     // The object that has it is no method by itself: another one takes it on
     const around = (
       rest: string,
@@ -3992,7 +4023,25 @@ ${rest}
     const DOUBT = " // here: on `list`, if its `handler` is still the kit's";
     const define = (list: string): string =>
       `qd.defineService(taskContract, { methods: { list: ${list} } });`;
+    const ALL = 'const all = { list: { ...kit.list, share: "all" }, get: kit.get };';
+    const CACHED = 'const cached = { ...kit.list, share: "all" };';
+    const mineOf = (list: string): string => define(`{ ...${list}, handler: own }`);
     for (const taken of [
+      // A member by a pattern, in brackets, or of what has all of them under another name
+      `${ALL}${DOUBT}\nconst { list } = all;\n${mineOf("list")}`,
+      `${ALL}${DOUBT}\nconst { list: other } = all;\n${mineOf("other")}`,
+      `${ALL}${DOUBT}\nconst { "list": other } = all;\n${mineOf("other")}`,
+      `${ALL}${DOUBT}\nconst { [name]: other } = all;\n${mineOf("other")}`,
+      `const all = { tasks: { list: { ...kit.list, share: "all" } } };${DOUBT}\nconst { tasks: { list } } = all;\n${mineOf("list")}`,
+      `${ALL}${DOUBT}\nconst { get, ...rest } = all;\n${mineOf("rest.list")}`,
+      `${CACHED}${DOUBT}\nconst { handler, ...rest } = cached;\n${mineOf("rest")}`,
+      `${ALL}${DOUBT}\n${mineOf('all["list"]')}`,
+      `${ALL}${DOUBT}\n${mineOf("all[name]")}`,
+      `${ALL}${DOUBT}\n${mineOf("(all as Methods).list")}`,
+      `${ALL}${DOUBT}\nconst same = all;\n${mineOf("same.list")}`,
+      `const all = { tasks: { list: { ...kit.list, share: "all" } } };${DOUBT}\n${mineOf("all.tasks.list")}`,
+      `${ALL}${DOUBT}\nconst more = { ...all };\n${mineOf("more.list")}`,
+      `${CACHED}${DOUBT}\nconst pair = { first: cached, second: cached };\n${mineOf("pair.second")}`,
       `const cached = { ...kit.list, share: "all" };${DOUBT}\n${define("{ ...cached, handler: own }")}`,
       `const cached = { ...kit.list, share: "all" };${DOUBT}\nconst same = cached;\n${define("{ ...same, handler: own }")}`,
       `const all = { list: { ...kit.list, share: "all" } };${DOUBT}\n${define("{ ...all.list, handler: own }")}`,
@@ -4016,12 +4065,25 @@ ${rest}
       // Another member is taken on, or only something of it is read
       `const all = { list: { ...kit.list, share: "all" }, get: kit.get };\n${define("{ ...all.get, handler: own }")}`,
       `const cached = { ...kit.list, share: "all" };\nlog(cached.share);\nexport { cached };`,
+      `${ALL}\n${mineOf('all["get"]')}`,
+      `${ALL}\nconst { get } = all;\n${mineOf("get")}`,
+      `${ALL}\nconst { list } = all;\nlog(list.share);`,
+      `${ALL}\nconst { list } = all;\nqd.defineService(taskContract, { methods: { list } });`,
       // One service has it as it is, whatever else takes it
       `const cached = { ...kit.list, share: "all" };\n${define("cached")}\n${define("{ ...cached, handler: own }")}`,
       `export const methods = { list: { ...kit.list, share: "all" } };`,
     ]) {
       expect(edited(kitShareAll, around(taken))).toContain('share: "caller"');
     }
+    // Another file takes it on, or only another member
+    const ALL_TS = "apps/api/src/all.ts";
+    const exported = around(`export ${ALL}`);
+    const inFiles = (name: string): Files => ({
+      [ALL_TS]: exported,
+      [API]: `import { all } from "./all";\nconst { ${name} } = all;\n${mineOf(name)}\n`,
+    });
+    expect(edited(kitShareAll, inFiles("list"), ALL_TS)).toBe(exported);
+    expect(edited(kitShareAll, inFiles("get"), ALL_TS)).toContain('share: "caller"');
     // One that is set later
     const later = `import { crud } from "@fitzzero/quickdraw-core/server";
 const kit = crud.handlers(taskContract, { access });

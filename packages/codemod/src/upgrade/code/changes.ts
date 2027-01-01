@@ -109,7 +109,7 @@ export function isAssigned(place: Node): boolean {
 }
 
 /** All of `options.socket["retries"]!` for the `options` in it, and the names on the way. */
-function reach(use: Node): { readonly top: Node; readonly path: Path } {
+export function reach(use: Node): { readonly top: Node; readonly path: Path } {
   const path: (string | undefined)[] = [];
   let top = use;
   for (let parent = top.getParent(); parent !== undefined; parent = top.getParent()) {
@@ -127,7 +127,7 @@ function reach(use: Node): { readonly top: Node; readonly path: Path } {
 }
 
 /** Whether `parent` can come to `node` itself: `node ?? {}`, `isOn ? node : other`. */
-export function isChoice(parent: Node | undefined, node: Node): parent is Node {
+function isChoice(parent: Node | undefined, node: Node): parent is Node {
   return (
     (Node.isConditionalExpression(parent) && parent.getCondition() !== node) ||
     (Node.isBinaryExpression(parent) &&
@@ -136,7 +136,10 @@ export function isChoice(parent: Node | undefined, node: Node): parent is Node {
 }
 
 /** The literal that has `node` in it, `{ redis: { options } }`, and the names that lead from there to `node`. */
-function boxOf(node: Node): { readonly box: Node; readonly keys: readonly string[] } {
+export function boxOf(node: Node): {
+  readonly box: Node;
+  readonly keys: readonly string[];
+} {
   const keys: string[] = [];
   let box = node;
   for (let parent = box.getParent(); parent !== undefined; parent = box.getParent()) {
