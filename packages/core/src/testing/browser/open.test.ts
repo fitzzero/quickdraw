@@ -103,6 +103,16 @@ describe("a page", () => {
     expect(check.mock.calls).toEqual([[["broke", "complained", "refused"], []]]);
   });
 
+  it("is empty without a path, and signed in and heard already", async () => {
+    const { open, finish, check } = opener();
+    const window = await open("ada");
+    expect(window.calls).toEqual([["addCookies", [cookie("localhost")]], ["addInitScript"]]);
+    window.throws("broke");
+    (await open("ada", undefined, "expected")).throws("as expected");
+    await finish();
+    expect(check.mock.calls).toEqual([[["broke"], []]]);
+  });
+
   it("may log what is no error of its own", async () => {
     const { open, finish, check } = opener();
     const window = await open("ada", "/");

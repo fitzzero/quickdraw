@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -178,6 +179,33 @@ describe("where a module is", () => {
       "node_modules/@acme/db/src/testing.ts": "",
     });
     expect(url("@acme/db/testing")).toBe(urlAt("node_modules/@acme/db/src/testing.ts"));
+  });
+
+  it("is what an import would get, also once somebody has hooks, as Playwright does", () => {
+    write({
+      "node_modules/@acme/db/package.json": `{ "name": "@acme/db", "exports": {
+        "./testing": { "import": "./testing.mjs" },
+        "./both": { "import": "./both.mjs", "require": "./both.cjs" },
+        "./old": { "require": "./old.cjs" } } }`,
+      ...Object.fromEntries(
+        ["testing.mjs", "both.mjs", "both.cjs", "old.cjs"].map((file) => [
+          `node_modules/@acme/db/${file}`,
+          "",
+        ]),
+      ),
+    });
+    const hook = nodeModule.registerHooks({
+      resolve: (specifier, context, next) => next(specifier, context),
+    });
+    try {
+      expect(url("@acme/db/testing")).toBe(urlAt("node_modules/@acme/db/testing.mjs"));
+      expect(url("@acme/db/both")).toBe(urlAt("node_modules/@acme/db/both.mjs"));
+      // There is no other
+      expect(url("@acme/db/old")).toBe(urlAt("node_modules/@acme/db/old.cjs"));
+      expect(() => url("@acme/db/none")).toThrow("nothing is there");
+    } finally {
+      hook.deregister();
+    }
   });
 
   it("is said when nothing is there", () => {
