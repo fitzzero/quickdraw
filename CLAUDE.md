@@ -91,7 +91,11 @@ app's build in Node: plugins that give each page only the client functions it
 uses, and only what the client reads of a contract; `pushWorkerScript`, the push kit's
 service worker as text), `./page` (what such a cut
 contract is made with; only `forPages` imports it), `./parser` (the JSON-only Socket.IO parser, kept out of the root), `./testing`, `./testing/client`,
-`./testing/mock` and `./testing/prisma`, with one tsup entry per export and
+`./testing/mock`, `./testing/prisma` and `./testing/browser` (an app in a real browser:
+`browserTests`, Playwright's config in one call, and `test`; the only entry that loads Playwright,
+and in its sources only `index.ts` and `fixtures.ts` do, since vitest's `expect` and
+Playwright's can't be in one process: `index.test.ts` runs `playwright test` over
+`test/browser`, its tests with a page only where Chromium is installed, which CI lacks), with one tsup entry per export and
 shared chunks (`splitting`), an entry for each file that `src/client/core.ts`
 names (so a bundler can split an app between them; no exports), the root's file
 for a page (`src/index.browser.ts`, the `"browser"` condition: the same names,

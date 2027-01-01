@@ -88,6 +88,9 @@
 //   is `./testing/client`'s, and the real `useQuickdraw()` of `./client`
 //   rendered inside its `$Provider` reads its session (the two entries share
 //   one context);
+// - the built browser tests (`./testing/browser`) are the only entry whose code
+//   or declarations import Playwright, name modules of the package that are
+//   there, and run the app that `defineApp` made, without a browser;
 // - the built auth routes kit (`./server/auth`) imports neither express nor
 //   express-rate-limit statically, signs in through the mock provider (start,
 //   consent, callback), answers `me`, authenticates a socket by the session
@@ -477,6 +480,10 @@ const expectations = {
     client: false,
   },
   "./testing/mock": { symbols: ["createMockClient"], client: false },
+  "./testing/browser": {
+    symbols: ["browserTests", "browserTest", "test", "expect", "BrowserServer", "webUrl"],
+    client: false,
+  },
 };
 
 /** The type-only names the root export's declarations must provide. */
@@ -832,7 +839,10 @@ function importGraph(exportPath, { types = false, condition = "import" } = {}) {
       continue;
     }
     files.add(file);
-    for (const match of readFileSync(file, "utf8").matchAll(IMPORT_SPECIFIER)) {
+    const text = readFileSync(file, "utf8");
+    // An example in a declaration's comment imports files of an app
+    const code = types ? text.replaceAll(/\/\*\*[\s\S]*?\*\//g, "") : text;
+    for (const match of code.matchAll(IMPORT_SPECIFIER)) {
       const imported = match[1] ?? match[2];
       if (imported.startsWith("./") || imported.startsWith("../")) {
         const next = resolve(dirname(file), imported);
@@ -1754,6 +1764,49 @@ await builtApp.close();
 const testedApp = await testing.testServer(smallApp, { database: smallDatabase });
 assert.equal(await testedApp.as(null).echoService.say("in process"), "IN PROCESS");
 await testedApp.close();
+// The browser tests' server is the same app, on a port. What runs beside it is named by its address.
+const PLAYWRIGHT = /^(?:@playwright\/|playwright(?:-core)?(?:\/|$))/;
+for (const exportPath of exportPaths) {
+  const named = [{}, { types: true }].map((options) =>
+    importGraph(exportPath, options).externals.some((line) =>
+      PLAYWRIGHT.test(line.split(" ").at(-1)),
+    ),
+  );
+  const isBrowser = exportPath === "./testing/browser";
+  assert.deepEqual(
+    named,
+    [isBrowser, isBrowser],
+    `./testing/browser and no other entry imports Playwright: ${exportPath}`,
+  );
+}
+const browserTesting = await import(`${pkg.name}/testing/browser`);
+const settings = { ...process.env };
+const browserConfig = browserTesting.browserTests({
+  app: "scripts/dist-smoke.mjs",
+  database: "scripts/dist-smoke.mjs",
+  web: { command: "true", cwd: "." },
+  rootDir: packageDir,
+});
+for (const file of [
+  browserConfig.globalSetup[0],
+  fileURLToPath(browserConfig.webServer.env.NODE_OPTIONS.split("--import=").at(-1)),
+]) {
+  assert.ok(existsSync(file), `./testing/browser names ${file}, which isn't there`);
+}
+const browserServer = await browserTesting.BrowserServer.open({
+  app: smallApp,
+  database: smallDatabase,
+});
+assert.equal(await (await fetch(`${browserServer.url}/own`)).json(), "the app's");
+assert.equal(await browserServer.as("ada").echoService.say("by name"), "BY NAME");
+await browserServer.close();
+for (const name of Object.keys(process.env)) {
+  delete process.env[name];
+}
+Object.assign(process.env, settings);
+console.log(
+  `ok ${pkg.name}/testing/browser alone loads Playwright, and runs the same app on a port`,
+);
 // Left to quickdraw, the sign-in wants its tables, and says so before anybody signs in.
 const peopleApp = defineApp(app, {
   name: "smoke-people",
