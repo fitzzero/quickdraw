@@ -8,6 +8,15 @@ places of that change in an app, or makes the edit.
 
 ### Added
 
+- **Browser tests come with the package.** An app that tested itself in a real browser wrote
+  its own server for Playwright's workers, a sign-in for its pages and something that ends the
+  web server. Now `browserTests({ app: "../api/src/app.ts", web: "quickdraw-ui start" })` from
+  `@fitzzero/quickdraw-core/testing/browser` is the whole config, and `test` has three things:
+  `open("ada", "/tasks")` opens a page for somebody who is signed in, `server.as("bo")` calls a
+  service as somebody else, and `seeded` is what the app's `seed` gave. Each worker has the
+  app's server over a PGlite database of its own. A page that logs an error fails its test.
+  `server.stop()`, `refuseNext`, `failRows` and `failLists` try what a page does without its
+  server. It needs the optional peer `playwright`, 1.57 or later, and Chromium.
 - **Notifications come with the package.** Whoever wanted to tell people something while they
   are away wrote some 750 lines for it. Now an app has the table `PushSubscription` in its
   Prisma schema, a `public/sw.js` of two lines, and the call that says who hears of what:

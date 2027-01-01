@@ -59,6 +59,7 @@ entries you import need.
 | `./testing`                             | `socket.io`, `socket.io-client`                                                                                                                                                                                                  |
 | `./testing/client`                      | the `./client` peers, and `@testing-library/react`                                                                                                                                                                               |
 | `./testing/prisma`                      | `@electric-sql/pglite` and `pglite-prisma-adapter`, or the peers of `./prisma/postgres`                                                                                                                                          |
+| `./testing/browser`                     | `playwright` 1.57 or later, and the peers of `./server/app` and `./testing/prisma` (PGlite)                                                                                                                                      |
 
 ## Quick start
 
@@ -6196,6 +6197,128 @@ The pieces are there for a set-up of an app's own: `createPrismaTestGlobalSetup`
 `withSavepoints(new PrismaPGlite(pglite))`, without which Prisma refuses a nested
 `tx.$transaction(...)` on PGlite.
 
+### Browser tests
+
+`@fitzzero/quickdraw-core/testing/browser` runs an app that `defineApp` made in a
+real browser, with Playwright. Each of Playwright's workers has the app's whole
+server over a database of its own, in the test's process, and its browser is led
+there from the API's address. Install the browser once:
+
+```bash
+bun add -d playwright
+bunx playwright install --only-shell chromium
+```
+
+One call makes Playwright's config. This one is in `apps/browser-tests`, whose
+`package.json` has `"type": "module"`: without it, Playwright can't load the package.
+
+<!-- example: apps/browser-tests/playwright.config.ts -->
+
+```ts
+import { browserTests } from "@fitzzero/quickdraw-core/testing/browser";
+import type { app } from "../api/src/app";
+import { seed } from "./seed";
+
+export default browserTests({
+  app: "../api/src/app.ts",
+  // starts the web app that is built already, in apps/web
+  web: "quickdraw-ui start",
+  // the rows that every test starts with
+  seed,
+});
+
+// what the tests are typed by
+declare module "@fitzzero/quickdraw-core/testing/browser" {
+  interface BrowserTestRegister {
+    app: typeof app;
+    seed: typeof seed;
+  }
+}
+```
+
+and a test opens pages as anybody, while somebody else acts without one:
+
+<!-- example: apps/browser-tests/tests/tasks.spec.ts -->
+
+```ts
+import { expect, test } from "@fitzzero/quickdraw-core/testing/browser";
+
+test("shows a task that somebody else adds", async ({ open, seeded, server }) => {
+  const page = await open("ada", `/projects/${seeded.projectId}`);
+  await server.as("bo").taskService.create({ projectId: seeded.projectId, title: "Ship it" });
+  await expect(page.getByText("Ship it")).toBeVisible();
+});
+```
+
+The rows are the seed's:
+
+<!-- example: apps/browser-tests/seed.ts -->
+
+```ts
+import type { PrismaClient } from "@project/db";
+
+/** Ada has a project, and Bo may write in it. */
+export async function seed(prisma: PrismaClient) {
+  const ada = await prisma.user.create({ data: { name: "Ada", email: "ada@example.com" } });
+  const bo = await prisma.user.create({ data: { name: "Bo", email: "bo@example.com" } });
+  const members = { create: { userId: bo.id, role: "Moderate" } };
+  const project = await prisma.project.create({
+    data: { name: "Launch", ownerId: ada.id, members },
+  });
+  return { ada, bo, projectId: project.id };
+}
+```
+
+- **`app`** is the file that exports it. **`database`** is the module that exports
+  `database`, all of what `testDatabase` gives; without it, that's
+  `packages/db/src/testing.ts` of the workspace, or `testing.ts` beside the config.
+- **`web`** is the command that starts the web app, which is built already, with
+  `http://localhost:4000` as the API's address (`apiUrl` says another). It runs in
+  `../web` beside a folder that holds nothing but the tests, else in the config's
+  folder, on the port in `PORT`. That's 0, for a free one, which is read from what the
+  command prints: `quickdraw-ui start`, `next start` and
+  `{ command: "wrangler dev --port 0" }` do so. `{ command, cwd, env, port, stdout }`
+  says it otherwise. It ends with the tests, also when somebody kills them.
+- **`seed`** is a function, the name of one that the database's module exports, or a
+  file that exports `seed`. Before each test, the database is emptied, the seed runs,
+  and a server that the last test stopped starts again. What it gives is `seeded`.
+- **`env`** has settings of the server. The app's modules load after them, in the
+  workers and where the database is migrated, so a test
+  file imports an app's types and not its values. An app in which one only signs in with
+  Google needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` here, of any value.
+- Whatever else Playwright's config takes goes beside these. The tests are in
+  `./tests`, and run on a desk (1280×800) and a phone (390×844), or on `screens`.
+
+`open(who, path)` opens a page in a window of its own and gives Playwright's `Page`.
+`who` is a name, `{ id }`, or `null` for a visitor. A name is whoever the seed has
+returned by it (`{ ada }`, `{ adaId }` or `{ people: { ada } }`, a row or an id), or an id in
+the table `User`. Any other one is somebody new, with a row of their own and no more
+rights than everybody has: whoever needs more is made in the seed. A page that logs
+an error fails its test, and so does one that its own Content Security Policy refuses
+something. When that has to happen, `open(who, path, "words of it")` says so, and the
+test fails without it. `page.goto("/tasks")` and `toHaveURL("/tasks")` take a path too.
+
+The server counts nobody, since every test comes from the same address: it has none of
+quickdraw's limits for sign-ins, calls and sockets, and none that the app gives under
+`server`. A limiter in the app's own `routes` still counts, across all tests of a worker.
+
+`server` is the worker's:
+
+- `as(who)` calls a service as `who`, typed by the contracts. `person(name)` gives
+  their `id` and `sessionFor(who)` their session's token.
+- `database.prisma` writes and reads rows that no page hears of. `url` is the
+  server's own address, for a test over HTTP.
+- `refuseNext("taskService.rename", "CONFLICT")` refuses the next such call of a
+  page. `failRows()` and `failLists()` refuse all live rows or lists, until the
+  function that they return runs. With `"when asked"`, a page doesn't ask again by itself.
+- `stop()`, `start()` and `restart()` are a deploy. `onStart` and `onStop` in the
+  config start and end what else runs with the server.
+
+`test` is typed by `BrowserTestRegister`, as above. In a workspace with several
+apps, and for fixtures of one's own, `browserTest<typeof app, typeof seed>()` is the same
+`test` for one app. Only Chromium can be led to a worker's server, so the tests run in no
+other browser. The database is always PGlite, also with `TEST_DATABASE_URL`.
+
 ## Observability
 
 Logs go to `createServer({ logger })`, any logger with Winston's methods
@@ -6675,6 +6798,7 @@ bunx @fitzzero/quickdraw-codemod v5 .
 | `./testing/client`  | `renderWithQuickdraw`, and everything in `./testing/mock`                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `./testing/mock`    | `createMockClient` alone, without Testing Library: for browser bundles such as Storybook                                                                                                                                                                                                                                                                                                                                                                                 |
 | `./testing/prisma`  | `testDatabase`: a database for each test worker, on PostgreSQL or PGlite, and its pieces                                                                                                                                                                                                                                                                                                                                                                                 |
+| `./testing/browser` | `browserTests`, `test`, `expect`: an app in a real browser, with a server and a database for each worker; `browserTest`, `BrowserServer`, `webUrl`                                                                                                                                                                                                                                                                                                                       |
 
 [Clients](docs/clients.md#pages-that-only-load-what-they-use) says which
 builds need `./bundler`.

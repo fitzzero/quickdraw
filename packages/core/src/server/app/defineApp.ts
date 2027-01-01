@@ -18,6 +18,7 @@ import {
   type AppDatabase,
   type BuildOptions,
   type DatabaseOf,
+  NO_LIMITS,
 } from "./app";
 import { buildApp } from "./build";
 import type { AppDefinition } from "./definition";
@@ -55,9 +56,14 @@ export function defineApp<
   const defined = { qd, definition } as unknown as AnyDefined;
   const app = Object.freeze({
     start: () => startApp(defined),
-    build: ({ database, logger }: BuildOptions<AppDatabase>) =>
+    build: ({
+      database,
+      logger,
+      [NO_LIMITS]: hasNoLimits = false,
+    }: BuildOptions<AppDatabase> & { readonly [NO_LIMITS]?: boolean }) =>
       buildApp(defined, {
         database,
+        hasNoLimits,
         signIn: signInOver(defined.definition, database),
         logger: guardLogger(logger ?? definition.logger ?? createServerLogger()),
       }),

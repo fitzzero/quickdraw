@@ -25,7 +25,7 @@ import { contractsOfPages } from "./test/fixtures/pagePlugin";
 // `readme` project: under jsdom, with the app's own test setup
 // (`testDatabase`: migrated once, a database per worker; the jsdom shims) and
 // its imports resolved as test/readme/tsconfig.json maps them. Its other tests
-// (the services', with budgets) are typechecked only.
+// (the services', with budgets, and the browser's) are typechecked only.
 //
 // With QD_CLUSTER=1 (`bun run test:cluster`), and only then, two more
 // projects run instead: `cluster` (node) and `cluster-dom` (jsdom). They run
@@ -79,6 +79,7 @@ const README_ALIASES = [
   ["@fitzzero/quickdraw-core/server/auth", "./src/server/auth/index.ts"],
   ["@fitzzero/quickdraw-core/server/express", "./src/server/express/index.ts"],
   ["@fitzzero/quickdraw-core/testing", "./src/testing/index.ts"],
+  ["@fitzzero/quickdraw-core/testing/browser", "./src/testing/browser/index.ts"],
   ["@fitzzero/quickdraw-core/testing/client", "./src/testing/client.tsx"],
   ["@fitzzero/quickdraw-core/testing/mock", "./src/testing/mock.ts"],
   ["@fitzzero/quickdraw-core/testing/prisma", "./src/testing/prisma.ts"],

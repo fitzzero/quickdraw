@@ -14,6 +14,7 @@
       "@fitzzero/quickdraw-core/server/mcp": ["../../src/server/mcp/index.ts"],
       "@fitzzero/quickdraw-core/server/otel": ["../../src/server/observability/otel.ts"],
       "@fitzzero/quickdraw-core/testing": ["../../src/testing/index.ts"],
+      "@fitzzero/quickdraw-core/testing/browser": ["../../src/testing/browser/index.ts"],
       "@fitzzero/quickdraw-core/testing/client": ["../../src/testing/client.tsx"],
       "@fitzzero/quickdraw-core/testing/mock": ["../../src/testing/mock.ts"],
       "@fitzzero/quickdraw-core/testing/prisma": ["../../src/testing/prisma.ts"],
