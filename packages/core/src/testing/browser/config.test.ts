@@ -2,6 +2,7 @@
 // app doesn't say, and what ends with a run.
 
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
@@ -304,7 +305,7 @@ describe("the watchdog", () => {
         writeFileSync(${JSON.stringify(at("pids"))}, process.pid + " " + child.pid); ${forever}`,
     });
     const run = spawn(process.execPath, ["-e", forever], { stdio: "ignore" });
-    const gone = new Promise((resolve) => run.once("exit", resolve));
+    const gone = once(run, "exit");
     const web = spawn(`"${process.execPath}" web.mjs; true`, {
       shell: true,
       cwd: root,

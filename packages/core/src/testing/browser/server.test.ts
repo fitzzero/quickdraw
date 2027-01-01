@@ -267,12 +267,12 @@ describe("an app with principals of its own, and no table of people", () => {
 
   it("closes the database when the server can't start", async () => {
     close.mockClear();
-    const onStart = (): never => {
+    const breaks = (): never => {
       throw new Error("no world");
     };
-    await expect(BrowserServer.open({ app: other, database: memory, onStart })).rejects.toThrow(
-      "no world",
-    );
+    await expect(
+      BrowserServer.open({ app: other, database: memory, onStart: breaks }),
+    ).rejects.toThrow("no world");
     expect(close).toHaveBeenCalledTimes(1);
   });
 });
