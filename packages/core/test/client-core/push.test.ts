@@ -85,20 +85,25 @@ describe("pushOf over a server", () => {
     expect(bell.current()).toMatchObject({ isOn: false, wrong: undefined });
   });
 
-  it("gives the browser to whoever switches it on next", async () => {
+  it("gives the browser to whoever is signed in there next, and has a lost one stored again", async () => {
     pretendBrowser();
     const { stored, page } = await start();
     const { ada, bo } = e2e.board();
+    const { endpoint } = subscriptionInput(1);
     const first = await page(bo);
     await first.bell.turn();
+    expect(await stored()).toEqual([[bo, endpoint]]);
     first.connection.close();
     const next = await page(ada);
     expect(next.bell.current().isOn).toBe(true);
-    await next.bell.turn();
-    // Ada's page can't have the server forget Bo's browser: what's sent there from now on comes back as gone
-    expect(await stored()).toEqual([[bo, subscriptionInput(1).endpoint]]);
-    await next.bell.turn();
-    expect(await stored()).toContainEqual([ada, subscriptionInput(2).endpoint]);
+    await vi.waitFor(async () => {
+      expect(await stored()).toEqual([[ada, endpoint]]);
+    });
+    await e2e.prisma().pushSubscription.deleteMany();
+    await page(ada);
+    await vi.waitFor(async () => {
+      expect(await stored()).toEqual([[ada, endpoint]]);
+    });
   });
 
   it("says what the server refused, and leaves nothing switched on", async () => {

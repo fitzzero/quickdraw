@@ -106,9 +106,10 @@ export async function buildApp(
   });
   const { keys } = auth;
   const { loadPrincipal } = signIn;
-  mountPush(express, definition.services, { server, keys, loadPrincipal, allowedOrigins, logger });
   const running = { server, keys, allowedOrigins, database };
+  const worker = { server, keys, loadPrincipal, allowedOrigins, logger };
   try {
+    mountPush(express, definition.services, worker);
     await definition.routes?.(express, running);
     express.use(errorHandler(logger));
     await server.ready.catch((error: unknown) => {

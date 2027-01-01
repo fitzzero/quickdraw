@@ -93,6 +93,15 @@ describe("usePush", () => {
     expect(browser.subscription).toBeNull();
   });
 
+  it("tells the server again of a browser that has them on already", async () => {
+    pretendBrowser().visitedBefore();
+    render(<Notifications />, { wrapper: qd.$Provider });
+    await waitFor(() => {
+      expect(qd.pushService.subscribePush.calls).toEqual([subscriptionInput(1)]);
+    });
+    expect(box().checked).toBe(true);
+  });
+
   it("sends a test, and calls what the component gave last", async () => {
     pretendBrowser().visitedBefore();
     qd.pushService.sendTestPush.mockResolvedValue({ sent: 2 });

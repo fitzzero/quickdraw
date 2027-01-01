@@ -153,6 +153,18 @@ const bytesOf = (key: string): Uint8Array<ArrayBuffer> =>
     letter.charCodeAt(0),
   );
 
+/** What the server has to know of a subscription: its address, and the keys that only this browser reads a push with. */
+function inputOf(subscription: PushSubscription): PushSubscriptionInput {
+  const { endpoint = "", keys: { p256dh = "", auth = "" } = {} } = subscription.toJSON();
+  return { endpoint, keys: { p256dh, auth } };
+}
+
+/** What the server has to know of this browser, or `null` when it gets no notifications. */
+export async function pushAddress(): Promise<PushSubscriptionInput | null> {
+  const subscription = await subscriptionHere();
+  return subscription === null ? null : inputOf(subscription);
+}
+
 /** Whether this browser gets notifications. */
 export async function isPushOn(): Promise<boolean> {
   return (await subscriptionHere()) !== null;
@@ -185,9 +197,8 @@ export async function switchPushOn(key: string, server: PushServer): Promise<voi
       applicationServerKey: bytesOf(key),
     });
   });
-  const { endpoint = "", keys: { p256dh = "", auth = "" } = {} } = subscription.toJSON();
   try {
-    await server.subscribePush({ endpoint, keys: { p256dh, auth } });
+    await server.subscribePush(inputOf(subscription));
   } catch (error) {
     // The server doesn't know this browser: without its address it's off here, too, and stays so after a reload
     await subscription.unsubscribe().catch(() => false);

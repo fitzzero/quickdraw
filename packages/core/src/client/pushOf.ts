@@ -6,16 +6,20 @@
 // and what is under way. What the browser does tell, such as that somebody has forbidden notifications, it looks up each time
 // it's asked. The service worker is registered once somebody listens, so a page that only asks leaves the browser alone.
 //
+// Once somebody listens, the server hears of the browser's address again, too, when there is one. It may have lost it: a new
+// address came while nobody was signed in, or an admin deleted the row. Or it has it as another person's, who was signed in
+// here before. Without that the switch would say "on", and nothing would come.
+//
 // The browser's own part is in `browserPush.ts`. `usePush.ts` has the same switch for React. React-free, and TanStack-free.
 
 /* oxlint-disable no-inline-comments -- `@__PURE__` stands beside what it is about */
 
 import type { AnyContract } from "../contract/defineContract";
 import type { PushSubscribe, PushUnsubscribe } from "../contract/kits/push";
-import type { TestPushResult } from "../contract/kits/pushSchemas";
+import type { PushSubscriptionInput, TestPushResult } from "../contract/kits/pushSchemas";
 import {
   isPushBlocked,
-  isPushOn,
+  pushAddress,
   PushError,
   pushSupport,
   registerServiceWorker,
@@ -97,7 +101,7 @@ export interface LivePush {
   current(): PushSnapshot;
   /**
    * Calls `listener` whenever that changes; returns the function that stops. The first one has the service worker registered,
-   * and the browser asked whether notifications are on.
+   * and the browser asked whether notifications are on. When they are, the server hears of this browser again.
    */
   subscribe(listener: (push: PushSnapshot) => void): () => void;
   /**
@@ -283,7 +287,7 @@ function oneAtATime<T>(work: () => Promise<T>): () => Promise<T> {
 }
 
 /** What has each switch that somebody listens to ask the browser: all on one page are about the same one. */
-const LOOKS = /* @__PURE__ */ new Set<() => void>();
+const LOOKS = /* @__PURE__ */ new Set<() => Promise<unknown>>();
 
 /** What `test()` does, in a switch that remembers with `set` and says what went wrong with `fail`. */
 const testOf = (
@@ -334,20 +338,27 @@ export function createPushSwitch(
       LOOKS.add(look);
       if (pushSupport(key) === "supported") {
         void registerServiceWorker(apiUrl, workerUrl);
-        look();
+        void look().then(tellServer);
       }
       return () => {
         LOOKS.delete(look);
       };
     },
   );
-  const look = (): void => {
+  /** Asks the browser. Resolves with its address, unless somebody has pressed the switch since. */
+  const look = async (): Promise<PushSubscriptionInput | null> => {
     const before = turns;
-    void isPushOn()
-      .catch(() => false)
-      .then((isOn) => {
-        set({ isReady: true, ...(before === turns && { isOn }) });
-      });
+    const address = await pushAddress().catch(() => null);
+    const isNews = before === turns;
+    set({ isReady: true, ...(isNews && { isOn: address !== null }) });
+    return isNews ? address : null;
+  };
+  const tellServer = async (address: PushSubscriptionInput | null): Promise<void> => {
+    try {
+      await (address && server.subscribePush(address));
+    } catch {
+      // Nobody asked for it, so nobody hears of it: the next page tries again
+    }
   };
   const fail: Fail = (error, attempt, change) => {
     const said = sentenceOf(error, attempt);
@@ -372,7 +383,7 @@ export function createPushSwitch(
       said = fail(error, isOn ? "off" : "on", { isBusy: false });
     }
     for (const lookAgain of LOOKS) {
-      lookAgain();
+      void lookAgain();
     }
     return said;
   });

@@ -154,6 +154,51 @@ describe("with the first listener", () => {
   });
 });
 
+describe("a browser that has them on already", () => {
+  it("is told to the server again as a page opens with the switch: it may have lost it", async () => {
+    const browser = pretendBrowser();
+    browser.visitedBefore();
+    const { bell, server, listen } = switchIn(browser);
+    await listen();
+    expect(server.subscribePush).toHaveBeenCalledExactlyOnceWith(subscriptionInput(1));
+    expect(bell.current()).toMatchObject({ isOn: true, isBusy: false });
+    await bell.turn();
+    await bell.turn();
+    expect(server.subscribePush).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't, when somebody has pressed the switch by then", async () => {
+    const browser = pretendBrowser();
+    browser.visitedBefore();
+    const { bell, server } = switchIn(browser);
+    stops.push(bell.subscribe(() => undefined));
+    await bell.turn();
+    expect(bell.current()).toMatchObject({ isReady: true, isOn: true });
+    // Once, by the press: they seemed to be off
+    expect(server.subscribePush).toHaveBeenCalledOnce();
+  });
+
+  it.each<[string, PushCalls["subscribePush"]]>([
+    ["refuses", async () => await Promise.reject(SPENT)],
+    [
+      "can't be asked",
+      () => {
+        throw new TypeError("no");
+      },
+    ],
+  ])("says nothing when the server %s: nobody asked for it", async (_what, subscribePush) => {
+    const browser = pretendBrowser();
+    browser.visitedBefore();
+    const onError = vi.fn();
+    const { bell, listen } = switchIn(browser, { calls: { subscribePush }, onError });
+    await listen();
+    await new Promise(setImmediate);
+    expect(bell.current()).toMatchObject({ isOn: true, wrong: undefined });
+    expect(onError).not.toHaveBeenCalled();
+    expect(browser.subscription).not.toBeNull();
+  });
+});
+
 describe("where there can be none", () => {
   const nothing = {
     isReady: true,
@@ -246,11 +291,12 @@ describe("a press on the switch", () => {
   it("does nothing when they're that way already", async () => {
     const browser = pretendBrowser();
     browser.visitedBefore();
-    const { bell, server, listen } = switchIn(browser);
+    const { bell, listen } = switchIn(browser);
     await listen();
+    browser.did.length = 0;
     bell.current().toggle.onToggle?.(true);
     expect(bell.current().isBusy).toBe(false);
-    expect(server.subscribePush).not.toHaveBeenCalled();
+    expect(browser.did).toEqual([]);
   });
 
   it("works before somebody listens, too", async () => {

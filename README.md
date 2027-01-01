@@ -5680,8 +5680,9 @@ export function showPush(
   service worker. `registerServiceWorker(apiUrl)` does so on the other pages, where an app
   wants that.
 - **A sign-out leaves them on.** The browser goes on showing what the person gets who
-  switched them on there, whoever signs in next. Where people share a browser, switch them
-  off before the sign-out:
+  switched them on there. It's the next person's once they open the page with the switch:
+  that tells the server of the browser each time, also when the server has lost it. Where
+  people share a browser, switch them off before the sign-out:
   `await switchPushOff({ unsubscribePush: (input) => qd.push.unsubscribePush.call(input) })`.
 - **The server has two addresses for the service worker.** `GET /api/push/sw.js` is its
   text, and at `POST /api/push/resubscribe` it brings a browser's new address, as whoever
