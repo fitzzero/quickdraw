@@ -25,7 +25,9 @@ export const PUSH_TIMEOUT_MS = 10_000;
 /**
  * Sends one payload to one browser. An error whose `statusCode` is 404 or 410
  * says that the push service doesn't know this browser any more: the kit then
- * forgets it. Any other error is a push that didn't arrive.
+ * forgets it. Any other error is a push that didn't arrive, but for one of the
+ * kit's own transport: it says that the browser's keys are none
+ * (`browserKeys.ts`), and the kit forgets that browser too.
  */
 export type PushTransport = (
   subscription: PushSubscriptionInput,
