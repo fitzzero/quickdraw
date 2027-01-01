@@ -120,6 +120,9 @@ describe("admin.handlers", () => {
     expect(refuse({ fieldOverrides: { title: { showInForm: "no" } } })).toThrow(
       'fieldOverrides for "title" showInForm must be true or false',
     );
+    expect(refuse({ fieldOverrides: { title: { nullable: "no" } } })).toThrow(
+      'fieldOverrides for "title" nullable must be true or false',
+    );
     // What a field holds is the kit's to say.
     expect(refuse({ fieldOverrides: { title: { kind: "grants" } } })).toThrow(
       'fieldOverrides for "title" has an unknown key "kind"',

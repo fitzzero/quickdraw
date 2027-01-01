@@ -6,6 +6,22 @@ places of that change in an app, or makes the edit.
 
 ## [Unreleased]
 
+### Behavior changes
+
+- **`adminMeta` says which fields take `null`.** Each field has `nullable`. A form could go
+  only by `required: false`, which is also said of an optional field and of one with a
+  default, and those refuse `null`. Now a form sends `null` for an emptied field when it is
+  `nullable`, and for no other one. A `fieldOverrides` entry can set it, and the entity's
+  schema still checks each write. The API pages of `quickdraw-docs` have the key too, so an
+  app that commits them writes them again, as `quickdraw-codemod upgrade` does. (note: none,
+  only a test that compares a whole field finds the key, and the test says so)
+- **The admin kit knows a schema that has a name.** With
+  `const status = z.enum(["open", "done"]).meta({ id: "Status" })`, the kit took a field
+  `status.default("open")` for JSON, and one with `.describe(...)`, `.optional()` or
+  `.readonly()` too. `filter` and `sort` refused it. Now it is an enum in `adminMeta`, with
+  its values and a column in the table, and it is `required` when the schema says so. (note:
+  none, what an app's `fieldOverrides` say of such a field still holds)
+
 ### Fixed
 
 - **A browser that nothing can be encrypted for is forgotten.** `subscribePush` stores any

@@ -467,6 +467,7 @@ function fieldConfigJson(): JsonSchema {
       type: { type: "string", enum: [...ADMIN_FIELD_TYPES] },
       label: STRING,
       required: BOOLEAN,
+      nullable: BOOLEAN,
       editable: BOOLEAN,
       showInTable: BOOLEAN,
       sortable: BOOLEAN,
