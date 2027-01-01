@@ -9,6 +9,7 @@ import {
   type MethodDeclaration,
   Node,
   type ObjectLiteralElementLike,
+  type ParameterDeclaration,
   type SourceFile,
   type SpreadAssignment,
   SyntaxKind,
@@ -94,6 +95,11 @@ export function isFunction(node: Node | undefined): node is Written {
     Node.isFunctionDeclaration(node) ||
     Node.isMethodDeclaration(node)
   );
+}
+
+/** The parameters that the arguments of a call go to: TypeScript's `this` is none of them. */
+export function parametersOf(fn: Written): ParameterDeclaration[] {
+  return fn.getParameters().filter((it) => it.getName() !== "this");
 }
 
 /** Whether `node` is a function of any kind. What ts-morph calls one leaves `function` expressions out. */

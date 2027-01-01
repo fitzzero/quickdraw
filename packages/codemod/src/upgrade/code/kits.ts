@@ -4,8 +4,10 @@
 
 import { type CallExpression, Node } from "ts-morph";
 import type { UpgradeApp } from "../app";
+import { isChoice, usesOf } from "./changes";
 import { declarationOf, firstOf } from "./names";
 import { coreName } from "./quickdraw";
+import { isAround, propertyName, wholeOf } from "./syntax";
 import {
   optionOf,
   passedTo,
@@ -143,5 +145,44 @@ export function kitMethodIn(app: UpgradeApp, setting: Setting, depth = 6): KitMe
     firstOf(spreads.toReversed(), (it) =>
       kitMethodIn(app, { value: it.getExpression(), from }, depth - 1),
     )
+  );
+}
+
+/**
+ * Whether something takes the object that `node` stands for as a part of another one: a
+ * spread, a list, or a function that gets or gives it. For one that a `const` holds, itself
+ * or as a member, that goes for each place that names it.
+ */
+export function isTakenOn(app: UpgradeApp, node: Node, seen: Set<Node> = new Set()): boolean {
+  let whole = node;
+  for (let around = node.getParent(); isAround(around) || isChoice(around, whole); ) {
+    whole = around;
+    around = whole.getParent();
+  }
+  const parent = whole.getParent();
+  if (parent === undefined || seen.has(parent)) {
+    return false;
+  }
+  seen.add(parent);
+  if (Node.isVariableDeclaration(parent)) {
+    return usesOf(app, parent).some((use) => isTakenOn(app, use, seen));
+  }
+  if (Node.isPropertyAssignment(parent) || Node.isShorthandPropertyAssignment(parent)) {
+    // const methods = { list: { ... } }, and then { ...methods.list }
+    const name = propertyName(parent);
+    const holder = wholeOf(parent).getParent();
+    return (Node.isVariableDeclaration(holder) ? usesOf(app, holder) : []).some((use) => {
+      const member = use.getParent();
+      const isIt = Node.isPropertyAccessExpression(member) && member.getName() === name;
+      return isIt && isTakenOn(app, member, seen);
+    });
+  }
+  return (
+    Node.isSpreadAssignment(parent) ||
+    Node.isArrayLiteralExpression(parent) ||
+    Node.isReturnStatement(parent) ||
+    Node.isArrowFunction(parent) ||
+    ((Node.isCallExpression(parent) || Node.isNewExpression(parent)) &&
+      parent.getExpression() !== whole)
   );
 }

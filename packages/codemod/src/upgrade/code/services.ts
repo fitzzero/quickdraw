@@ -6,6 +6,7 @@ import { type CallExpression, Node, type ObjectLiteralExpression } from "ts-morp
 import type { UpgradeApp } from "../app";
 import { laterOn } from "./changes";
 import { declarationOf } from "./names";
+import { canBeParameter } from "./parameters";
 import { callsOf, coreName, serviceCalls } from "./quickdraw";
 import {
   type Entered,
@@ -25,6 +26,8 @@ import {
 export interface Member extends Setting {
   readonly name: string;
   readonly node: Node;
+  /** Whether the caller of the function around it can replace it, by what is spread after it. */
+  readonly isOpen?: boolean;
 }
 
 /** A call of quickdraw's whose result is spread: `...crud.handlers(task, { ... })`. */
@@ -35,6 +38,8 @@ export interface SpreadCall {
    * because a pattern took them out: `const { get, ...rest } = kit`.
    */
   readonly without: ReadonlySet<string>;
+  /** The same for any of its methods. */
+  readonly isOpen?: boolean;
 }
 
 /** What an object is made of. */
@@ -47,8 +52,8 @@ export interface Members {
 
 const NOTHING: Members = { members: [], calls: [], hidden: [] };
 
-function without({ call, without: names }: SpreadCall, more: readonly string[]): SpreadCall {
-  return { call, without: new Set([...names, ...more]) };
+function without(spread: SpreadCall, more: readonly string[]): SpreadCall {
+  return { ...spread, without: new Set([...spread.without, ...more]) };
 }
 
 /** The rest of an object that a pattern took apart, `rest` in `const { get, ...rest } = kit`. */
@@ -131,11 +136,24 @@ function partsOf(
           members: [{ name, node: property, value: writtenValue(property), from }],
         };
   });
+  // `{ ...handlers, ...methods }`, where `methods` is the function's parameter
+  const isOpenAfter = (index: number): boolean =>
+    parts.slice(index + 1).some(({ hidden }) => hidden.some(canBeParameter));
   // The last one of a name wins.
-  const members = new Map(parts.flatMap((part) => part.members.map((it) => [it.name, it])));
+  const members = new Map(
+    parts.flatMap((part, index) =>
+      part.members.map((it) => [
+        it.name,
+        { ...it, isOpen: it.isOpen === true || isOpenAfter(index) },
+      ]),
+    ),
+  );
   const calls = parts.flatMap((part, index) => {
     const later = parts.slice(index + 1).flatMap((it) => it.members.map(({ name }) => name));
-    return part.calls.map((it) => without(it, later));
+    return part.calls.map((it) => ({
+      ...without(it, later),
+      isOpen: it.isOpen === true || isOpenAfter(index),
+    }));
   });
   return {
     members: [...members.values()],

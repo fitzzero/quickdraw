@@ -5,15 +5,15 @@ import { Node, SyntaxKind } from "ts-morph";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
 import {
-  assignmentsTo,
   coreName,
   filesWith,
-  isSetBy,
+  knowsQuickdraw,
+  openFor,
   packageOf,
-  propertiesCalled,
   serverCalls,
-  unseen,
+  unseenAt,
 } from "../code/quickdraw";
+import { assignmentsTo, isSetBy, propertiesCalled } from "../code/settings";
 import {
   isFunction,
   type Option,
@@ -22,6 +22,7 @@ import {
   resultOf,
   returnedBy,
   valueOf,
+  withOneValue,
   writtenValue,
 } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
@@ -92,19 +93,24 @@ function settersOf(app: UpgradeApp, name: string): { place: Node; value: Node | 
       place: it,
       value: writtenValue(it),
     })),
-    ...assignmentsTo(app, name).map((it) => ({ place: it, value: it.getRight() })),
+    ...assignmentsTo(app, name).map(({ node, value }) => ({ place: node, value })),
   ];
 }
 
-/** Whether the object goes right into another package's function that nothing shows to make a server: neither its name nor `services`. */
+/**
+ * Whether nothing shows that the object is for quickdraw: it has no `services`, and it goes
+ * right into another package's function, or its file has nothing of quickdraw's. Other
+ * things have an `onCall` too, a telephone for example.
+ */
 function isForOthers(app: UpgradeApp, place: Node): boolean {
   const object = place.getParent();
   const user = object?.getParent();
-  return (
+  const isGiven =
     (Node.isCallExpression(user) || Node.isNewExpression(user)) &&
-    packageOf(app, user.getExpression()) !== undefined &&
-    optionOf(app, object, "services").state === "missing"
-  );
+    packageOf(app, user.getExpression()) !== undefined;
+  const hasServices =
+    Node.isObjectLiteralExpression(object) && optionOf(app, object, "services").state !== "missing";
+  return !hasServices && (isGiven || !knowsQuickdraw(app, place.getSourceFile()));
 }
 
 /**
@@ -145,9 +151,12 @@ export const hookReturnsQuery: UpgradeNote = {
             )
           : [],
       ),
-      ...(hooks.some(({ option }) => option.state === "hidden")
-        ? [app.at(call, unseen("onCall"))]
-        : []),
+      ...hooks
+        .filter(({ option }) => withOneValue(option).state === "hidden")
+        .slice(0, 1)
+        .map(({ name, option }) =>
+          unseenAt(app, call, openFor(option, option.state === "there" ? name : "onCall")),
+        ),
     ]);
     const options = servers.flatMap(({ hooks }) => hooks.map(({ option }) => option));
     const others = elsewhere(app, options).filter(

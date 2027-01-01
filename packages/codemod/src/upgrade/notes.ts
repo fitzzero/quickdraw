@@ -45,6 +45,11 @@ export interface Finding {
   readonly line: number;
   /** What stands there, in a few words. A detector that can't be sure says so here. */
   readonly detail?: string;
+  /**
+   * Whether it's only a guess that this call makes quickdraw's server: another package's
+   * function, and options that the code doesn't show. One note asks for all of them (edits.ts).
+   */
+  readonly isGuess?: boolean;
 }
 
 /** A change that an app may have to follow. */

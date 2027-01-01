@@ -3,14 +3,8 @@
 
 import { Node, SyntaxKind } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import {
-  assignmentsTo,
-  callsOf,
-  filesWith,
-  isOutside,
-  propertiesCalled,
-  unseen,
-} from "../code/quickdraw";
+import { callsOf, elementsOf, filesWith, isOutside, unseen } from "../code/quickdraw";
+import { assignmentsTo, propertiesCalled } from "../code/settings";
 import { optionOf, placeOf, valueOf, withOneValue, writtenValue } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -30,9 +24,24 @@ function handedOver(app: UpgradeApp): { place: Node; options: Node | undefined }
     });
   return [
     ...propertiesCalled(app, NAME).map((it) => ({ place: it, options: writtenValue(it) })),
-    ...assignmentsTo(app, NAME).map((it) => ({ place: it, options: it.getRight() })),
+    ...assignmentsTo(app, NAME).map(({ node, value }) => ({ place: node, options: value })),
     ...attributes,
   ];
+}
+
+/** What is spread into the provider, where nothing after it sets the option: `<QuickdrawProvider {...preset} />`. */
+function spreadIn(app: UpgradeApp): { place: Node; options: Node }[] {
+  return elementsOf(app, "QuickdrawProvider").flatMap((element) => {
+    const attributes = element.getAttributes();
+    const own = attributes.findLastIndex(
+      (it) => Node.isJsxAttribute(it) && it.getNameNode().getText() === NAME,
+    );
+    return attributes
+      .slice(own + 1)
+      .flatMap((it) =>
+        Node.isJsxSpreadAttribute(it) ? [{ place: it, options: it.getExpression() }] : [],
+      );
+  });
 }
 
 /** Whether `retries` leaves Socket.IO's own ones off, as `0` does. */
@@ -51,17 +60,30 @@ export const socketRetries: UpgradeNote = {
   todo: "Take `retries` out of `socketOptions`: a connection with it is a `TypeError`. quickdraw sends a call again by itself where that is safe.",
   detect: (app) => {
     const found = handedOver(app).flatMap(({ place, options }): Finding[] => {
-      const retries = withOneValue(optionOf(app, options, "retries"));
-      if (retries.state === "hidden") {
+      if (options === undefined) {
         return [app.at(place, "built somewhere else: look for `retries` in it")];
+      }
+      const option = optionOf(app, options, "retries");
+      const isOn = option.state === "there" && !isOff(app, option.value);
+      // What the call itself has on one side is refused there, whatever the other one is.
+      const isSure = isOn && option.isIndirect !== true && option.isReplaced !== true;
+      const retries = isSure ? option : withOneValue(option);
+      if (retries.state === "hidden") {
+        const why = option.state === "there" ? "may have another value" : "built somewhere else";
+        return [app.at(place, `${why}: look for \`retries\` in it`)];
       }
       return retries.state === "there" && !isOff(app, retries.value)
         ? [app.at(placeOf(retries))]
         : [];
     });
-    const outside = callsOf(app, "createQuickdrawConnection").filter((call) =>
-      isOutside(app, optionOf(app, call.getArguments()[0], NAME)),
+    const spread = spreadIn(app);
+    const connections = callsOf(app, "createQuickdrawConnection").map((call) => ({
+      place: call,
+      options: call.getArguments()[0],
+    }));
+    const outside = [...connections, ...spread].filter(({ options }) =>
+      isOutside(app, optionOf(app, options, NAME)),
     );
-    return [...found, ...outside.map((call) => app.at(call, unseen(`${NAME}.retries`)))];
+    return [...found, ...outside.map(({ place }) => app.at(place, unseen(`${NAME}.retries`)))];
   },
 };
