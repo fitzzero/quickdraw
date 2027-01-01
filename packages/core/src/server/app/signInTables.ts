@@ -8,7 +8,8 @@
 // never as its module is loaded.
 
 import { errorText } from "../../contract/logger";
-import { prismaSchemaOf, type PrismaSchemaFacts, type SchemaField } from "../../prisma/schemaText";
+import { lacksOf, type NeededTable } from "../../prisma/neededTables";
+import { prismaSchemaOf } from "../../prisma/schemaText";
 import {
   ACCOUNT,
   SESSION,
@@ -29,17 +30,6 @@ export interface SignInTables {
   readonly prisma: { readonly user: UserTable<keyof typeof USER>; readonly session: SessionTable };
 }
 
-/** A table, as far as a part needs it. */
-interface NeededTable {
-  readonly model: "User" | "Account" | "Session";
-  /** Its columns, with the type that each has to have. */
-  readonly columns: Readonly<Record<string, string>>;
-  /** Whether the part only reads them: then none has to hold null. */
-  readonly isOnlyRead?: boolean;
-  /** Which columns no two rows may have the same in: a sign-in finds one row by them, or none. */
-  readonly unique?: readonly string[];
-}
-
 const userWith = (names: readonly (keyof typeof USER)[]): Record<string, string> =>
   Object.fromEntries(names.map((name) => [name, USER[name]]));
 
@@ -52,52 +42,6 @@ const NEEDED: Readonly<Record<ManagedPart, readonly NeededTable[]>> = {
   grants: [{ model: "User", columns: userWith(USER_COLUMNS.grants) }],
   demoUsers: [{ model: "User", columns: userWith(USER_COLUMNS.demoUsers), isOnlyRead: true }],
 };
-
-const typeOf = ({ type, list, optional }: SchemaField): string =>
-  `${type}${list ? "[]" : ""}${optional ? "?" : ""}`;
-
-/** What is wrong with a column that has to be `wanted`, and what mends it, or `null`. */
-function columnProblem(
-  place: string,
-  wanted: string,
-  found: SchemaField | undefined,
-  isOnlyRead: boolean,
-): string | null {
-  if (found === undefined) {
-    return `The Prisma schema has no ${place}. Add it as ${wanted}`;
-  }
-  const fits =
-    found.type === wanted.replace("?", "") &&
-    !found.list &&
-    (found.optional || isOnlyRead || !wanted.endsWith("?"));
-  return fits ? null : `${place} is ${typeOf(found)} in the Prisma schema. Make it ${wanted}`;
-}
-
-/** What `schema` lacks of a table, each with what mends it. */
-function lacksOf(
-  { model, columns, isOnlyRead = false, unique }: NeededTable,
-  schema: PrismaSchemaFacts,
-): string[] {
-  if (!schema.hasModel(model)) {
-    return [`The Prisma schema has no model ${model}. Add it`];
-  }
-  const lacks = Object.entries(columns)
-    .map(([name, type]) =>
-      columnProblem(`${model}.${name}`, type, schema.field(model, name), isOnlyRead),
-    )
-    .filter((problem) => problem !== null);
-  const isKey = (key: readonly string[]): boolean =>
-    key.length === unique?.length && unique.every((name) => key.includes(name));
-  if (unique !== undefined && ![...(schema.keys(model)?.values() ?? [])].some(isKey)) {
-    const [first = "", ...more] = unique;
-    lacks.push(
-      more.length === 0
-        ? `${model}.${first} isn't @unique in the Prisma schema. Make it so`
-        : `${model} has no @@unique([${unique.join(", ")}]) in the Prisma schema. Add it`,
-    );
-  }
-  return lacks;
-}
 
 /** What a part lacks in `database`. Only `onLogin` writes what pages show, so it takes the tracked client. */
 function lacksFor(
@@ -115,7 +59,11 @@ function lacksFor(
   }
   // No text to read: the tables are all that can be seen
   const { user, account, session } = (client ?? {}) as Readonly<Record<string, unknown>>;
-  const tables = { User: user, Account: account, Session: session };
+  const tables: Readonly<Record<string, unknown>> = {
+    User: user,
+    Account: account,
+    Session: session,
+  };
   return NEEDED[part]
     .filter(({ model }) => tables[model] === undefined)
     .map(({ model }) => `The database has no table ${model}. Add it`);

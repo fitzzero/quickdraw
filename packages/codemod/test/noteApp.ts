@@ -12,6 +12,7 @@ import type { UpgradeNote } from "../src/upgrade/notes";
 const OTHERS = [
   ...["@project/shared", "@acme/shared"],
   ...["arktype", "graphql-helpers", "socket.io", "valibot", "vite", "zod"],
+  ...["http-proxy", "miragejs", "restify"],
 ];
 
 /** The packages of a test's app. All of them depend on quickdraw. */

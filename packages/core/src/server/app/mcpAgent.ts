@@ -1,6 +1,9 @@
-// Whom an agent acts for: `startMcp` asks at the first call.
+// Whom an agent acts for, which `startMcp` asks at the first call, and which
+// services are no agent's.
 
 import { QuickdrawError } from "../../protocol/errors";
+import { pushFactsOf } from "../kits/push/served";
+import type { AnyService } from "../service";
 import type { Principal } from "../types";
 import type { AnyDefined } from "./app";
 import type { SignIn } from "./signIn";
@@ -24,4 +27,9 @@ export async function agentOf(
     throw new QuickdrawError("UNAUTHENTICATED", "MCP_USER_ID names nobody who may sign in");
   }
   return { ...agent, serviceAccess: agent.serviceAccess ?? (await signIn.grants(userId)) };
+}
+
+/** The names of the services whose methods no agent gets as tools: a push belongs to a person's browser. */
+export function notForAgents(services: readonly AnyService[]): string[] {
+  return services.filter((service) => pushFactsOf(service) !== undefined).map(({ name }) => name);
 }

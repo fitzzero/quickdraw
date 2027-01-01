@@ -13,7 +13,7 @@ import type { AnyService } from "../service";
 import { definedBy, grantsSourceOf, type App } from "./app";
 import { createServerLogger } from "./logger";
 import { resolveSignIn } from "./managedSignIn";
-import { agentOf } from "./mcpAgent";
+import { agentOf, notForAgents } from "./mcpAgent";
 import { endAll, exit, readEnvFiles, refuse, takeStdout } from "./ownProcess";
 import { Refusal } from "./problems";
 import { defaultAccessProblem, jwtSecretFromEnv, versionFromEnv } from "./settings";
@@ -55,7 +55,7 @@ async function serve(app: unknown, output: Writable, ends: AbortSignal, open: Op
     services,
     dispatcher,
     // It refuses a name that is none, so nothing is a tool only because somebody mistyped it here
-    exclude: [...(mcp?.without ?? []), ...(mcp?.exclude ?? [])],
+    exclude: [...notForAgents(services), ...(mcp?.without ?? []), ...(mcp?.exclude ?? [])],
     principal: () => agentOf(signIn, mcp),
     customTools: mcp?.tools?.({
       dispatcher,

@@ -4,6 +4,62 @@ All notable changes to this project will be documented in this file. An entry th
 ends with `(note: <id>)` has an upgrade note: `quickdraw-codemod upgrade` lists the
 places of that change in an app, or makes the edit.
 
+## [Unreleased]
+
+### Added
+
+- **Browser tests come with the package.** An app that tested itself in a real browser wrote
+  its own server for Playwright's workers, a sign-in for its pages and something that ends the
+  web server. Now `browserTests({ app: "../api/src/app.ts", web: "quickdraw-ui start" })` from
+  `@fitzzero/quickdraw-core/testing/browser` is the whole config, and `test` has three things:
+  `open("ada", "/tasks")` opens a page for somebody who is signed in, `server.as("bo")` calls a
+  service as somebody else, and `seeded` is what the app's `seed` gave. Each worker has the
+  app's server over a PGlite database of its own. A page that logs an error fails its test.
+  `server.stop()`, `refuseNext`, `failRows` and `failLists` try what a page does without its
+  server. It needs the optional peer `playwright`, 1.57 or later, and Chromium.
+- **Notifications come with the package.** Whoever wanted to tell people something while they
+  are away wrote some 750 lines for it. Now an app has the table `PushSubscription` in its
+  Prisma schema, a `public/sw.js` of two lines, and the call that says who hears of what:
+  `push.send(ctx, { to: memberIds, title, body, url, tag })`. Whoever has the app open gets
+  none. `qd.defineService(pushContract, push.service(pushContract))` is the service, with
+  `push.contract()` in the contract. It sends with the optional peer `web-push` once
+  `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT` are set, forgets browsers that
+  are gone, and waits for what is on its way when the server ends. `push.deliver` says how
+  many browsers took it, and `push.contract({ admin: true })` has a list for an admin.
+- **The service worker comes from the server,** at `GET /api/push/sw.js`, so a new release
+  brings a new one by itself. It renews a browser's address at `POST /api/push/resubscribe`.
+  `defineApp` mounts both when a push service is among the `services`, and
+  `app.use(push.routes({ server, keys }))` does so in any other server. A build can write the
+  whole file with `pushWorkerScript()` from `./bundler`.
+- **The switch for notifications on a page.** `usePush(qd.pushService, { key })`, or
+  `pushOf(connection, { contract, key })` without React, gives a page `toggle: { on, onToggle }`,
+  `sendTest` for a button, and in `wrong` a sentence for a browser that can't have any, for
+  somebody who has blocked them or for what went wrong. `pushSupport`, `isPushOn`,
+  `switchPushOn`, `switchPushOff` and `registerServiceWorker` are there on their own, too.
+
+### Fixed
+
+- **`useAdminServices` on a mock client takes a refusal as the typed client does.** A service
+  whose `adminMeta` stub answered first and then refused stayed in the list; now it leaves.
+  And a stub that refused is asked again once `$session`, or a `$Provider`'s `session`, gives
+  the user another grant on the service or names another user. Before, `refresh()` skipped it
+  for good.
+- **`quickdraw-codemod upgrade` edits only what surely is quickdraw's.** It takes
+  `connectionStateRecovery` out of an object that goes right into a server of quickdraw's.
+  Before, it also did that where the app's own Socket.IO server could get the same object,
+  where a class or a parameter of the app's has a `createServer` too, and where a type
+  demands the option. Now it names these places.
+- **`upgrade` says less often that nothing is left when something is.** It finds quickdraw's
+  functions under a name that the app gives them (a `const`, a parameter, a class's field,
+  `bind`), and through a file with `export * from "@fitzzero/quickdraw-core/server"`. It asks
+  about an option that a condition leaves out or changes in the call itself, that a default
+  or a function's caller can replace, that another file sets under another name or that is
+  set without `=`, and about another package's object that the app hands on.
+- **`upgrade` asks less about what isn't quickdraw's.** A call that only may make a server of
+  quickdraw's gets one line instead of up to three. An `onCall` in a file without anything of
+  quickdraw's gets none, and a kit's `share: "all"` beside a handler of the app's own stays as
+  it is.
+
 ## [5.11.0] - 2026-12-31
 
 ### Behavior changes

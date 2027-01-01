@@ -221,8 +221,8 @@ export const app = defineApp(qd, {
 
 ## REST routes call the services
 
-Data goes through service methods. The few REST routes an app keeps (a
-service worker's renewal, an inbound webhook, the auth routes) never reach
+Data goes through service methods. The few REST routes an app keeps (a file
+to download, an inbound webhook, the auth routes) never reach
 the database themselves: they sign the user in with `requireSession(keys)`
 from `@fitzzero/quickdraw-core/server/auth` (it answers 401 itself, and 403
 for the session cookie sent from a page outside the auth routes'
@@ -232,11 +232,11 @@ when the app builds its own principal) and call the method in process, so its
 validation, access check and tracked writes are a socket call's:
 
 ```ts
-app.post("/api/push/resubscribe", express.json(), requireSession(keys), (req, res) => {
+app.get("/api/projects/:id/export", requireSession(keys), (req, res) => {
   void (async () => {
     const { principal } = sessionOf(req);
     try {
-      res.json(await qd.caller(principal).pushService.subscribePush(req.body));
+      res.json(await qd.caller(principal).projectService.exportAll({ id: req.params.id }));
     } catch (error) {
       const failure = toWire(error); // a QuickdrawError: answer its code's status
       res.status(httpStatus(failure.code)).json(failure);
@@ -386,11 +386,11 @@ writes made through `db`, after the response is sent:
   the database package a `db:generate` script and make its build depend on
   it in `turbo.json` (`"@project/db#build": { "dependsOn": ["db:generate"] }`),
   or a fresh clone builds against a missing client.
-- Background work a handler starts and does not await (a push sent after
+- Background work a handler starts and does not await (a mail sent after
   the reply) runs in `qd.run(fn, { detached: true })`: a unit of its own,
   flushed when `fn` settles. Without `detached` it joins the handler's unit,
   which may have flushed already, and its writes flush as ambient. Catch
-  what the promise rejects with.
+  what the promise rejects with. `push.send` does all of this by itself.
 - Never emit by hand: no `io.emit`, `socket.emit` or `qd:` event names.
 - List the other models a service writes: `writes: ["taskLabel"]`.
 - Nested writes (`data: { labels: { create: [...] } }`) are not tracked:
@@ -516,6 +516,20 @@ Contract halves come from `@fitzzero/quickdraw-core`, handlers from
   waits `limits.callTimeoutMs` plus 2 s, or its connection's `timeoutMs`.
   The statements of `prepare` and `onWrite` get the development checks a
   handler's do.
+- `push.contract()` with a whole service, `push.service(pushContract)`:
+  notifications for whoever doesn't have the app open.
+  `export const pushService = qd.defineService(pushContract, push.service(pushContract));`
+  goes into the app's `services`, and the table `PushSubscription` into its Prisma
+  schema (README, "Push kit"). Whoever should hear of something is told with
+  `push.send(ctx, { to, title, body, url, tag })`, once the write is stored and never
+  inside its transaction. It returns nothing: don't await it, and don't look first
+  whether somebody is online, since whoever has the app open gets none. `tag` is one
+  for each thing that it is about, so the next one takes the place of the last. Never
+  import `web-push`, keep the keys elsewhere than in `VAPID_PUBLIC_KEY`,
+  `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`, write a route for the service worker in an
+  app of `defineApp`'s, or hand the service to agents. A test gives the service a
+  `transport` of its own. `push.contract({ admin: true })` with `entity: push.entity`
+  has a list for an admin's page.
 
 ## Realtime
 

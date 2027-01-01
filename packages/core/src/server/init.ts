@@ -21,6 +21,7 @@ import {
 import type { DefineService } from "./defineService";
 import {
   createDispatcher,
+  keepLastMade,
   type Dispatcher,
   type DispatcherCollections,
   type DispatcherOptions,
@@ -342,5 +343,6 @@ export function initQuickdraw<T extends QuickdrawTypes = QuickdrawTypes>(
       return server;
     },
   };
+  keepLastMade(qd, () => current);
   return Object.freeze(qd);
 }

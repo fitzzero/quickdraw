@@ -3,22 +3,35 @@
 
 import {
   Node,
+  type ObjectLiteralElementLike,
   type ObjectLiteralExpression,
   type PropertyAssignment,
   type ShorthandPropertyAssignment,
+  type SpreadAssignment,
+  SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { kitMethodIn, kitMethodOf } from "../code/kits";
-import { coreName, propertiesCalled } from "../code/quickdraw";
+import { laterSet } from "../code/changes";
+import { isTakenOn, kitMethodIn, kitMethodOf } from "../code/kits";
+import { firstOf } from "../code/names";
+import { coreName } from "../code/quickdraw";
 import { definedIn, membersOf, servicesOf } from "../code/services";
+import { propertiesCalled } from "../code/settings";
 import {
+  isFunction,
   isWhole,
+  nameIn,
+  onEveryPath,
   type Option,
   optionIn,
+  optionOf,
   plain,
+  type Setting,
   setTo,
+  shownAs,
   textOf,
   valueOf,
+  withOneValue,
   writtenValue,
 } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
@@ -58,30 +71,96 @@ function isShown(app: UpgradeApp, spread: Node): boolean {
   return isOther || membersOf(app, spread).hidden.length === 0;
 }
 
+/** Why a method with a `handler` beside the kit's may be refused all the same. */
+const UNLESS = ", if its `handler` is still the kit's";
+
+/** Whose handler a method has in the end. The server refuses only the kit's own one. */
+type Owner = "app" | "hidden" | "kit";
+
+/** Whose function `setting`, the value of a `handler`, is. */
+function ownerOf(app: UpgradeApp, setting: Setting): Owner {
+  const value = plain(setting.value);
+  const isKits = Node.isPropertyAccessExpression(value) && value.getName() === "handler";
+  if (isKits && kitMethodOf(app, value.getExpression()) !== undefined) {
+    return "kit";
+  }
+  return isFunction(shownAs(app, setting).value) ? "app" : "hidden";
+}
+
+/** Whose handler `property` gives the method that it stands in, `undefined` when it gives none. */
+function handlerIn(app: UpgradeApp, property: ObjectLiteralElementLike): Owner | undefined {
+  if (!Node.isSpreadAssignment(property)) {
+    const name = nameIn(app, property);
+    const setting = { value: writtenValue(property), from: undefined };
+    return name === undefined ? "hidden" : name === "handler" ? ownerOf(app, setting) : undefined;
+  }
+  const spread = property.getExpression();
+  if (kitMethodOf(app, spread) !== undefined) {
+    // It takes the place of the one before it, and has a finding of its own.
+    return "app";
+  }
+  const handler = onEveryPath(withOneValue(optionOf(app, spread, "handler")));
+  return handler.state === "missing"
+    ? undefined
+    : handler.state === "there"
+      ? ownerOf(app, handler)
+      : "hidden";
+}
+
+/** Whose handler a method has with the kit's `spread` in it: the last one that is set counts. */
+function handlerAfter(app: UpgradeApp, spread: SpreadAssignment): Owner {
+  const object = spread.getParentIfKindOrThrow(SyntaxKind.ObjectLiteralExpression);
+  if (laterSet(app, object, "handler") !== undefined) {
+    return "hidden";
+  }
+  const properties = object.getProperties();
+  const after = properties.slice(properties.findIndex((it) => it === spread) + 1);
+  return firstOf(after.toReversed(), (it) => handlerIn(app, it)) ?? "kit";
+}
+
+/** The objects that are methods of a service as they stand there. */
+function methodsIn(app: UpgradeApp): Set<Node | undefined> {
+  const members = servicesOf(app).flatMap(({ call }) => definedIn(app, call, "methods").members);
+  return new Set(members.map((it) => shownAs(app, it).value));
+}
+
 /** A `share: "all"` beside something that is spread, and why it's refused or may be. */
 interface Shared {
   readonly property: PropertyAssignment | ShorthandPropertyAssignment;
-  /** The kit's method, `undefined` when the code doesn't show what is spread. */
+  /** The kit's method, `undefined` when the code doesn't show that it still is one. */
   readonly method: string | undefined;
   readonly detail: string;
 }
 
 function sharedMethods(app: UpgradeApp): Shared[] {
+  const methods = methodsIn(app);
   return propertiesCalled(app, "share")
     .filter((property) => textOf(app, writtenValue(property)) === "all")
     .flatMap((property) => {
       const object: ObjectLiteralExpression = property.getParent();
       const spreads = object.getProperties().filter((it) => Node.isSpreadAssignment(it));
-      return spreads.flatMap((it): Shared[] => {
+      const found = spreads.flatMap((it): Shared[] => {
         const spread = it.getExpression();
         const method = kitMethodOf(app, spread)?.name;
-        const isClear = method === undefined && isShown(app, spread);
+        const own = handlerAfter(app, it);
+        // The server sees the object itself, or another one that it's a part of.
+        const isOpen = own === "kit" && !methods.has(object) && isTakenOn(app, object);
+        const handler = isOpen ? "hidden" : own;
+        const isClear = handler === "app" || (method === undefined && isShown(app, spread));
         const detail =
           method === undefined
             ? "the code doesn't show whether this is a kit's method"
             : refusalOf(method);
-        return isClear || detail === undefined ? [] : [{ property, method, detail }];
+        if (isClear || detail === undefined) {
+          return [];
+        }
+        return handler === "hidden" && method !== undefined
+          ? [{ property, method: undefined, detail: `${detail}${UNLESS}` }]
+          : [{ property, method, detail }];
       });
+      // What is surely spread says more than what may be.
+      const ofKits = found.filter(({ detail }) => detail.startsWith("on "));
+      return ofKits.length > 0 ? ofKits : found;
     });
 }
 
@@ -99,8 +178,7 @@ function sharedElsewhere(app: UpgradeApp): Finding[] {
       const method = kitMethodIn(app, member)?.name;
       const detail = method === undefined ? undefined : refusalOf(method);
       const share = optionIn(app, member, "share");
-      const isVarying = share.state === "there" && share.isVarying === true;
-      const mode = isVarying ? undefined : textOf(app, setTo(share));
+      const mode = textOf(app, setTo(share));
       if (detail === undefined || mode === "caller" || share.state === "missing") {
         return [];
       }
@@ -109,7 +187,7 @@ function sharedElsewhere(app: UpgradeApp): Finding[] {
         // It's the kit's handler that the server refuses.
         const why = isAsMade(app, optionIn(app, member, "handler"))
           ? "; it comes from what is spread here"
-          : ", if its `handler` is still the kit's";
+          : UNLESS;
         return isBeside ? [] : [app.at(node, `${detail}${why}`)];
       }
       // What a kit makes has no `share` that it would refuse.

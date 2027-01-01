@@ -6,6 +6,7 @@
 import type { AdminMethodName } from "./admin";
 import type { AdminFieldType } from "./adminFields";
 import type { CrudMethodName } from "./crud";
+import type { PushAdminMethodName, PushMethodName } from "./push";
 import type { AclMethodName, MembersMethodName } from "./sharing";
 import type { ShareLevel } from "./sharingSchemas";
 
@@ -78,6 +79,26 @@ export const ADMIN_NEVER_WRITABLE: readonly string[] = /* @__PURE__ */ Object.fr
   "updatedAt",
   "created_at",
   "updated_at",
+]);
+
+/** The push kit's methods, in the order the contract has them: each is about the caller's own browsers. */
+export const PUSH_METHODS: readonly PushMethodName[] = /* @__PURE__ */ Object.freeze([
+  "subscribePush",
+  "unsubscribePush",
+  "sendTestPush",
+]);
+
+/**
+ * The admin kit's methods that the push kit can add. None of them makes or changes a row: only a browser has what a push
+ * needs.
+ */
+export const PUSH_ADMIN_METHODS: readonly PushAdminMethodName[] = /* @__PURE__ */ Object.freeze([
+  "adminList",
+  "adminGet",
+  "adminDelete",
+  "adminMeta",
+  "adminSubscribers",
+  "adminReemit",
 ]);
 
 /** The levels `share` and `setLevel` grant, lowest first. */

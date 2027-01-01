@@ -6,6 +6,8 @@ import type { AnyContract } from "../defineContract";
 import {
   ADMIN_METHODS,
   CRUD_METHODS,
+  PUSH_ADMIN_METHODS,
+  PUSH_METHODS,
   SEARCH_DEFAULT_MIN_LENGTH,
   SHARING_METHODS,
 } from "../kits/constants";
@@ -104,5 +106,18 @@ export const admin = {
 export const search = {
   contract: ({ item, scope, minLength = SEARCH_DEFAULT_MIN_LENGTH }: Options): Methods => ({
     search: method("query", { "~search": { item, scope, minLength } }),
+  }),
+};
+
+export const push = {
+  entity: noSchema,
+  contract: ({ test, admin: more }: Options = {}): Methods => ({
+    ...methodsOf(
+      PUSH_METHODS.filter((name) => test !== false || name !== "sendTestPush"),
+      () => ({}),
+    ),
+    ...(more === undefined || more === false
+      ? {}
+      : admin.contract({ expose: (more as Options).expose ?? PUSH_ADMIN_METHODS })),
   }),
 };

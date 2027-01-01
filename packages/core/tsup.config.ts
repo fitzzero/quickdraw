@@ -39,17 +39,23 @@ const named = {
   "testing/prisma": "src/testing/prisma.ts",
   "testing/client": "src/testing/client.tsx",
   "testing/mock": "src/testing/mock.ts",
+  // The only one that imports Playwright (dist-smoke checks it).
+  "testing/browser": "src/testing/browser/index.ts",
 };
 
 /**
  * Entries whose declarations nobody has to make: the root's file for a page has those of `index`, `./page` takes its own
- * from there too (`scripts/page.d.ts`, which `bun run build` copies), and nobody can import the bins (`bin` in package.json).
+ * from there too (`scripts/page.d.ts`, which `bun run build` copies), and nobody can import the bins (`bin` in package.json)
+ * or what is no export.
  */
 const untyped = {
   "index.browser": "src/index.browser.ts",
   page: "src/page.ts",
   "cli/quickdraw-docs": "src/cli/quickdraw-docs.ts",
   "cli/quickdraw-stats": "src/cli/quickdraw-stats.ts",
+  // `./testing/browser` names them by their address: one to Playwright, one to the web server.
+  "testing/browser-setup": "src/testing/browser/globalSetup.ts",
+  "testing/watchdog": "src/testing/browser/watchdog.ts",
 };
 
 /**

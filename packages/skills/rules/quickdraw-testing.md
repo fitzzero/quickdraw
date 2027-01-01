@@ -8,6 +8,8 @@ paths:
   - "packages/**/*.test.ts"
   - "**/testing.ts"
   - "**/vitest*.config.ts"
+  - "apps/**/*.spec.ts"
+  - "**/playwright*.config.ts"
 ---
 
 # quickdraw 5.0: testing
@@ -20,18 +22,20 @@ paths:
 
 Test through the real server: the same dispatcher, access engine, tracked
 writes and frames production runs. Helpers come from
-`@fitzzero/quickdraw-core/testing`, `@fitzzero/quickdraw-core/testing/client`
-and `@fitzzero/quickdraw-core/testing/prisma`.
+`@fitzzero/quickdraw-core/testing`, `@fitzzero/quickdraw-core/testing/client`,
+`@fitzzero/quickdraw-core/testing/prisma` and
+`@fitzzero/quickdraw-core/testing/browser`.
 
 ## Where a test goes
 
-The template runs two lanes, and a file's name picks its lane:
+The template runs three lanes, and a file's name picks its lane:
 
-| Test                                                                            | File (template)                                      | Lane                                                  |
-| ------------------------------------------------------------------------------- | ---------------------------------------------------- | ----------------------------------------------------- |
-| a service: `createTestApp`, `describeAccessMatrix`, `expectBudget`, live frames | `apps/api/src/__tests__/services/<name>.int.test.ts` | integration (`vitest.int.config.ts`): a test database |
-| a component against the real server (`renderWithQuickdraw`)                     | `apps/web/src/__tests__/<name>.int.test.tsx`         | the web app's integration lane, under jsdom           |
-| pure logic: a helper, a reducer, a game's simulation step                       | beside it, `<file>.test.ts`                          | unit (`vitest.config.ts`): no database                |
+| Test                                                                            | File (template)                                      | Lane                                                                  |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------------------------------------------------------- |
+| a service: `createTestApp`, `describeAccessMatrix`, `expectBudget`, live frames | `apps/api/src/__tests__/services/<name>.int.test.ts` | integration (`vitest.int.config.ts`): a test database                 |
+| a component against the real server (`renderWithQuickdraw`)                     | `apps/web/src/__tests__/<name>.int.test.tsx`         | the web app's integration lane, under jsdom                           |
+| pure logic: a helper, a reducer, a game's simulation step                       | beside it, `<file>.test.ts`                          | unit (`vitest.config.ts`): no database                                |
+| a whole page in a browser (`browserTests`)                                      | `apps/browser-tests/tests/<name>.spec.ts`            | browser (Playwright): the built web app, and a server for each worker |
 
 A test that boots the app but is named `<name>.test.ts` runs in the unit
 lane and fails at its first query. Budgets go to `__budgets__/` beside the
@@ -51,8 +55,8 @@ await app.close();
 - An app that `defineApp` made is tested as it is:
   `testServer(app, { database })`, from the same door, is `createTestApp` with its
   services, grants and `server` options, strict, and without its limits.
-  `database` is what `testDatabase` gives. For a test over HTTP, or in a browser,
-  `await app.build({ database })` gives the whole server with the app's `routes`,
+  `database` is what `testDatabase` gives. In a browser it's `browserTests` (below). For a
+  test over HTTP, `await app.build({ database })` gives the whole server with the app's `routes`,
   and the test listens itself (`server.httpServer.listen(0)`). Never put a server
   together by hand for a test.
 - `createTestApp` takes `createServer`'s options plus `strictWarnings`. A
@@ -265,6 +269,43 @@ same way, even from a registry over a strict test app's dispatcher.
   side (a docs page) each pass their own:
   `<qd.$Provider session={{ userId: null }}>`, laid over the mock's for
   that subtree alone.
+
+## Browser tests
+
+`playwright.config.ts` is one call, and `test` and `expect` come from the same door. The
+folder's `package.json` needs `"type": "module"`:
+
+```ts
+// apps/browser-tests/playwright.config.ts
+export default browserTests({ app: "../api/src/app.ts", web: "quickdraw-ui start", seed });
+
+// apps/browser-tests/tests/tasks.spec.ts
+import { expect, test } from "@fitzzero/quickdraw-core/testing/browser";
+test("shows a task that somebody else adds", async ({ open, seeded, server }) => {
+  const page = await open("ada", `/projects/${seeded.projectId}`);
+  await server.as("bo").taskService.create({ projectId: seeded.projectId, title: "Ship it" });
+  await expect(page.getByText("Ship it")).toBeVisible();
+});
+```
+
+- Each worker has the app's whole server and a PGlite database of its own. Never
+  write a server, a session cookie or a reset for browser tests by hand.
+- A name that `seed` didn't return is somebody new, without more rights than
+  everybody has: `open("admin", …)` opens an admin's page only when the seed made one.
+- Rows that a page has to hear of are written with `server.as(who)`, and those from
+  before it opens with `server.database.prisma`.
+- A page that logs an error fails its test. When it has to, name words of it as
+  `open`'s third argument, and never filter errors.
+- The server has no rate limits, neither quickdraw's nor those under `server`. A limiter
+  in the app's own `routes` counts across all tests of a worker: switch it off with a
+  setting in `env`.
+- `server.stop()` and `start()` are a deploy; `refuseNext("taskService.rename")`,
+  `failRows()` and `failLists()` are a server that fails.
+- A test file imports types of the app and no values: the app's modules load once the
+  worker's settings are there (`env` in the config).
+- Say once what the tests are typed by, beside the config: `declare module
+"@fitzzero/quickdraw-core/testing/browser" { interface BrowserTestRegister { app: typeof
+app; seed: typeof seed } }`.
 
 ## What a new service's tests cover
 

@@ -12,10 +12,13 @@ import {
   SyntaxKind,
 } from "ts-morph";
 import type { UpgradeApp } from "../app";
-import { isOfCore, laterOn, laterSet } from "./changes";
+import { isOfCore, isReassigned, laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
+  anyEmptiness,
   anyOf,
+  type Emptiness,
+  emptinessOf,
   type Entered,
   hidden,
   isSet,
@@ -27,6 +30,7 @@ import {
   setTo,
   UNDEFINED,
 } from "./option";
+import { DEPTH, entryOf, isConst, parameterOf } from "./parameters";
 import {
   bracketed,
   isAnyFunction,
@@ -34,6 +38,7 @@ import {
   keyOf,
   type Named,
   onlyReturnOf,
+  parametersOf,
   plain,
   propertyName,
   returnedBy,
@@ -63,29 +68,24 @@ export {
   writtenValue,
 };
 
-/** How many names are followed for one value: enough for an app, and an end for a circle. */
-const DEPTH = 12;
-
-function isConst(declaration: Node): boolean {
-  // A `let` can hold something else by the time it's read.
-  return (
-    Node.isVariableDeclaration(declaration) &&
-    declaration.getVariableStatement()?.getDeclarationKind() === "const"
-  );
-}
-
 function valueOfDeclaration(
   app: UpgradeApp,
   declaration: Node | undefined,
   depth: number,
 ): Node | undefined {
+  // A file can take a member out of a module that takes it out of this one.
+  if (depth <= 0) {
+    return undefined;
+  }
   if (Node.isVariableDeclaration(declaration)) {
     return isConst(declaration) ? valueOf(app, declaration.getInitializer(), depth - 1) : undefined;
   }
   if (Node.isBindingElement(declaration)) {
     // const { socket } = options
     const variable = declaration.getParent().getParent();
-    return Node.isVariableDeclaration(variable) && !declaration.getDotDotDotToken()
+    return Node.isVariableDeclaration(variable) &&
+      isConst(variable) &&
+      !declaration.getDotDotDotToken()
       ? valueOfMember(app, variable.getInitializer(), keyOf(declaration), depth - 1)
       : undefined;
   }
@@ -106,7 +106,8 @@ function valueOfMember(
   const target = plain(object);
   const from = Node.isIdentifier(target) ? wholeModule(bindingOf(target)) : undefined;
   if (target !== undefined && from !== undefined) {
-    return valueOfDeclaration(app, exportedFrom(app, target.getSourceFile(), from, name), depth);
+    const own = exportedFrom(app, target.getSourceFile(), from, name);
+    return valueOfDeclaration(app, own, depth - 1);
   }
   return valueOf(app, setTo(optionOf(app, object, name, undefined, depth)), depth - 1);
 }
@@ -158,15 +159,14 @@ function partOf(
   const whole = Node.isBindingElement(holder) ? holder.getParent().getParent() : undefined;
   return Node.isBindingElement(holder) &&
     holder.getDotDotDotToken() === undefined &&
-    Node.isVariableDeclaration(whole)
+    Node.isVariableDeclaration(whole) &&
+    isConst(whole)
     ? optionOf(app, whole.getInitializer(), keyOf(holder), from, depth - 1)
     : undefined;
 }
 
-/** The kinds of what `valueOf` gives that can hold `undefined`. A name that is left there is `undefined` itself. */
+/** The kinds of what `valueOf` gives that hold something the code doesn't show. */
 const UNSHOWN: ReadonlySet<SyntaxKind> = new Set([
-  SyntaxKind.Identifier,
-  SyntaxKind.VoidExpression,
   SyntaxKind.ElementAccessExpression,
   SyntaxKind.AwaitExpression,
   SyntaxKind.GetAccessor,
@@ -176,12 +176,12 @@ const UNSHOWN: ReadonlySet<SyntaxKind> = new Set([
  * Whether `node` can hold `undefined` as far as the code shows: `isSet ? name : undefined`, a
  * function that gives this, and anything that the code doesn't show, `env.NAME` for example.
  */
-function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): boolean {
-  const any = (nodes: readonly (Node | undefined)[]): boolean =>
-    nodes.some((it) => canBeNothing(app, it, depth - 1));
+function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): Emptiness {
+  const any = (nodes: readonly (Node | undefined)[]): Emptiness =>
+    anyEmptiness(nodes.map((it) => canBeNothing(app, it, depth - 1)));
   const part = partOf(app, node, undefined, depth);
   if (part !== undefined) {
-    return !isWhole(part);
+    return emptinessOf(part);
   }
   const value = valueOf(app, node, depth);
   if (Node.isConditionalExpression(value)) {
@@ -189,43 +189,19 @@ function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): b
   }
   if (Node.isBinaryExpression(value)) {
     const operator = value.getOperatorToken().getText();
-    return operator === "&&" || (/^(?:\|\||\?\?)$/u.test(operator) && any([value.getRight()]));
+    const isChoice = /^(?:\|\||\?\?)$/u.test(operator);
+    return operator === "&&" ? "yes" : isChoice ? any([value.getRight()]) : "no";
   }
   if (Node.isCallExpression(value)) {
     const callee = value.getExpression();
     const fn = valueOf(app, callee, depth);
-    return isFunction(fn) ? any([onlyReturnOf(fn)]) : !isOfCore(app, callee);
+    return isFunction(fn) ? any([onlyReturnOf(fn)]) : isOfCore(app, callee) ? "no" : "unseen";
   }
-  return value === undefined || UNSHOWN.has(value.getKind());
-}
-
-/** The parameter that `node` hands on, whole or a part of it: `options`, `options.reads`, or a `const` that holds one. */
-function parameterOf(node: Node | undefined, depth = DEPTH): ParameterDeclaration | undefined {
-  const value = plain(node);
-  if (depth <= 0) {
-    return undefined;
+  // A name that is left there is `undefined` itself.
+  if (Node.isIdentifier(value) || Node.isVoidExpression(value)) {
+    return "yes";
   }
-  if (Node.isPropertyAccessExpression(value)) {
-    return parameterOf(value.getExpression(), depth - 1);
-  }
-  // options ?? {}
-  if (Node.isBinaryExpression(value)) {
-    return parameterOf(value.getLeft(), depth - 1);
-  }
-  let holder = Node.isIdentifier(value) ? bindingOf(value) : undefined;
-  while (Node.isBindingElement(holder)) {
-    holder = holder.getParent().getParent();
-  }
-  if (Node.isVariableDeclaration(holder)) {
-    return isConst(holder) ? parameterOf(holder.getInitializer(), depth - 1) : undefined;
-  }
-  return Node.isParameterDeclaration(holder) ? holder : undefined;
-}
-
-/** The call that led into the function of `parameter`. */
-function entryOf(parameter: ParameterDeclaration, from: Entered | undefined): Entered | undefined {
-  const fn = parameter.getParent();
-  return from === undefined || from.fn === fn ? from : entryOf(parameter, from.from);
+  return value === undefined || UNSHOWN.has(value.getKind()) ? "unseen" : "no";
 }
 
 /** What `node` is when it's handed on: itself, or for a parameter what the call gives. */
@@ -239,9 +215,26 @@ function handedOn(
   if (node === undefined || (Node.isIdentifier(value) && value.getText() === "undefined")) {
     return MISSING;
   }
-  const held = given(app, node, from, depth);
-  const isEmptied = held === undefined && canBeNothing(app, node, depth);
-  return held ?? { state: "there", node, value: node, from, isEmptied };
+  // In a function, a part of an object of its own can hold what this call gives:
+  // `all.name`, with `const all = { ...defaults, ...options }`.
+  const part = from === undefined ? undefined : partOf(app, node, from, depth);
+  const held = given(app, node, from, depth) ?? (part?.state === "hidden" ? undefined : part);
+  const emptiness = held === undefined ? canBeNothing(app, node, depth) : "no";
+  const [isEmptied, isUnseen] = [emptiness !== "no", emptiness === "unseen"];
+  return held ?? { state: "there", node, value: node, from, isEmptied, isUnseen };
+}
+
+/** What the call that led into its function gives for `parameter`. */
+function argumentOf(
+  app: UpgradeApp,
+  parameter: ParameterDeclaration,
+  { fn, call, from }: Entered,
+  depth: number,
+): Option {
+  const index = parametersOf(fn).indexOf(parameter);
+  const before = call.getArguments().slice(0, index + 1);
+  const isCounted = !parameter.isRestParameter() && !before.some((it) => Node.isSpreadElement(it));
+  return isCounted ? handedOn(app, before[index], from, depth - 1) : hidden(parameter);
 }
 
 /** What a variable, a parameter or a part of a pattern holds: what it's given, or its default. */
@@ -255,31 +248,35 @@ function heldBy(
     return holder === undefined ? MISSING : hidden(holder);
   }
   if (Node.isVariableDeclaration(holder)) {
-    return handedOn(app, holder.getInitializer(), from, depth - 1);
+    return isConst(holder)
+      ? handedOn(app, holder.getInitializer(), from, depth - 1)
+      : { ...hidden(holder), isSetLater: true };
+  }
+  if (isReassigned(app, holder)) {
+    return { ...hidden(holder), isSetLater: true };
   }
   let own: Option = hidden(holder);
   let entry = from;
   if (Node.isBindingElement(holder) && holder.getDotDotDotToken() === undefined) {
-    const whole = heldBy(app, holder.getParent().getParent(), from, depth - 1);
-    own = within(app, whole, keyOf(holder), depth - 1);
+    const object = holder.getParent().getParent();
+    const part = within(app, heldBy(app, object, from, depth - 1), keyOf(holder), depth - 1);
+    // Who calls the function isn't known here, and a note can ask for this part of what it gets.
+    own = part.state === "hidden" && part.by.includes(object) ? own : part;
   } else if (Node.isParameterDeclaration(holder)) {
     entry = entryOf(holder, from);
-    const fn = entry?.fn;
-    const index =
-      fn
-        ?.getParameters()
-        .filter((it) => it.getName() !== "this")
-        .indexOf(holder) ?? 0;
-    const before = entry?.call.getArguments().slice(0, index + 1) ?? [];
-    const isCounted = !holder.isRestParameter() && !before.some((it) => Node.isSpreadElement(it));
-    own =
-      entry !== undefined && isCounted ? handedOn(app, before[index], entry.from, depth - 1) : own;
+    own = entry === undefined ? own : argumentOf(app, holder, entry, depth);
   }
   const preset =
     Node.isBindingElement(holder) || Node.isParameterDeclaration(holder)
       ? holder.getInitializer()
       : undefined;
-  return own.state === "missing" ? handedOn(app, preset, entry, depth - 1) : own;
+  if (own.state === "missing") {
+    return handedOn(app, preset, entry, depth - 1);
+  }
+  // Where the call leaves it out, the default counts, which is another value.
+  return own.state === "there" && preset !== undefined && !isWhole(own)
+    ? { ...own, isVarying: true }
+    : own;
 }
 
 /**
@@ -341,7 +338,13 @@ function setBy(
     ? handedOn(app, value, from, depth)
     : { state: "there" as const, node: property, value, from };
   return set.state === "there"
-    ? { ...set, node: property, isPartly: false, isEmptied: !isWhole(set) }
+    ? {
+        ...set,
+        node: property,
+        isPartly: false,
+        isEmptied: !isWhole(set),
+        isUnseen: emptinessOf(set) === "unseen",
+      }
     : set.state === "missing"
       ? UNDEFINED
       : set;
@@ -559,7 +562,7 @@ export function within(app: UpgradeApp, outer: Option, name: string, depth = DEP
   const option = optionOf(app, outer.value, name, outer.from, depth);
   // Another side of a condition can have another object there, which isn't looked at.
   const isOther = outer.isVarying === true;
-  if (option.state === "missing" && isOther && outer.isIndirect === true) {
+  if (option.state === "missing" && isOther) {
     return hidden(outer.node);
   }
   return option.state === "there"

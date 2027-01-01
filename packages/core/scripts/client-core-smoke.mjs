@@ -16,8 +16,10 @@
 // store (`liveStoreOf`), the stream's seed (`holdStream`), a held query
 // (`holdQuery`), what comes back from a room for a message (`holdJoin`,
 // `channelOf` and `onEvent`), a mutation (`mutationOf`), and an input that
-// saves (`editsOf`). `whoIsHere` says who it is. Its connection closed, the script must end by itself: the
-// edit the mutation showed at once would wait 10 s for the server's own copy.
+// saves (`editsOf`). `whoIsHere` says who it is, and `pushOf` switches
+// notifications on in a browser that is made up here. Its connection closed,
+// the script must end by itself: the edit the mutation showed at once would
+// wait 10 s for the server's own copy, and the switch for a service worker.
 
 import "./refuse-react.mjs";
 import assert from "node:assert/strict";
@@ -83,9 +85,24 @@ const noteService = qd.defineService(notes, {
     rename: { access: "public", handler: ({ input }) => ({ ...input, body: "not projected" }) },
   },
 });
+const pushes = root.defineContract("pushService", { methods: { ...root.push.contract() } });
+const browsers = [];
+const pushService = qd.defineService(pushes, {
+  methods: {
+    subscribePush: {
+      access: "authenticated",
+      handler: ({ input }) => {
+        browsers.push(input.endpoint);
+        return { success: true };
+      },
+    },
+    unsubscribePush: { access: "authenticated", handler: () => ({ success: true }) },
+    sendTestPush: { access: "authenticated", handler: () => ({ sent: browsers.length }) },
+  },
+});
 const quiet = { debug() {}, info() {}, warn() {}, error() {}, child: () => quiet };
 const app = server.createServer({
-  services: [echoService, noteService],
+  services: [echoService, noteService, pushService],
   // Whoever says who they are: a channel takes no message from an anonymous socket.
   auth: { authenticate: ({ auth }) => (auth.user === undefined ? null : { userId: auth.user }) },
   logger: quiet,
@@ -175,6 +192,32 @@ try {
       assert.equal(title().value, "Typed");
       title().onEnter();
     });
+    const switchOf = () => core.pushOf(connection, { contract: pushes, key: "BL3-_w" });
+    assert.equal(switchOf().current().support, "no_browser_support");
+    const endpoint = "https://fcm.googleapis.com/fcm/send/smoke";
+    const subscription = {
+      endpoint,
+      toJSON: () => ({ endpoint, keys: { p256dh: "k", auth: "a" } }),
+    };
+    const registration = {
+      pushManager: { getSubscription: async () => null, subscribe: async () => subscription },
+    };
+    Object.defineProperty(navigator, "serviceWorker", {
+      value: {
+        ready: Promise.resolve(registration),
+        register: async () => registration,
+        getRegistration: async () => registration,
+      },
+    });
+    Object.assign(globalThis, {
+      PushManager: {},
+      Notification: { permission: "granted", requestPermission: async () => "granted" },
+    });
+    const bell = switchOf();
+    assert.equal(await bell.turn(), undefined);
+    assert.equal(bell.current().toggle.on, true);
+    assert.deepEqual(browsers, [endpoint]);
+    assert.equal(await bell.test(), "Test notification sent.");
   } finally {
     connection.close();
   }
@@ -188,5 +231,5 @@ process.once("exit", () => {
   assert.ok(performance.now() - closedAt < 5000, "the script ran on after its connection closed");
 });
 console.log(
-  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, holds its stream, a query and a room, sends a mutation and saves an input in a live store, with React and TanStack Query refused`,
+  `ok ${name}/client/core calls a built server over a v5 socket and over HTTP, holds its stream, a query and a room, sends a mutation, saves an input in a live store and switches notifications on, with React and TanStack Query refused`,
 );

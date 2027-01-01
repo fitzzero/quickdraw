@@ -472,6 +472,9 @@ describe("useAdminServices", () => {
     await view.findByText("Tasks");
     fail = new QuickdrawError("FORBIDDEN", "Not yours");
     await refresh();
+    // What it answered before the refusal is gone.
+    await view.findByText("none");
+    expect(seen.last?.services).toEqual([]);
     expect(seen.last?.error).toBeNull();
     const asked = mock.task.adminMeta.calls.length;
     await refresh();
@@ -480,6 +483,96 @@ describe("useAdminServices", () => {
     await off.refresh();
     expect(off.seen.last?.error).toBeNull();
     expect(mock.task.adminMeta.calls).toHaveLength(asked);
+  });
+
+  const TASKS: AdminServiceMeta = {
+    serviceName: "taskService",
+    displayName: "Tasks",
+    fields: [],
+  };
+  const NOT_YOURS = new QuickdrawError("FORBIDDEN", "Not yours");
+  const adaWith = (level: "Moderate" | "Admin") => ({
+    userId: "ada",
+    serviceAccess: { taskService: level },
+  });
+
+  /** A mock whose `adminMeta` refuses while `answer.refuses`. */
+  function refusingMock() {
+    const mock = createMockClient({ task: taskContract }, { session: adaWith("Moderate") });
+    const answer = { refuses: true };
+    mock.task.adminMeta.mockImplementation(() => {
+      if (answer.refuses) {
+        throw NOT_YOURS;
+      }
+      return TASKS;
+    });
+    return { mock, answer, asked: () => mock.task.adminMeta.calls.length };
+  }
+
+  it("asks a mock client's stub that refused again once the session's grant or user changes", async () => {
+    const { mock, answer, asked } = refusingMock();
+    const { list, refresh } = watched(mock);
+    const first = render(list);
+    await first.findByText("none");
+    first.unmount();
+    const view = render(list);
+    await refresh();
+    expect(view.getByText("none")).toBeTruthy();
+    expect(asked()).toBe(1);
+    // Another grant, still refused: asked once, and then that refusal stands.
+    await act(async () => {
+      mock.$session(adaWith("Admin"));
+      await Promise.resolve();
+    });
+    await refresh();
+    expect(asked()).toBe(2);
+    answer.refuses = false;
+    await refresh();
+    expect(asked()).toBe(2);
+    act(() => {
+      mock.$session({ ...adaWith("Admin"), userId: "bo" });
+    });
+    await view.findByText("Tasks");
+    // Refused after it had answered, and asked again under another grant all the same.
+    answer.refuses = true;
+    await refresh();
+    await view.findByText("none");
+    answer.refuses = false;
+    act(() => {
+      mock.$session({ ...adaWith("Moderate"), userId: "bo" });
+    });
+    await view.findByText("Tasks");
+  });
+
+  it("keeps a mock client's refusal to the session of its $Provider", async () => {
+    const { mock, answer, asked } = refusingMock();
+    const { list, refresh } = watched(mock);
+    const under = (level: "Moderate" | "Admin") => (
+      <mock.$Provider session={adaWith(level)}>{list}</mock.$Provider>
+    );
+    const view = render(under("Moderate"));
+    await view.findByText("none");
+    await refresh();
+    expect(asked()).toBe(1);
+    answer.refuses = false;
+    view.rerender(under("Admin"));
+    await refresh();
+    await view.findByText("Tasks");
+  });
+
+  it("forgets a mock client's refusal on a new answer and on a reset", async () => {
+    const { mock } = refusingMock();
+    const { list } = watched(mock);
+    const view = render(list);
+    await view.findByText("none");
+    mock.task.adminMeta.mockResolvedValue(TASKS);
+    await view.findByText("Tasks");
+    mock.task.adminMeta.mockRejectedValue(NOT_YOURS);
+    await view.findByText("none");
+    view.unmount();
+    mock.$reset();
+    mock.task.adminMeta.mockResolvedValue(TASKS);
+    await render(list).findByText("Tasks");
   });
 
   it("lists a mock client's services from their adminMeta stubs, as its session's grants allow", async () => {

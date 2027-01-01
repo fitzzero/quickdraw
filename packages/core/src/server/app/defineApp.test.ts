@@ -19,6 +19,7 @@ import {
 } from "../__tests__/fixtures";
 import { createMemorySessionStore, issueSession } from "../auth";
 import type { Principal, ServerOptions, Service } from "../index";
+import { NO_LIMITS } from "./app";
 import { defineApp, type AppDefinition, type BuiltApp, type SignIn } from "./index";
 
 type Types = { db: FakeDb; principal: AppPrincipal };
@@ -372,7 +373,11 @@ describe("what `server` leaves out", () => {
   type Options = ServerOptions<Services>;
 
   /** The options an app hands `createServer`. */
-  async function optionsOf(server?: Definition["server"], more?: Partial<Definition>) {
+  async function optionsOf(
+    server?: Definition["server"],
+    more?: Partial<Definition>,
+    hasNoLimits = false,
+  ) {
     const seen: Options[] = [];
     const spying: typeof qd = {
       ...qd,
@@ -389,7 +394,8 @@ describe("what `server` leaves out", () => {
       ...(server !== undefined && { server }),
       ...more,
     } as Definition);
-    await (await app.build({ database, logger })).close();
+    const built = { database, logger, ...(hasNoLimits && { [NO_LIMITS]: true }) };
+    await (await app.build(built)).close();
     return seen[0] as Options;
   }
 
@@ -435,6 +441,17 @@ describe("what `server` leaves out", () => {
   it("goes when `server` says no to it", async () => {
     const none = { rateLimit: false, http: false, callStats: false, stallWatchdog: false } as const;
     expect(await optionsOf(none)).toMatchObject(none);
+  });
+
+  it("is all but the limits in a browser test, where everybody has one address", async () => {
+    const mine = { rateLimit: { maxRequests: 50 }, http: { path: "/calls", rateLimit: vi.fn() } };
+    expect(await optionsOf(mine, undefined, true)).toMatchObject({
+      rateLimit: false,
+      http: { path: "/calls", rateLimit: undefined },
+      callStats: { top: 200 },
+      stallWatchdog: true,
+    });
+    expect(await optionsOf({ http: false }, undefined, true)).toMatchObject({ http: false });
   });
 
   it("leaves the grants where the app keeps them", async () => {

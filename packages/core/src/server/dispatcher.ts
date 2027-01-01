@@ -6,7 +6,7 @@
 import type { AnyContract } from "../contract/defineContract";
 import type { DispatcherAccess } from "./access/api";
 import { callerGrantsOf, createCaller, type Caller } from "./caller";
-import type { RunContext, RunOptions } from "./context";
+import { kitRuntimeOf, type RunContext, type RunOptions } from "./context";
 import { registerLive, type Presence, type ServerRooms, type StreamHandle } from "./emit/live";
 import { createPipeline, type DispatchRequest, type DispatchResult } from "./pipeline/pipeline";
 import {
@@ -243,6 +243,7 @@ export async function runInUnit<T>(
     log: settings.logger.child({ requestId }),
     principal: null,
   });
+  SETTINGS.set(ctx, settings);
   try {
     return await unit.run(() => fn(ctx));
   } finally {
@@ -312,6 +313,7 @@ export function createDispatcher<const S extends readonly AnyService[]>(
   });
   // `createServer` attaches its Socket.IO server to the dispatcher's live data.
   registerLive(dispatcher, settings.live);
+  SETTINGS.set(registry.services, settings);
   LOOPS.set(dispatcher, settings.loops);
   LAST_LOOKS.set(dispatcher, settings.lastLook);
   DETACHES.set(dispatcher, () => {
@@ -330,6 +332,42 @@ export function createDispatcher<const S extends readonly AnyService[]>(
   // write lands before this. From here the access cache hears the client's writes.
   settings.policies.listen();
   return dispatcher;
+}
+
+/**
+ * The settings of each dispatcher, by its services, which every form of it has, and by the contexts
+ * that its `run` gave.
+ */
+const SETTINGS = new WeakMap<object, PipelineSettings>();
+
+/** What a `qd` made last. */
+const LAST_MADE = new WeakMap<object, () => Dispatcher | undefined>();
+
+/** Lets {@link settingsOf} find the dispatcher that `qd` made last. */
+export function keepLastMade(qd: object, last: () => Dispatcher | undefined): void {
+  LAST_MADE.set(qd, last);
+}
+
+/**
+ * The settings of the dispatcher that `target` belongs to: a handler's `ctx`, what `qd.run` or an
+ * `onStart` gives, a dispatcher, a server, or `qd`, whose dispatcher is the one it made last.
+ * `undefined` for anything else. A kit whose functions an app calls on its own (`push.send(ctx,
+ * ...)`) finds its part of the server with it.
+ */
+export function settingsOf(target: unknown): PipelineSettings | undefined {
+  if (typeof target !== "object" || target === null) {
+    return undefined;
+  }
+  const own = SETTINGS.get(kitRuntimeOf(target)?.services ?? target);
+  if (own !== undefined) {
+    return own;
+  }
+  const { dispatcher, registry } = (LAST_MADE.get(target)?.() ?? target) as {
+    readonly dispatcher?: Partial<Dispatcher> | null;
+    readonly registry?: Partial<Registry> | null;
+  };
+  const services = (registry ?? dispatcher?.registry)?.services;
+  return services === undefined ? undefined : SETTINGS.get(services);
 }
 
 const DETACHES = new WeakMap<object, () => void>();

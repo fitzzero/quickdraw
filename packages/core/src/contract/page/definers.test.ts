@@ -8,7 +8,7 @@ import * as browser from "../../index.browser";
 import * as root from "../../index";
 import { everyFactContract } from "../../../test/fixtures/contracts";
 import { FACTS, factsOf, type ContractFacts } from "../facts";
-import { admin, crud, defineContract, mutation, query, search, sharing } from "./definers";
+import { admin, crud, defineContract, mutation, push, query, search, sharing } from "./definers";
 
 const contractsIn = (files: Readonly<Record<string, unknown>>): [string, ContractFacts][] =>
   Object.entries(files).flatMap(
@@ -47,8 +47,14 @@ const cut = new Map(
 
 const row = z.object({ id: z.string(), title: z.string(), ordinal: z.number() });
 const card = row.omit({ ordinal: true });
-const real = { admin: root.admin, crud: root.crud, search: root.search, sharing: root.sharing };
-const pages = { admin, crud, search, sharing };
+const real = {
+  admin: root.admin,
+  crud: root.crud,
+  push: root.push,
+  search: root.search,
+  sharing: root.sharing,
+};
+const pages = { admin, crud, push, search, sharing };
 type Kits = typeof pages;
 
 /** The facts of a contract with one kit's methods, made by the root entry's functions, and by a page's. */
@@ -177,6 +183,21 @@ describe("a contract in a page", () => {
       "some of admin with grants",
       (kits) =>
         kits.admin.contract({ entity: row, grants: true, expose: ["adminGet", "adminSetGrants"] }),
+    ],
+    ["push", (kits) => kits.push.contract()],
+    ["push without a test", (kits) => kits.push.contract({ test: false, admin: undefined })],
+    ["push with an admin screen", (kits) => kits.push.contract({ admin: true })],
+    ["push without an admin screen", (kits) => kits.push.contract({ test: true, admin: false })],
+    [
+      "push with some of an admin screen",
+      (kits) =>
+        kits.push.contract({
+          admin: { entity: row, filter: ["title"], sort: ["title"], expose: ["adminDelete"] },
+        }),
+    ],
+    [
+      "push with an admin screen of its own",
+      (kits) => kits.push.contract({ admin: { filter: ["endpoint"], expose: undefined } }),
     ],
     ["search", (kits) => kits.search.contract({ entity: row, fields: ["title"] })],
     [

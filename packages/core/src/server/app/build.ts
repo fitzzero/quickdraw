@@ -6,12 +6,12 @@
 
 import { errorText, type Logger } from "../../contract/logger";
 import { originAllowlist } from "../auth/routes/origins";
-import type { ServerTracing } from "../observability/tracing";
 import type { AnyDefined, AppDatabase, BuiltApp } from "./app";
 import { createExpress, errorHandler, type IsAllowed } from "./express";
 import { resolveSignIn } from "./managedSignIn";
 import { Refusal } from "./problems";
-import { serverOptionsOf } from "./serverOptions";
+import { mountPush, pushProblems } from "./push";
+import { serverOptionsOf, type ServerTracing } from "./serverOptions";
 import {
   addressProblems,
   allowedOriginsFromEnv,
@@ -27,14 +27,21 @@ export interface AppParts {
   readonly signIn: GivenSignIn;
   readonly logger: Logger;
   readonly tracing?: ServerTracing | undefined;
+  /** Nobody is counted: see `NO_LIMITS`. */
+  readonly hasNoLimits?: boolean;
 }
 
 /** How many proxies to believe. Throws with everything that is wrong with the settings a server is built by. */
-function trustProxyOf(signIn: GivenSignIn, logger: Logger): number | false {
+function trustProxyOf(
+  { services }: AnyDefined["definition"],
+  signIn: GivenSignIn,
+  logger: Logger,
+): number | false {
   const trustProxy = trustProxyFromEnv();
   const wrong = [
     ...addressProblems(),
     ...signInProblems(signIn),
+    ...pushProblems(services),
     ...("problem" in trustProxy ? [trustProxy.problem] : []),
   ];
   if ("problem" in trustProxy || wrong.length > 0) {
@@ -51,10 +58,10 @@ function trustProxyOf(signIn: GivenSignIn, logger: Logger): number | false {
 /** Builds an app's server over `parts`, and resolves once its services have started. */
 export async function buildApp(
   defined: AnyDefined,
-  { database, signIn: given, logger, tracing }: AppParts,
+  { database, signIn: given, logger, tracing, hasNoLimits = false }: AppParts,
 ): Promise<BuiltApp> {
   const { qd, definition } = defined;
-  const trustProxy = trustProxyOf(given, logger);
+  const trustProxy = trustProxyOf(definition, given, logger);
   const signIn = resolveSignIn(defined, database, logger, given);
   const allowedOrigins = Object.freeze([
     ...allowedOriginsFromEnv(),
@@ -65,6 +72,7 @@ export async function buildApp(
   const auth = openSignIn(signIn, {
     allowedOrigins,
     logger,
+    ...(hasNoLimits && { rateLimit: false }),
     // Whoever signs out has pages open still. Nobody does before the server is there
     onRevoke: async (userId, sessionId) => {
       try {
@@ -74,7 +82,7 @@ export async function buildApp(
       }
     },
   });
-  const options = serverOptionsOf(definition.server);
+  const options = serverOptionsOf(definition.server, hasNoLimits);
 
   const express = createExpress({
     trustProxy,
@@ -99,8 +107,15 @@ export async function buildApp(
     },
     ...(tracing !== undefined && { tracing }),
   });
-  const running = { server, keys: auth.keys, allowedOrigins, database };
+  const { keys } = auth;
+  const { loadPrincipal } = signIn;
+  const running = { server, keys, allowedOrigins, database };
+  const worker = { server, keys, loadPrincipal, allowedOrigins, logger };
   try {
+    mountPush(express, definition.services, {
+      ...worker,
+      ...(hasNoLimits && { rateLimit: false }),
+    });
     await definition.routes?.(express, running);
     express.use(errorHandler(logger));
     await server.ready.catch((error: unknown) => {

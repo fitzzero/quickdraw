@@ -1,5 +1,5 @@
-// What an app's build needs, so that each page only downloads what it uses (@fitzzero/quickdraw-core/bundler). Only a build
-// imports it, in Node.
+// What an app's build needs (@fitzzero/quickdraw-core/bundler): plugins, so that each page only downloads what it uses, and
+// the service worker's text, for an app that writes it into a file of its own. Only a build imports it, in Node.
 
 import { clientParts } from "./clientParts";
 import { esbuildContracts, viteContracts, type PageContracts } from "./contracts";
@@ -9,6 +9,7 @@ import type { VitePlugin } from "./vite";
 export type { PageContracts } from "./contracts";
 export type { EsbuildPlugin } from "./esbuild";
 export type { VitePlugin } from "./vite";
+export { pushWorkerScript, type PushWorkerOptions } from "../server/kits/push/worker";
 
 /** One line in the build of an app's pages. */
 export interface ForPages {

@@ -6,7 +6,7 @@ import { posix } from "node:path";
 import { type CallExpression, Node, SyntaxKind } from "ts-morph";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
-import { callsOf, filesWith, serverCalls, unseen } from "../code/quickdraw";
+import { callsOf, filesWith, serverCalls, unseen, unseenAt } from "../code/quickdraw";
 import { type Option, optionOf, placeOf, plain, resultOf, within } from "../code/values";
 import type { UpgradeNote } from "../notes";
 
@@ -132,6 +132,10 @@ export const loaderReadsPrimary: UpgradeNote = {
         found.set(loader.node, isSure ? loader.detail : `${loader.detail}; ${DOUBT}`);
       }
     }
-    return [...found].map(([node, detail]) => app.at(node, detail));
+    return [...found].map(([node, detail]) =>
+      Node.isCallExpression(node) && servers.includes(node)
+        ? unseenAt(app, node, detail)
+        : app.at(node, detail),
+    );
   },
 };

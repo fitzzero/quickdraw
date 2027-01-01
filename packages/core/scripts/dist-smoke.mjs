@@ -46,6 +46,10 @@
 //   also read the policies' columns through accessors `./server` shares, and
 //   the admin kit's (`admin.contract`, `admin.handlers`), whose metadata
 //   comes from the entity's JSON Schema;
+// - so do the push kit's (`push.contract`, `push.service`): its routes serve
+//   the service worker to a page at another address, and take a browser's new
+//   address from whoever is signed in with a session of `./server/auth`, and
+//   `push.deliver` sends there; no entry loads `web-push` with itself;
 // - the built server factory, booted by the built test app (`./testing`),
 //   serves a call over a v5 socket, over HTTP and through the 4.x shim;
 // - the built client (`./client`) calls through its connection over a v5
@@ -84,6 +88,9 @@
 //   is `./testing/client`'s, and the real `useQuickdraw()` of `./client`
 //   rendered inside its `$Provider` reads its session (the two entries share
 //   one context);
+// - the built browser tests (`./testing/browser`) are the only entry whose code
+//   or declarations import Playwright, name modules of the package that are
+//   there, and run the app that `defineApp` made, without a browser;
 // - the built auth routes kit (`./server/auth`) imports neither express nor
 //   express-rate-limit statically, signs in through the mock provider (start,
 //   consent, callback), answers `me`, authenticates a socket by the session
@@ -170,6 +177,11 @@ const expectations = {
       "STREAM_MAX_SEED",
       "CHANNEL_DEFAULT_RATE",
       "isScopedStream",
+      "push",
+      "PUSH_METHODS",
+      "PUSH_ADMIN_METHODS",
+      "PUSH_SERVICE_HOSTS",
+      "isPushServiceUrl",
     ],
     client: false,
   },
@@ -217,6 +229,15 @@ const expectations = {
       "DEFAULT_STALL_THRESHOLD_MS",
       "DEFAULT_STALL_INTERVAL_MS",
       "MIN_STALL_INTERVAL_MS",
+      "push",
+      "pushWorkerScript",
+      "createWebPushTransport",
+      "vapidProblems",
+      "PushRefusedError",
+      "PUSH_TTL_SECONDS",
+      "PUSH_TIMEOUT_MS",
+      "PUSH_BODY_MAX_CHARS",
+      "MAX_SUBSCRIPTIONS_PER_USER",
     ],
     client: false,
   },
@@ -332,6 +353,8 @@ const expectations = {
       "STREAM_MAX_ITEMS",
       "PENDING_STREAM",
       "feedKey",
+      "pushOf",
+      "usePush",
     ],
     client: true,
   },
@@ -358,6 +381,14 @@ const expectations = {
       "signOutEverywhere",
       "waysToSignIn",
       "whoIsHere",
+      "PushError",
+      "pushSupport",
+      "registerServiceWorker",
+      "isPushOn",
+      "switchPushOn",
+      "switchPushOff",
+      "pushOf",
+      "whyOfPush",
       "createPeerLink",
       "onPeerRequest",
       "DEFAULT_ICE_SERVERS",
@@ -405,10 +436,10 @@ const expectations = {
     client: false,
   },
   "./page": {
-    symbols: ["defineContract", "query", "mutation", "crud", "notHere", "refuse"],
+    symbols: ["defineContract", "query", "mutation", "crud", "push", "notHere", "refuse"],
     client: false,
   },
-  "./bundler": { symbols: ["forPages"], client: false },
+  "./bundler": { symbols: ["forPages", "pushWorkerScript"], client: false },
   "./parser": { symbols: ["createJsonParser"], client: false },
   "./prisma": {
     symbols: ["trackPrisma", "storageOf", "findNestedWrites", "isUnknownOutcome", "isTaken"],
@@ -449,6 +480,10 @@ const expectations = {
     client: false,
   },
   "./testing/mock": { symbols: ["createMockClient"], client: false },
+  "./testing/browser": {
+    symbols: ["browserTests", "browserTest", "test", "expect", "BrowserServer", "webUrl"],
+    client: false,
+  },
 };
 
 /** The type-only names the root export's declarations must provide. */
@@ -630,6 +665,21 @@ const rootTypes = [
   "SubscriberLevel",
   "AdminSubscribers",
   "KitSchema",
+  // contract/kits: the push kit's contract half
+  "PushMethodName",
+  "PushAdminMethodName",
+  "PushAdminOptions",
+  "PushContractOptions",
+  "PushMethods",
+  "PushDefOf",
+  "PushSubscribe",
+  "PushUnsubscribe",
+  "PushSendTest",
+  "PushDone",
+  "PushSubscriptionInput",
+  "UnsubscribePushInput",
+  "TestPushResult",
+  "PushSubscriptionRow",
   // prisma/tracked.ts: the tracked client's type, for shared packages without Prisma
   "Tracked",
   "TrackedTransaction",
@@ -789,7 +839,10 @@ function importGraph(exportPath, { types = false, condition = "import" } = {}) {
       continue;
     }
     files.add(file);
-    for (const match of readFileSync(file, "utf8").matchAll(IMPORT_SPECIFIER)) {
+    const text = readFileSync(file, "utf8");
+    // An example in a declaration's comment imports files of an app
+    const code = types ? text.replaceAll(/\/\*\*[\s\S]*?\*\//g, "") : text;
+    for (const match of code.matchAll(IMPORT_SPECIFIER)) {
       const imported = match[1] ?? match[2];
       if (imported.startsWith("./") || imported.startsWith("../")) {
         const next = resolve(dirname(file), imported);
@@ -876,6 +929,7 @@ for (const [name, value] of Object.entries(coreEntry)) {
 for (const name of [
   "createQuickdrawClient",
   "QuickdrawProvider",
+  "usePush",
   "createInvalidationCoordinator",
   "overlaysOf",
   "sessionOf",
@@ -1710,6 +1764,49 @@ await builtApp.close();
 const testedApp = await testing.testServer(smallApp, { database: smallDatabase });
 assert.equal(await testedApp.as(null).echoService.say("in process"), "IN PROCESS");
 await testedApp.close();
+// The browser tests' server is the same app, on a port. What runs beside it is named by its address.
+const PLAYWRIGHT = /^(?:@playwright\/|playwright(?:-core)?(?:\/|$))/;
+for (const exportPath of exportPaths) {
+  const named = [{}, { types: true }].map((options) =>
+    importGraph(exportPath, options).externals.some((line) =>
+      PLAYWRIGHT.test(line.split(" ").at(-1)),
+    ),
+  );
+  const isBrowser = exportPath === "./testing/browser";
+  assert.deepEqual(
+    named,
+    [isBrowser, isBrowser],
+    `./testing/browser and no other entry imports Playwright: ${exportPath}`,
+  );
+}
+const browserTesting = await import(`${pkg.name}/testing/browser`);
+const settings = { ...process.env };
+const browserConfig = browserTesting.browserTests({
+  app: "scripts/dist-smoke.mjs",
+  database: "scripts/dist-smoke.mjs",
+  web: { command: "true", cwd: "." },
+  rootDir: packageDir,
+});
+for (const file of [
+  browserConfig.globalSetup[0],
+  fileURLToPath(browserConfig.webServer.env.NODE_OPTIONS.split("--import=").at(-1)),
+]) {
+  assert.ok(existsSync(file), `./testing/browser names ${file}, which isn't there`);
+}
+const browserServer = await browserTesting.BrowserServer.open({
+  app: smallApp,
+  database: smallDatabase,
+});
+assert.equal(await (await fetch(`${browserServer.url}/own`)).json(), "the app's");
+assert.equal(await browserServer.as("ada").echoService.say("by name"), "BY NAME");
+await browserServer.close();
+for (const name of Object.keys(process.env)) {
+  delete process.env[name];
+}
+Object.assign(process.env, settings);
+console.log(
+  `ok ${pkg.name}/testing/browser alone loads Playwright, and runs the same app on a port`,
+);
 // Left to quickdraw, the sign-in wants its tables, and says so before anybody signs in.
 const peopleApp = defineApp(app, {
   name: "smoke-people",
@@ -1853,6 +1950,103 @@ try {
 }
 console.log(
   `ok ${pkg.name}/server/auth imports express-rate-limit lazily, signs in through the mock provider, authenticates a socket by its cookie, and refuses it after logout`,
+);
+
+// The push kit across the built entries, over one table in memory: the methods
+// `push.contract` (root) made are found by `push.service` (./server). Its
+// routes, on an app whose every answer is for its own address, serve the
+// service worker to a page at another one, and store a browser's new address
+// for whoever a session of ./server/auth says is there; a push then goes to it.
+// `web-push` is another package's, and nobody needs it before the app has keys.
+for (const exportPath of exportPaths) {
+  const { externals } = staticGraph(join(packageDir, pkg.exports[exportPath].import));
+  assert.ok(!externals.includes("web-push"), `${exportPath} must not load web-push with itself`);
+}
+assert.ok(
+  staticGraph(join(packageDir, pkg.exports["./server"].import)).dynamic.includes("web-push"),
+  "./server must load web-push once the app has keys",
+);
+const browsers = new Map();
+const pushTable = {
+  upsert: async ({ where, create, update }) => {
+    browsers.set(where.endpoint, { id: where.endpoint, ...create, ...update });
+    return { id: where.endpoint };
+  },
+  findMany: async ({ where }) =>
+    [...browsers.values()].filter(({ userId }) => where.userId.in?.includes(userId)),
+  deleteMany: async () => ({ count: 0 }),
+};
+const pushes = core.defineContract("pushService", {
+  entity: core.push.entity,
+  methods: { ...core.push.contract({ admin: true }) },
+});
+const pushed = [];
+const pushService = app.defineService(
+  pushes,
+  server.push.service(pushes, {
+    transport: async ({ endpoint }, payload) => {
+      pushed.push([endpoint, JSON.parse(payload).title]);
+    },
+  }),
+);
+const pushApp = createExpressApp();
+pushApp.use((_req, res, next) => {
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  next();
+});
+const pushServer = server.createServer({
+  app: pushApp,
+  services: [pushService],
+  logger: quiet,
+  db: { pushSubscription: pushTable },
+  storage: {
+    findMany: async () => [],
+    count: async () => 0,
+    countStatements: async (read) => ({ value: await read(), statements: 1 }),
+    onWrite: () => () => {},
+    registerInterest: () => {},
+    interestOf: () => [],
+    unitOfWork: { begin: () => ({ run: async (fn) => await fn(), flush: async () => {} }) },
+  },
+});
+const pushKeys = { sessions: auth.createMemorySessionStore(), jwtSecret: authSecret };
+pushApp.use(server.push.routes({ server: pushServer, keys: pushKeys, logger: quiet }));
+await pushServer.ready;
+await new Promise((resolveListen) => {
+  pushServer.httpServer.listen(0, "127.0.0.1", resolveListen);
+});
+try {
+  const pushUrl = `http://127.0.0.1:${pushServer.httpServer.address().port}/api/push`;
+  const worker = await fetch(`${pushUrl}/sw.js`);
+  assert.equal(worker.headers.get("cross-origin-resource-policy"), "cross-origin");
+  const { pushWorkerScript } = await import(`${pkg.name}/bundler`);
+  assert.equal(await worker.text(), pushWorkerScript());
+  const { token } = await auth.issueSession(pushKeys, "ada", { provider: "smoke" });
+  const endpoint = "https://fcm.googleapis.com/fcm/send/smoke";
+  const renew = async (authorization, address) => {
+    const { status } = await fetch(`${pushUrl}/resubscribe`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(authorization && { authorization }) },
+      body: JSON.stringify({ endpoint: address, keys: { p256dh: "key", auth: "secret" } }),
+    });
+    return status;
+  };
+  assert.deepEqual(
+    [
+      await renew(undefined, endpoint),
+      await renew(`Bearer ${token}`, "https://push.example.com/smoke"),
+      await renew(`Bearer ${token}`, endpoint),
+    ],
+    [401, 400, 200],
+  );
+  const message = { to: ["ada", "bo"], title: "Hello", body: "From the smoke test", url: "/" };
+  assert.equal(await server.push.deliver(pushServer, message), 1);
+  assert.deepEqual(pushed, [[endpoint, "Hello"]]);
+} finally {
+  await pushServer.close();
+}
+console.log(
+  "ok the built push kit's halves find each other, its routes serve the service worker and renew an address, and nothing loads web-push before there are keys",
 );
 
 const { spawnSync } = await import("node:child_process");

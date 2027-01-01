@@ -47,7 +47,7 @@ import {
   type MethodMutationOptions,
   type MethodQueryOptions,
 } from "./mockCalls";
-import { createMockStore, mockLiveMembers } from "./mockLive";
+import { createMockStore, forgetMockRefusals, mockLiveMembers } from "./mockLive";
 import { mockSearchMember } from "./mockSearch";
 import { mockSessionControls, startingSession, type MockSessionControls } from "./mockSession";
 import type { MethodStub, MockClient, MockClientOptions } from "./mockTypes";
@@ -225,6 +225,7 @@ function stubMaker(queryClient: QueryClient, stubs: Stub[]): (target: MethodTarg
     const queryKey: QueryKey = methodKeyPrefix(target.service, target.method);
     const stub = createStub(() => {
       if (target.kind === "query") {
+        forgetMockRefusals(queryClient, target);
         void refetchWithNewAnswer(queryClient, queryKey);
       }
     });
@@ -246,6 +247,7 @@ function resetMock(
   quiet: boolean,
 ): void {
   queryClient.clear();
+  forgetMockRefusals(queryClient);
   store.clear(quiet);
   // The cache session follows the session back to the starting one, which a quiet clear tells nobody.
   session.resettle();

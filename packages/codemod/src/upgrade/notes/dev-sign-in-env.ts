@@ -6,7 +6,8 @@ import { posix } from "node:path";
 import { isTestFile } from "../../project";
 import type { UpgradeApp } from "../app";
 import { packageFolder } from "../code/names";
-import { assignmentsTo, callsOf, isOutside, propertiesCalled, unseen } from "../code/quickdraw";
+import { callsOf, isOutside, unseen } from "../code/quickdraw";
+import { assignmentsTo, propertiesCalled } from "../code/settings";
 import { optionOf } from "../code/values";
 import type { Finding, UpgradeNote } from "../notes";
 
@@ -25,7 +26,7 @@ const TOGETHER = [".env", ".env.local", ".env.development", ".env.development.lo
 function signIns(app: UpgradeApp): Finding[] {
   const places = [
     ...propertiesCalled(app, "devCredentials"),
-    ...assignmentsTo(app, "devCredentials"),
+    ...assignmentsTo(app, "devCredentials").map(({ node }) => node),
     ...MOCKS.flatMap((name) => callsOf(app, name)),
   ].map((node) => app.at(node));
   const hidden = callsOf(app, "socketAuth")
