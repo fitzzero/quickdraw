@@ -2,6 +2,7 @@
 // that isn't what the kit needs, and keys that are none. And what `push.service`
 // refuses before there is a server at all.
 
+import { createECDH } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as webPush from "web-push";
 import { z } from "zod";
@@ -31,6 +32,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 /** Nothing but the methods for browsers: no admin screen, and so no entity. */
@@ -163,6 +165,41 @@ describe("the keys", () => {
     await expect(app.as(person("ada")).pushService.sendTestPush()).resolves.toEqual({ sent: 0 });
     expect(asked).not.toHaveBeenCalled();
     expect(logger.at("warn")[0]?.meta).toMatchObject({ failed: 1 });
+  });
+
+  it("send with patience to a browser that has just been switched on, and nobody forgets it", async () => {
+    const { publicKey, privateKey } = webPush.generateVAPIDKeys();
+    vi.stubEnv("VAPID_PUBLIC_KEY", publicKey);
+    vi.stubEnv("VAPID_PRIVATE_KEY", privateKey);
+    vi.stubEnv("VAPID_SUBJECT", "mailto:push@example.com");
+    // Google's push service says it to a browser that it knows, too
+    const gone = async () => await Promise.resolve(new Response(null, { status: 410 }));
+    const asked = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementationOnce(gone)
+      .mockResolvedValueOnce(new Response(null))
+      .mockImplementation(gone);
+    // The waits between the pushes pass a hundred times faster, and nothing else
+    const { setTimeout: wait } = globalThis;
+    const faster = (run: () => void, ms = 0) => wait(run, ms > 2000 ? ms : ms / 100);
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(faster as typeof setTimeout);
+    const { app, logger } = await start(t.h().db, {});
+    const ada = app.as(person("ada"));
+    const keys = {
+      p256dh: createECDH("prime256v1").generateKeys("base64url"),
+      auth: Buffer.alloc(16, "a").toString("base64url"),
+    };
+    await ada.pushService.subscribePush({ ...subscriptionOf("laptop"), keys });
+    await expect(ada.pushService.sendTestPush()).resolves.toEqual({ sent: 1 });
+    expect(asked).toHaveBeenCalledTimes(2);
+    await expect(ada.pushService.sendTestPush()).resolves.toEqual({ sent: 0 });
+    expect(asked).toHaveBeenCalledTimes(6);
+    expect(logger.at("warn")[0]?.meta).toMatchObject({
+      failed: 1,
+      forgotten: 0,
+      reasons: { "The push service doesn't know the new browser yet": 1 },
+    });
+    expect(await t.stored()).toHaveLength(1);
   });
 });
 

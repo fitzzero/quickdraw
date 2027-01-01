@@ -7,6 +7,7 @@ import { isPushServiceUrl } from "../../../contract/kits/pushHosts";
 import type { PushDone } from "../../../contract/kits/pushSchemas";
 import type { InferOutput } from "../../../contract/standardSchema";
 import { QuickdrawError } from "../../../protocol/errors";
+import { newcomersOf } from "./newcomers";
 import { CATEGORY, deliver, hostOf, MAX_SUBSCRIPTIONS_PER_USER } from "./send";
 import { pushTableOf, type PushTable } from "./tables";
 import type { PushHandlerArgs, TestNotification } from "./types";
@@ -78,6 +79,7 @@ export function pushHandlers({ model, hosts, testNotification }: MethodSettings)
         update: row,
         select: { id: true },
       });
+      newcomersOf(ctx)?.add(endpoint);
       await keepToLimit(table, userId, endpoint);
       return DONE;
     },

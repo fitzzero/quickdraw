@@ -8,6 +8,7 @@ import type { AnyContract } from "../../../contract/defineContract";
 import type { RunContext, ServiceStop } from "../../context";
 import { settingsOf } from "../../dispatcher";
 import type { GivenOptions } from "./checks";
+import { newcomersOf } from "./newcomers";
 import { CATEGORY, openOutbox, PUSH_BODY_MAX_CHARS } from "./send";
 import { pushTableOf, pushTableProblems } from "./tables";
 import { createWebPushTransport } from "./transport";
@@ -27,14 +28,17 @@ export function pushStart(
       throw new Error(lacks.join("; "));
     }
     const log = settings.logger.child({ service: contract.name });
-    const transport = options.transport ?? (await createWebPushTransport());
+    const newcomers = newcomersOf(ctx);
+    // A transport of the app's own goes out as it's asked to: in a test nobody wants to wait
+    const webPush = options.transport === undefined ? await createWebPushTransport() : undefined;
+    const transport = options.transport ?? (webPush && newcomers?.patient(webPush));
     if (transport === undefined) {
       log.info(
         "Nobody gets notifications: VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT aren't set",
         { category: CATEGORY },
       );
     }
-    return openOutbox(settings, {
+    const end = openOutbox(settings, {
       table: pushTableOf(db, options.model),
       transport,
       log,
@@ -47,5 +51,9 @@ export function pushStart(
         hosts: options.hosts ?? [],
       },
     });
+    return async () => {
+      newcomers?.end();
+      await end();
+    };
   };
 }

@@ -42,6 +42,12 @@ export class PushRefusedError extends Error {
   }
 }
 
+/** Whether `error`, from whatever transport, says that the push service doesn't know the browser. */
+export const isGone = (error: unknown): boolean => {
+  const { statusCode } = (error ?? {}) as { readonly statusCode?: unknown };
+  return statusCode === 404 || statusCode === 410;
+};
+
 /** The settings with the server's keys. The browser gets the public one, in the web app's build. */
 const VAPID_SETTINGS = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"] as const;
 

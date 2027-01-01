@@ -11,8 +11,9 @@
 //
 // A browser that its push service doesn't know any more (404 or 410) is
 // forgotten, and so is a stored address that is no push service's. What else
-// goes wrong is one line in the log for each call, with how often and why: a
-// push isn't sent a second time.
+// goes wrong is one line in the log for each call, with how often and why. No
+// push goes out a second time, but to a browser that is so new that its push
+// service may not know it yet (`newcomers.ts`).
 
 import { errorText, type Logger } from "../../../contract/logger";
 import { isPushServiceUrl } from "../../../contract/kits/pushHosts";
@@ -23,7 +24,7 @@ import { startOf } from "../../starts";
 import type { MaybePromise } from "../../types";
 import { pushServiceIn } from "./served";
 import type { PushTable, StoredRow } from "./tables";
-import type { PushTransport } from "./transport";
+import { isGone, type PushTransport } from "./transport";
 
 /** The log's category for all that the push kit says. */
 export const CATEGORY = "quickdraw.push";
@@ -208,11 +209,6 @@ function reasonOf(error: unknown): string {
   };
   return String(statusCode ?? cause?.code ?? errorText(error));
 }
-
-const isGone = (error: unknown): boolean => {
-  const { statusCode } = (error ?? {}) as { readonly statusCode?: unknown };
-  return statusCode === 404 || statusCode === 410;
-};
 
 /** What became of one call's pushes. */
 class Tally {

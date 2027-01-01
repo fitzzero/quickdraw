@@ -5665,7 +5665,8 @@ export function showPush(
 - **Who gets it:** `to` is one user's id, or many. Whoever has the app open gets none, on
   whichever node they are, unless the message says `evenWhenOpen: true`. Somebody has up to
   50 browsers, and one more takes the place of the oldest. One that its push service
-  doesn't know any more is deleted.
+  doesn't know any more is deleted. One that was switched on a moment ago gets its first
+  notification after two seconds: push services need that long to know it.
 - **What it shows:** `title` and `body`, each up to 140 characters. A click goes to `url`, a
   page of the app, in the window that shows it already or in a new one. The pictures are
   `/web-app-manifest-192x192.png` and, in Android's status bar, `/favicon-96x96.png`,
