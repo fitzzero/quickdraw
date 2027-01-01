@@ -3733,7 +3733,9 @@ qd.defineService(taskContract, {
 `;
     expectPlaces(kitShareAll, code);
     // Only where the kit's own handler surely is
-    const shares = [...edited(kitShareAll, code).matchAll(/share: "(\w+)"/gu)].map(([, it]) => it);
+    const shares = [...edited(kitShareAll, code).matchAll(/share: "(\w+)"/gu)].map(
+      (match) => match[1],
+    );
     expect(shares).toEqual(["all", "all", "all", "caller", "caller", "all"]);
   });
 

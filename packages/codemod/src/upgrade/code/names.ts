@@ -277,6 +277,13 @@ export function isPackage(app: UpgradeApp, from: SourceFile, module: string): bo
   );
 }
 
+/** The module that `statement` hands on whole, `export * from "..."`, if it does. */
+function wholeIn(statement: ExportDeclaration): string[] {
+  const isWhole = statement.isNamespaceExport() && statement.getNamespaceExport() === undefined;
+  const from = moduleOf(statement);
+  return isWhole && from !== undefined ? [from] : [];
+}
+
 /** What `file` exports as `name`; an export that leaves the app is the answer itself. */
 function exportedBy(
   app: UpgradeApp,
@@ -299,13 +306,10 @@ function exportedBy(
         const binding = from === undefined ? declaredIn(file, named.getName()) : named;
         return binding === undefined ? undefined : followed(app, binding, seen);
       }
-      const space = statement.getNamespaceExport();
-      if (space?.getName() === name) {
-        return space;
+      if (statement.getNamespaceExport()?.getName() === name) {
+        return statement.getNamespaceExport();
       }
-      if (from !== undefined && space === undefined && !statement.hasNamedExports()) {
-        everything.push(from);
-      }
+      everything.push(...wholeIn(statement));
     } else if (Node.isExportAssignment(statement)) {
       if (name === "default") {
         return statement.getExpression();
@@ -349,8 +353,7 @@ function handedOn(
       seen.add(file);
       return file
         .getExportDeclarations()
-        .filter((it) => it.isNamespaceExport() && it.getNamespaceExport() === undefined)
-        .flatMap((it) => moduleOf(it) ?? [])
+        .flatMap(wholeIn)
         .flatMap((it) => [it, ...handedOn(app, file, it, seen)]);
     });
 }

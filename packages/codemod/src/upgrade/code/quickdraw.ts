@@ -193,6 +193,11 @@ function otherName(app: UpgradeApp, name: Identifier): string | undefined {
     const around = value.getParentOrThrow();
     value = isAround(around) ? around : around.getParentOrThrow();
   }
+  return holderName(app, value);
+}
+
+/** The name of what holds `value`: a variable, a member, a class's field, or the parameter that gets it. */
+function holderName(app: UpgradeApp, value: Node): string | undefined {
   const holder = value.getParent();
   if (Node.isPropertyAssignment(holder)) {
     return propertyName(holder);

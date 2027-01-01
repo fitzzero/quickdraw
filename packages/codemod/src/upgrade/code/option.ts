@@ -95,6 +95,22 @@ export function isWhole(option: Option): boolean {
   return option.state === "there" && isSet(option) && option.isEmptied !== true;
 }
 
+/** Whether something can hold `undefined`: `unseen` when only its value isn't shown, as with `env.NAME`. */
+export type Emptiness = "no" | "unseen" | "yes";
+
+/** What `option` says about that. */
+export function emptinessOf(option: Option): Emptiness {
+  if (option.state !== "there") {
+    return option.state === "hidden" ? "unseen" : "yes";
+  }
+  return isWhole(option) ? "no" : isSet(option) && option.isUnseen === true ? "unseen" : "yes";
+}
+
+/** The same for what can come to any of several. */
+export function anyEmptiness(all: readonly Emptiness[]): Emptiness {
+  return all.includes("yes") ? "yes" : all.includes("unseen") ? "unseen" : "no";
+}
+
 /**
  * The option for a note that asks whether it's missing: hidden when a condition can leave it
  * out. What the call itself sets it to counts as a value, also when the code doesn't show that

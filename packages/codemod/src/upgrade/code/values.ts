@@ -15,7 +15,10 @@ import type { UpgradeApp } from "../app";
 import { isOfCore, isReassigned, laterOn, laterSet } from "./changes";
 import { bindingOf, declarationOf, exportedFrom, wholeModule } from "./names";
 import {
+  anyEmptiness,
   anyOf,
+  type Emptiness,
+  emptinessOf,
   type Entered,
   hidden,
   isSet,
@@ -27,6 +30,7 @@ import {
   setTo,
   UNDEFINED,
 } from "./option";
+import { DEPTH, entryOf, isConst, parameterOf } from "./parameters";
 import {
   bracketed,
   isAnyFunction,
@@ -53,6 +57,7 @@ export {
   setTo,
   withOneValue,
 } from "./option";
+export { parameterOf } from "./parameters";
 export {
   isAnyFunction,
   isFunction,
@@ -63,17 +68,6 @@ export {
   returnOf,
   writtenValue,
 };
-
-/** How many names are followed for one value: enough for an app, and an end for a circle. */
-const DEPTH = 12;
-
-function isConst(declaration: Node): boolean {
-  // A `let` can hold something else by the time it's read.
-  return (
-    Node.isVariableDeclaration(declaration) &&
-    declaration.getVariableStatement()?.getDeclarationKind() === "const"
-  );
-}
 
 function valueOfDeclaration(
   app: UpgradeApp,
@@ -171,26 +165,13 @@ const UNSHOWN: ReadonlySet<SyntaxKind> = new Set([
   SyntaxKind.GetAccessor,
 ]);
 
-/** Whether something can hold `undefined`: `unseen` when only its value isn't shown, as with `env.NAME`. */
-type Emptiness = "no" | "unseen" | "yes";
-
-/** What `option` says about itself. */
-function emptinessOf(option: Option): Emptiness {
-  if (option.state !== "there") {
-    return option.state === "hidden" ? "unseen" : "yes";
-  }
-  return isWhole(option) ? "no" : isSet(option) && option.isUnseen === true ? "unseen" : "yes";
-}
-
 /**
  * Whether `node` can hold `undefined` as far as the code shows: `isSet ? name : undefined`, a
  * function that gives this, and anything that the code doesn't show, `env.NAME` for example.
  */
 function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): Emptiness {
-  const any = (nodes: readonly (Node | undefined)[]): Emptiness => {
-    const all = nodes.map((it) => canBeNothing(app, it, depth - 1));
-    return all.includes("yes") ? "yes" : all.includes("unseen") ? "unseen" : "no";
-  };
+  const any = (nodes: readonly (Node | undefined)[]): Emptiness =>
+    anyEmptiness(nodes.map((it) => canBeNothing(app, it, depth - 1)));
   const part = partOf(app, node, undefined, depth);
   if (part !== undefined) {
     return emptinessOf(part);
@@ -216,38 +197,6 @@ function canBeNothing(app: UpgradeApp, node: Node | undefined, depth: number): E
   return value === undefined || UNSHOWN.has(value.getKind()) ? "unseen" : "no";
 }
 
-/** The parameter that `node` hands on, whole or a part of it: `options`, `options.reads`, or a `const` that holds one. */
-export function parameterOf(
-  node: Node | undefined,
-  depth = DEPTH,
-): ParameterDeclaration | undefined {
-  const value = plain(node);
-  if (depth <= 0) {
-    return undefined;
-  }
-  if (Node.isPropertyAccessExpression(value)) {
-    return parameterOf(value.getExpression(), depth - 1);
-  }
-  // options ?? {}
-  if (Node.isBinaryExpression(value)) {
-    return parameterOf(value.getLeft(), depth - 1);
-  }
-  let holder = Node.isIdentifier(value) ? bindingOf(value) : undefined;
-  while (Node.isBindingElement(holder)) {
-    holder = holder.getParent().getParent();
-  }
-  if (Node.isVariableDeclaration(holder)) {
-    return isConst(holder) ? parameterOf(holder.getInitializer(), depth - 1) : undefined;
-  }
-  return Node.isParameterDeclaration(holder) ? holder : undefined;
-}
-
-/** The call that led into the function of `parameter`. */
-function entryOf(parameter: ParameterDeclaration, from: Entered | undefined): Entered | undefined {
-  const fn = parameter.getParent();
-  return from === undefined || from.fn === fn ? from : entryOf(parameter, from.from);
-}
-
 /** What `node` is when it's handed on: itself, or for a parameter what the call gives. */
 function handedOn(
   app: UpgradeApp,
@@ -266,6 +215,19 @@ function handedOn(
   const emptiness = held === undefined ? canBeNothing(app, node, depth) : "no";
   const [isEmptied, isUnseen] = [emptiness !== "no", emptiness === "unseen"];
   return held ?? { state: "there", node, value: node, from, isEmptied, isUnseen };
+}
+
+/** What the call that led into its function gives for `parameter`. */
+function argumentOf(
+  app: UpgradeApp,
+  parameter: ParameterDeclaration,
+  { fn, call, from }: Entered,
+  depth: number,
+): Option {
+  const index = parametersOf(fn).indexOf(parameter);
+  const before = call.getArguments().slice(0, index + 1);
+  const isCounted = !parameter.isRestParameter() && !before.some((it) => Node.isSpreadElement(it));
+  return isCounted ? handedOn(app, before[index], from, depth - 1) : hidden(parameter);
 }
 
 /** What a variable, a parameter or a part of a pattern holds: what it's given, or its default. */
@@ -293,12 +255,7 @@ function heldBy(
     own = part.state === "hidden" && part.by.includes(object) ? own : part;
   } else if (Node.isParameterDeclaration(holder)) {
     entry = entryOf(holder, from);
-    const fn = entry?.fn;
-    const index = fn === undefined ? 0 : parametersOf(fn).indexOf(holder);
-    const before = entry?.call.getArguments().slice(0, index + 1) ?? [];
-    const isCounted = !holder.isRestParameter() && !before.some((it) => Node.isSpreadElement(it));
-    own =
-      entry !== undefined && isCounted ? handedOn(app, before[index], entry.from, depth - 1) : own;
+    own = entry === undefined ? own : argumentOf(app, holder, entry, depth);
   }
   const preset =
     Node.isBindingElement(holder) || Node.isParameterDeclaration(holder)
