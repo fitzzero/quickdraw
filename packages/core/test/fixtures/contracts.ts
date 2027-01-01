@@ -8,6 +8,7 @@ import {
   crud,
   defineContract,
   mutation,
+  push,
   query,
   search,
   sharing,
@@ -275,6 +276,13 @@ export const gameContract = defineContract("gameService", {
       serve: "host",
     },
   },
+});
+
+/** The browsers of whoever wants notifications (`test/client-core/push.test.ts`). */
+export const pushContract = defineContract("pushService", {
+  describe: "The browsers that get notifications.",
+  entity: push.entity,
+  methods: { ...push.contract({ admin: true, describe: { sendTestPush: "Sends a test." } }) },
 });
 
 /**

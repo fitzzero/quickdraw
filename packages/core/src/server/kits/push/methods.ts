@@ -27,7 +27,8 @@ export type PushHandlers = {
 
 const DONE: PushDone = Object.freeze({ success: true });
 
-const NO_PUSH_SERVICE = "This is not the address of a browser's push service";
+/** A page shows it to whoever pressed the switch (`whyOf`). */
+const NO_PUSH_SERVICE = "This server doesn't know your browser's push service.";
 
 const TEST: TestNotification & { readonly title: string } = Object.freeze({
   title: "Test notification",
