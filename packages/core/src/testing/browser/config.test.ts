@@ -271,17 +271,58 @@ describe("a worker's settings", () => {
 });
 
 describe("the set-up of a run", () => {
+  /** A database's module that writes down its settings, as it loads and as it's set up. */
+  const recorder = (): string => `import { appendFileSync } from "node:fs";
+    const record = () =>
+      appendFileSync(${JSON.stringify(at("log"))}, JSON.stringify(process.env) + "\\n");
+    record();
+    export const database = { db: {}, close() {}, async setup() { record(); } };`;
+  const recorded = (): unknown[] =>
+    readFileSync(at("log"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line): unknown => JSON.parse(line));
+  const project = (env = {}) => ({
+    use: {
+      qdBrowserWorker: { databaseUrl: urlAt("db.mjs"), apiUrl: "http://localhost:4000", env },
+    },
+  });
+
   it("migrates each database once, and never a real one", async () => {
     vi.stubEnv("TEST_DATABASE_URL", "postgres://somebody");
-    write({
-      "db.mjs": `import { appendFileSync } from "node:fs";
-        export const database = { db: {}, close() {}, async setup() {
-          appendFileSync(${JSON.stringify(at("log"))}, String(process.env.TEST_DATABASE_URL) + ";");
-        } };`,
+    write({ "db.mjs": recorder() });
+    await globalSetup({ projects: [project(), project(), { use: {} }] } as never);
+    expect(recorded()).toHaveLength(2);
+    expect(recorded()[1]).not.toHaveProperty("TEST_DATABASE_URL");
+  });
+
+  it("loads the database with a worker's settings, and leaves none of them to the workers", async () => {
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("LOG_LEVEL", "debug");
+    vi.stubEnv("JWT_SECRET", undefined);
+    vi.stubEnv("ENABLE_MOCK_OAUTH", undefined);
+    write({ "db.mjs": recorder() });
+    const before = { ...process.env };
+    await globalSetup({ projects: [project({ OWN: "yes", LOG_LEVEL: "warn" })] } as never);
+    const [loaded, setUp] = recorded();
+    expect(loaded).toMatchObject({
+      NODE_ENV: "test",
+      OWN: "yes",
+      LOG_LEVEL: "warn",
+      ENABLE_MOCK_OAUTH: "true",
+      API_URL: "http://localhost:4000",
+      BACKEND_PORT: "0",
     });
-    const project = { use: { qdBrowserWorker: { databaseUrl: urlAt("db.mjs") } } };
-    await globalSetup({ projects: [project, project, { use: {} }] } as never);
-    expect(readFileSync(at("log"), "utf8")).toBe("undefined;");
+    expect(setUp).toEqual(loaded);
+    expect(process.env).toEqual(before);
+  });
+
+  it("leaves none of them when the database fails, either", async () => {
+    write({ "db.mjs": 'throw new Error("no " + process.env.OWN);' });
+    await expect(globalSetup({ projects: [project({ OWN: "way" })] } as never)).rejects.toThrow(
+      "no way",
+    );
+    expect(process.env).not.toHaveProperty("OWN");
   });
 });
 

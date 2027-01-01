@@ -194,6 +194,34 @@ describe("what it refuses", () => {
   });
 });
 
+describe("quickdraw's limits", () => {
+  /** How often each answer came, for `count` requests in five tests. */
+  const answers = async (path: string, count: number, init?: RequestInit): Promise<unknown> => {
+    const statuses = new Set<number>();
+    const ask = async (): Promise<void> => {
+      const { status } = await fetch(`${server.url}${path}`, { redirect: "manual", ...init });
+      statuses.add(status);
+    };
+    for (let test = 0; test < 5; test += 1) {
+      await server.reset();
+      await Promise.all(Array.from({ length: count / 5 }, ask));
+    }
+    return [...statuses];
+  };
+
+  it("count nobody: many tests come from one address", async () => {
+    expect(await answers("/auth/mock/start", 65)).toEqual([302]);
+    expect(await answers("/auth/providers", 65)).toEqual([200]);
+    expect(await answers("/auth/me", 125)).toEqual([401]);
+    const call = {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ projectId: "p", title: "t" }),
+    };
+    expect(await answers("/qd/taskService/add", 305, call)).toEqual([401]);
+  });
+});
+
 describe("a deploy", () => {
   it("takes the server away and brings it back on its port, with its rows", async () => {
     onStart.mockClear();

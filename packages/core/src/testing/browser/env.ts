@@ -54,8 +54,9 @@ export interface Addresses {
 /**
  * Sets the server's settings in this process. The browser follows `apiUrl`,
  * and the server asks itself at its port, as the sign-in for development does.
+ * The returned function sets them back to what they were.
  */
-export function applyEnv({ port, apiUrl }: Addresses, env: BrowserEnv = {}): void {
+export function applyEnv({ port, apiUrl }: Addresses, env: BrowserEnv = {}): () => void {
   leaveRealDatabase();
   const settings: BrowserEnv = {
     LOG_LEVEL: process.env.LOG_LEVEL ?? "error",
@@ -68,7 +69,15 @@ export function applyEnv({ port, apiUrl }: Addresses, env: BrowserEnv = {}): voi
     CLIENT_URL: webUrl(),
     ...env,
   };
-  for (const [name, value] of Object.entries(settings)) {
+  const before = Object.keys(settings).map((name) => [name, process.env[name]] as const);
+  setEnv(Object.entries(settings));
+  return () => {
+    setEnv(before);
+  };
+}
+
+function setEnv(settings: readonly (readonly [name: string, value: string | undefined])[]): void {
+  for (const [name, value] of settings) {
     if (value === undefined) {
       delete process.env[name];
     } else {

@@ -27,6 +27,8 @@ export interface AppParts {
   readonly signIn: GivenSignIn;
   readonly logger: Logger;
   readonly tracing?: ServerTracing | undefined;
+  /** Nobody is counted: see `NO_LIMITS`. */
+  readonly hasNoLimits?: boolean;
 }
 
 /** How many proxies to believe. Throws with everything that is wrong with the settings a server is built by. */
@@ -56,7 +58,7 @@ function trustProxyOf(
 /** Builds an app's server over `parts`, and resolves once its services have started. */
 export async function buildApp(
   defined: AnyDefined,
-  { database, signIn: given, logger, tracing }: AppParts,
+  { database, signIn: given, logger, tracing, hasNoLimits = false }: AppParts,
 ): Promise<BuiltApp> {
   const { qd, definition } = defined;
   const trustProxy = trustProxyOf(definition, given, logger);
@@ -70,6 +72,7 @@ export async function buildApp(
   const auth = openSignIn(signIn, {
     allowedOrigins,
     logger,
+    ...(hasNoLimits && { rateLimit: false }),
     // Whoever signs out has pages open still. Nobody does before the server is there
     onRevoke: async (userId, sessionId) => {
       try {
@@ -79,7 +82,7 @@ export async function buildApp(
       }
     },
   });
-  const options = serverOptionsOf(definition.server);
+  const options = serverOptionsOf(definition.server, hasNoLimits);
 
   const express = createExpress({
     trustProxy,
@@ -109,7 +112,10 @@ export async function buildApp(
   const running = { server, keys, allowedOrigins, database };
   const worker = { server, keys, loadPrincipal, allowedOrigins, logger };
   try {
-    mountPush(express, definition.services, worker);
+    mountPush(express, definition.services, {
+      ...worker,
+      ...(hasNoLimits && { rateLimit: false }),
+    });
     await definition.routes?.(express, running);
     express.use(errorHandler(logger));
     await server.ready.catch((error: unknown) => {

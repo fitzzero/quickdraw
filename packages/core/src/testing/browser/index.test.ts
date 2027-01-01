@@ -81,7 +81,7 @@ describe("playwright test", () => {
         playwright(["pages.spec"]),
         playwright(["fails.spec", "--project=desk"], { QD_TEST_FAILS: "1" }),
       ]);
-      expect(passes.output).toContain("14 passed");
+      expect(passes.output).toContain("16 passed");
       expect(passes.code).toBe(0);
       expect(fails.output).toContain("4 failed");
       expect(fails.output).not.toContain("passed");

@@ -58,6 +58,13 @@ export interface BuildOptions<D> {
   readonly logger?: Logger;
 }
 
+/**
+ * An option of `build` that only the browser tests' server sets, so it's in no
+ * type: `true` leaves out every limit that quickdraw counts its callers by. All
+ * of them come from one address there, and one server answers many tests.
+ */
+export const NO_LIMITS: unique symbol = Symbol("quickdraw.noLimits");
+
 /** An app that `defineApp` made: `start` runs it, and `build` is for tests. */
 export interface App<S extends readonly AnyService[] = readonly AnyService[], D = unknown> {
   /**

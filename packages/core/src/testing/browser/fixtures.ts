@@ -78,12 +78,17 @@ export const fixtures = base.extend<BrowserTestFixtures<Seeded>, WorkerFixtures>
     { auto: true },
   ],
 
+  // For `page.goto("/tasks")` and `toHaveURL("/tasks")`, as `open` takes a path
+  baseURL: async ({ baseURL }, provide) => {
+    await provide(baseURL ?? webUrl());
+  },
+
   // `seeded` first: nobody is there before it
-  open: async ({ browser, qdBrowserWorker, seeded: _seeded, server }, provide) => {
+  open: async ({ baseURL, browser, qdBrowserWorker, seeded: _seeded, server }, provide) => {
     const { open, finish } = createPageOpener({
       browser,
       server,
-      webUrl: webUrl(),
+      webUrl: baseURL ?? webUrl(),
       apiUrl: configured(qdBrowserWorker).apiUrl,
       check: (errors, missing) => {
         expect(errors, "what the pages logged as errors").toEqual([]);

@@ -272,7 +272,8 @@ same way, even from a registry over a strict test app's dispatcher.
 
 ## Browser tests
 
-`playwright.config.ts` is one call, and `test` and `expect` come from the same door:
+`playwright.config.ts` is one call, and `test` and `expect` come from the same door. The
+folder's `package.json` needs `"type": "module"`:
 
 ```ts
 // apps/browser-tests/playwright.config.ts
@@ -295,6 +296,9 @@ test("shows a task that somebody else adds", async ({ open, seeded, server }) =>
   before it opens with `server.database.prisma`.
 - A page that logs an error fails its test. When it has to, name words of it as
   `open`'s third argument, and never filter errors.
+- The server has no rate limits, neither quickdraw's nor those under `server`. A limiter
+  in the app's own `routes` counts across all tests of a worker: switch it off with a
+  setting in `env`.
 - `server.stop()` and `start()` are a deploy; `refuseNext("taskService.rename")`,
   `failRows()` and `failLists()` are a server that fails.
 - A test file imports types of the app and no values: the app's modules load once the

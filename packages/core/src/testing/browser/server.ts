@@ -5,7 +5,7 @@
 // again on its port, all without a word of the protocol.
 
 import { once } from "node:events";
-import { definedBy, type BuiltApp } from "../../server/app/app";
+import { definedBy, NO_LIMITS, type BuiltApp } from "../../server/app/app";
 import { lazyMembers } from "../../server/caller";
 import type { AnyService } from "../../server/service";
 import { applyEnv, DEFAULT_API_URL, freePort } from "./env";
@@ -93,7 +93,9 @@ export class BrowserServer<
       return;
     }
     const { app, database, onStart } = this.options;
-    const built = await app.build({ database, logger: quietLogger });
+    // Every page and every test comes from this one address
+    const options = { database, logger: quietLogger, [NO_LIMITS]: true };
+    const built = await app.build(options);
     try {
       const { io, httpServer } = built.server;
       io.on("connection", (socket) => {
@@ -139,7 +141,7 @@ export class BrowserServer<
     }
   }
 
-  /** What every test starts from: a server that runs and refuses nothing, and the rows of `seed` alone. */
+  /** What every test starts from: a server that runs, refuses nothing and counts nobody, and the rows of `seed` alone. */
   public async reset(): Promise<Seeded> {
     const { database, seed } = this.options;
     this.refusals.clear();

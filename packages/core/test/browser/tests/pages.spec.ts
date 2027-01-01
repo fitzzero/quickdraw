@@ -56,3 +56,10 @@ test("a page may log the error that it has to", async ({ open, seeded }) => {
   await open("ada", `${path}log`, { expectError: "complained" });
   await open("ada", `${path}refused`, "Refused by its script-src");
 });
+
+test("a page goes on by paths, as `open` does", async ({ open, seeded }) => {
+  const page = await open("ada", "/tasks/none");
+  await page.goto(`/tasks/${seeded.projectId}`);
+  await expect(page).toHaveURL(`/tasks/${seeded.projectId}`);
+  await expect(page.getByText(`connected ${seeded.ada.id}`)).toBeVisible();
+});

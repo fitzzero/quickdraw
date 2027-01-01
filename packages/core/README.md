@@ -6209,7 +6209,8 @@ bun add -d playwright
 bunx playwright install --only-shell chromium
 ```
 
-One call makes Playwright's config. This one is in `apps/browser-tests`:
+One call makes Playwright's config. This one is in `apps/browser-tests`, whose
+`package.json` has `"type": "module"`: without it, Playwright can't load the package.
 
 <!-- example: apps/browser-tests/playwright.config.ts -->
 
@@ -6281,7 +6282,8 @@ export async function seed(prisma: PrismaClient) {
 - **`seed`** is a function, the name of one that the database's module exports, or a
   file that exports `seed`. Before each test, the database is emptied, the seed runs,
   and a server that the last test stopped starts again. What it gives is `seeded`.
-- **`env`** has settings of the server. The app's modules load after them, so a test
+- **`env`** has settings of the server. The app's modules load after them, in the
+  workers and where the database is migrated, so a test
   file imports an app's types and not its values. An app in which one only signs in with
   Google needs `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` here, of any value.
 - Whatever else Playwright's config takes goes beside these. The tests are in
@@ -6294,7 +6296,11 @@ the table `User`. Any other one is somebody new, with a row of their own and no 
 rights than everybody has: whoever needs more is made in the seed. A page that logs
 an error fails its test, and so does one that its own Content Security Policy refuses
 something. When that has to happen, `open(who, path, "words of it")` says so, and the
-test fails without it.
+test fails without it. `page.goto("/tasks")` and `toHaveURL("/tasks")` take a path too.
+
+The server counts nobody, since every test comes from the same address: it has none of
+quickdraw's limits for sign-ins, calls and sockets, and none that the app gives under
+`server`. A limiter in the app's own `routes` still counts, across all tests of a worker.
 
 `server` is the worker's:
 

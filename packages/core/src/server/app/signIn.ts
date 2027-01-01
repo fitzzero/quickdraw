@@ -311,7 +311,9 @@ export interface AppAuth {
 /** Makes the auth routes and `createServer`'s `auth` of what an app says of its sign-in. */
 export function openSignIn(
   signIn: SignIn,
-  settings: Pick<AuthRoutesOptions, "allowedOrigins" | "onRevoke"> & { readonly logger: Logger },
+  settings: Pick<AuthRoutesOptions, "allowedOrigins" | "onRevoke" | "rateLimit"> & {
+    readonly logger: Logger;
+  },
 ): AppAuth {
   const { devCredentials, loadPrincipal } = signIn;
   const { allowedOrigins } = settings;

@@ -17,7 +17,7 @@ import {
   type Types,
 } from "../kits/push/__tests__/fixture";
 import type { AnyService } from "../service";
-import { definedBy } from "./app";
+import { definedBy, NO_LIMITS } from "./app";
 import { defineApp } from "./index";
 import { appProblems } from "./problems";
 import { Refusal } from "./refusal";
@@ -66,7 +66,7 @@ const ours = () => qd.defineService(pushContract, push.service(pushContract));
 const withTransport = () =>
   qd.defineService(pushContract, push.service(pushContract, { transport: t.transport }));
 
-async function start(services: readonly AnyService[]) {
+async function start(services: readonly AnyService[], more: object = {}) {
   const logger = {
     debug: vi.fn(),
     info: vi.fn(),
@@ -76,7 +76,7 @@ async function start(services: readonly AnyService[]) {
   };
   const { db, prisma } = t.h();
   const database = { db, prisma, close: () => Promise.resolve() };
-  const app = await appWith(services).build({ database, logger });
+  const app = await appWith(services).build({ database, logger, ...more });
   t.end(() => app.close());
   const { httpServer } = app.server;
   await new Promise<void>((resolve) => {
@@ -130,6 +130,21 @@ describe("an app with a push service", () => {
       body,
     });
     expect(elsewhere.status).toBe(403);
+  });
+
+  it("counts who renews, but in a browser test", async () => {
+    const headers = { origin: WEB, "content-type": "application/json" };
+    const statuses = async (more?: object): Promise<number[]> => {
+      const { url } = await start([withTransport()], more);
+      const replies = await Promise.all(
+        Array.from({ length: 25 }, () =>
+          fetch(`${url}/api/push/resubscribe`, { method: "POST", headers }),
+        ),
+      );
+      return [...new Set(replies.map(({ status }) => status))].sort();
+    };
+    expect(await statuses()).toEqual([401, 429]);
+    expect(await statuses({ [NO_LIMITS]: true })).toEqual([401]);
   });
 
   it("starts with all of its keys, or with none of them", async () => {
